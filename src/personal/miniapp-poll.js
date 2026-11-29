@@ -3,13 +3,13 @@ export const miniAppCampaign = "miniapp-v17";
 export function miniAppNotice(language, choice) {
   const en = language === "en";
   const text = en
-    ? "<b>МГМК · V1.7</b>\n\nMy homework now shows subjects and dates. Tap one to read the assignment. From Saturday evening you can open next week’s plan. We also fixed missing emoji in the pinned timetable.\n\nTap /start to reopen the menu.\n\n<b>Would you use a Telegram Mini App for your timetable and homework?</b>"
-    : "<b>МГМК · Обновление 1.7</b>\n\nВ «Мое ДЗ» теперь видны предметы и даты. Нажми на предмет, чтобы прочитать задание. С вечера субботы уже можно открыть план на следующую неделю. Еще поправили эмодзи в закрепе.\n\nЧтобы заново открыть меню, нажми /start.\n\n<b>Хочешь мини-приложение в Telegram, где можно смотреть расписание и вести ДЗ?</b>";
+    ? "<b>МГМК · V1.7</b>\n\nMy homework shows the subject and date at a glance\nTap a subject to open the assignment\n\nFrom 16:30 Minsk time on Saturdays, the weekly view shows the coming school week\n\nWe also fixed the missing emoji in the pinned timetable\n\n<b>Would you use a Telegram Mini App for your timetable and homework?</b>"
+    : "<b>МГМК · Обновление 1.7</b>\n\nВ «Мое ДЗ» теперь сразу видно предмет и дату\nНажми на нужный предмет, чтобы открыть задание\n\nС субботы после 16:30 по Минску кнопка «На неделю» показывает план на следующую учебную неделю\n\nЕще поправили эмодзи, которые пропадали в закрепе\n\n<b>Хочешь мини-приложение в Telegram для расписания и домашки?</b>";
   const yes = en ? "Yes" : "Да", no = en ? "No" : "Нет";
   return {
-    text: text + "\n\n" + (choice
+    text: text + "\n" + (choice
       ? (en ? "Your vote · " : "Твой голос · ") + (choice === "yes" ? yes : no)
-      : (en ? "The author can see how you voted." : "Автор видит, кто как проголосовал.")),
+      : (en ? "The bot author can see how you voted" : "Автор бота увидит, какой вариант ты выбрал")),
     keyboard: { inline_keyboard: choice ? [] : [[
       { text: yes, callback_data: "personal:miniapp:yes" },
       { text: no, callback_data: "personal:miniapp:no" },
