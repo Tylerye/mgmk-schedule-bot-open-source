@@ -80,7 +80,7 @@ test('update rating is isolated from the previous survey and visible only in own
   }
   assert.equal(await f.store.setting(campaign + ':123'), 5);
   assert.doesNotMatch(await diagnosticText(f.store, now), /Оценка обновления/u);
-  assert.match(await diagnosticText(f.store, now, null, { showUpdateRating: true }), /Оценка обновления · 5 \/ 5 · голосов 1/u);
+  assert.doesNotMatch(await diagnosticText(f.store, now, null, { showUpdateRating: true }), /Оценка обновления/u);
 });
 
 test('the update notice repairs paragraphs and never reopens a voted message', async t => {
@@ -139,7 +139,7 @@ test('V1.7 Mini App vote uses the delivered notice, counts once and stays in own
   assert.match(calls[1][1].text, /Твой голос · Да/u);
   assert.equal(await f.store.setting(miniAppCampaign + ':123'), 'yes');
   assert.doesNotMatch(await diagnosticText(f.store, now), /Мини-приложение/u);
-  assert.match(await diagnosticText(f.store, now, null, {showUpdateRating:true}), /Да 1 · Нет 0\n123 · Да/u);
+  assert.match(await diagnosticText(f.store, now, null, {showUpdateRating:true}), /Да 1 · Нет 0\nДа\n123/u);
 });
 
 test('paged Mini App status reaches the owner only', async t => {
@@ -158,7 +158,7 @@ test('paged Mini App status reaches the owner only', async t => {
   assert.equal(await relayPersonalUpdate(env,message(101)),null);
   assert.ok((await relayPersonalUpdate(env,message(ownerId))).ok);
   const sent = [];
-  await deliverUser(f.store,{async call(_method,body){sent.push(body);return {message_id:42};}},ownerId,{now,ownerId});
-  assert.match(sent[0].text,/Да 0 · Нет 21\n221 · Нет/u);
+  await deliverUser(f.store,{async call(method,body){if(method==='getChat')return {username:'student221'};sent.push(body);return {message_id:42};}},ownerId,{now,ownerId});
+  assert.match(sent[0].text,/Да 0 · Нет 21\nДа\n\nНет\n@student221/u);
   assert.equal(sent[0].chat_id, ownerId);
 });

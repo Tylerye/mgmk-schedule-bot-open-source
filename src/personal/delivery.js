@@ -282,7 +282,10 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       if (details) text = screenText("support", supportDetailsText(user, supportDetails), payload.branded);
       if (job.kind === "diagnostics") {
         if (String(id) !== String(ownerId)) { await finishJob(store, job, "cancelled"); return; }
-        text = await diagnosticText(store, now, null, { showUpdateRating: true, page: payload.page });
+        text = await diagnosticText(store, now, null, { showUpdateRating: true, page: payload.page, resolveVoter: async id => {
+          const chat = await client.call("getChat", { chat_id: Number(id) });
+          return chat.username ? "@" + chat.username : chat.first_name || "Без юзернейма";
+        } });
       }
       // Old queued replies also pass here. Never let navigation edit a
       // timetable or the current pin, even if the target changed since enqueue.
@@ -570,7 +573,7 @@ export async function deliveryHealth(store, now = new Date()) {
   const late = Math.max(dueLagSeconds, jobLagSeconds) > (backgroundPolicy(now).staleAfterMs / 1000);
   return { dueUsers: due.count, dueLagSeconds, pendingJobs: jobs.count, jobLagSeconds, late };
 }
-export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false, page = 1 } = {}) {
+export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false, page = 1, resolveVoter } = {}) {
   delivery ??= await deliveryHealth(store, now);
   const queue = await store.first("SELECT COUNT(*) count,MIN(due) oldest FROM jobs WHERE status='pending'");
   const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))");
@@ -578,11 +581,6 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
   const source = await store.setting("source-error", null);
   const budget = await store.first("SELECT * FROM budgets WHERE day=?", now.toISOString().slice(0, 10));
   const policy = backgroundPolicy(now);
-  const updateRating = showUpdateRating ? await store.first(
-    "SELECT COUNT(*) count,ROUND(AVG(value),2) average,SUM(value='1') one,SUM(value='2') two,SUM(value='3') three,SUM(value='4') four,SUM(value='5') five "
-    + "FROM settings WHERE key GLOB 'rating-update-20261123-v1:*' AND value IN ('1','2','3','4','5')",
-  ) : null;
-  const updateRatingText = updateRating ? `\n\n⭐ Оценка обновления · ${updateRating.average ?? "—"} / 5 · голосов ${updateRating.count}\n1 ★ — ${updateRating.one ?? 0} · 2 ★ — ${updateRating.two ?? 0} · 3 ★ — ${updateRating.three ?? 0}\n4 ★ — ${updateRating.four ?? 0} · 5 ★ — ${updateRating.five ?? 0}` : "";
   const mode = budget && store.backgroundPaused(budget) ? 'saving' : 'normal';
-  return `Personal timetable\nQueue: ${queue.count}; lag: ${delivery.jobLagSeconds}s\nDue users: ${delivery.dueUsers}; lag: ${delivery.dueLagSeconds}s\nDelivery: ${delivery.late ? 'delayed' : 'on time'}\nBackground: ${policy.night ? 'night (15 min)' : 'day (1 min)'}\nUncertain: ${uncertain.count}\nFailed: ${failed.count}\n429: ${await store.setting("429", 0)}\nParser: ${source ? 'error (last good version retained)' : 'ok'}\nQuota (D1 meta + accounting reserve): ${JSON.stringify(budget)}\nMode: ${mode}${updateRatingText}${showUpdateRating ? await miniAppStatus(store, page) : ""}`;
+  return `Personal timetable\nQueue: ${queue.count}; lag: ${delivery.jobLagSeconds}s\nDue users: ${delivery.dueUsers}; lag: ${delivery.dueLagSeconds}s\nDelivery: ${delivery.late ? 'delayed' : 'on time'}\nBackground: ${policy.night ? 'night (15 min)' : 'day (1 min)'}\nUncertain: ${uncertain.count}\nFailed: ${failed.count}\n429: ${await store.setting("429", 0)}\nParser: ${source ? 'error (last good version retained)' : 'ok'}\nQuota (D1 meta + accounting reserve): ${JSON.stringify(budget)}\nMode: ${mode}${showUpdateRating ? await miniAppStatus(store, page, resolveVoter) : ""}`;
 }
