@@ -1,3 +1,4 @@
+import { miniAppCampaign, miniAppNotice, miniAppStatus } from "./miniapp-poll.js";
 import { sendWithThemeFallback, themeIcon } from "../chat-theme.js";
 import { createHash } from "node:crypto";
 import { renderPersonal, t, button, subjectChanges, choosePersonalPin, nextRenderAt, nextPersonalPinAt, noticeParts, supportDetailsText, widgetGroup, screenText } from "./view.js";
@@ -198,8 +199,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const job = await store.first("SELECT * FROM jobs WHERE user_id=? AND status='pending' AND due<=?" + manualJobsOnly(interactive ? "saving" : mode) + " ORDER BY priority,due,id LIMIT 1", id, now.getTime());
     if (!job) return;
     const payload = JSON.parse(job.payload);
+    if (job.kind === "alert" && job.date === miniAppCampaign) Object.assign(payload, miniAppNotice(user.language));
     const homeworkNotice = job.kind === "alert" && payload.manual === true && [homeworkCampaign, homeworkThemeJob].includes(job.date);
-    if ((job.epoch !== user.epoch && job.kind !== "rating-response" && !homeworkNotice && !(job.kind === "alert" && ["rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !payload.manual)) { await finishJob(store, job, "cancelled"); return; }
+    if ((job.epoch !== user.epoch && job.kind !== "rating-response" && !homeworkNotice && !(job.kind === "alert" && [miniAppCampaign, "rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !payload.manual)) { await finishJob(store, job, "cancelled"); return; }
     if (mode === "stopped" || (mode !== "normal" && !payload.manual)) return;
     const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply' || job.kind === 'rating-response' || job.date === surveyFormatJob, strictTheme: homeworkNotice, checkCardTheme, clock });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,
@@ -280,7 +282,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       if (details) text = screenText("support", supportDetailsText(user, supportDetails), payload.branded);
       if (job.kind === "diagnostics") {
         if (String(id) !== String(ownerId)) { await finishJob(store, job, "cancelled"); return; }
-        text = await diagnosticText(store, now, null, { showUpdateRating: true });
+        text = await diagnosticText(store, now, null, { showUpdateRating: true, page: payload.page });
       }
       // Old queued replies also pass here. Never let navigation edit a
       // timetable or the current pin, even if the target changed since enqueue.
@@ -301,7 +303,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       // Keep the original operation key for any send attempted before the format fix.
       const outgoing = job.kind === "alert" && job.date === updateSurvey ? { ...body, text: formatUpdateSurvey(body.text) }
         : homeworkNotice && job.date === homeworkCampaign ? { ...body, text: brandHomeworkNotice(body.text) } : body;
-      const result = unchanged ? { done: true } : await op(`${job.kind}:${job.date}:${job.revision}:${partIndex}:${details ? "support-details" : digest(body)}`, method, outgoing);
+      const operationSuffix = job.kind === "alert" && job.date === miniAppCampaign ? "notice" : details ? "support-details" : digest(body);
+      const result = unchanged ? { done: true } : await op(`${job.kind}:${job.date}:${job.revision}:${partIndex}:${operationSuffix}`, method, outgoing);
       if (rich && result.failed && !result.replaceable) {
         // A definitive Rich Message rejection can fall back to text at the
         // same target. An ambiguous send remains uncertain in its journal.
@@ -567,7 +570,7 @@ export async function deliveryHealth(store, now = new Date()) {
   const late = Math.max(dueLagSeconds, jobLagSeconds) > (backgroundPolicy(now).staleAfterMs / 1000);
   return { dueUsers: due.count, dueLagSeconds, pendingJobs: jobs.count, jobLagSeconds, late };
 }
-export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false } = {}) {
+export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false, page = 1 } = {}) {
   delivery ??= await deliveryHealth(store, now);
   const queue = await store.first("SELECT COUNT(*) count,MIN(due) oldest FROM jobs WHERE status='pending'");
   const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))");
@@ -581,5 +584,5 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
   ) : null;
   const updateRatingText = updateRating ? `\n\n⭐ Оценка обновления · ${updateRating.average ?? "—"} / 5 · голосов ${updateRating.count}\n1 ★ — ${updateRating.one ?? 0} · 2 ★ — ${updateRating.two ?? 0} · 3 ★ — ${updateRating.three ?? 0}\n4 ★ — ${updateRating.four ?? 0} · 5 ★ — ${updateRating.five ?? 0}` : "";
   const mode = budget && store.backgroundPaused(budget) ? 'saving' : 'normal';
-  return `Personal timetable\nQueue: ${queue.count}; lag: ${delivery.jobLagSeconds}s\nDue users: ${delivery.dueUsers}; lag: ${delivery.dueLagSeconds}s\nDelivery: ${delivery.late ? 'delayed' : 'on time'}\nBackground: ${policy.night ? 'night (15 min)' : 'day (1 min)'}\nUncertain: ${uncertain.count}\nFailed: ${failed.count}\n429: ${await store.setting("429", 0)}\nParser: ${source ? 'error (last good version retained)' : 'ok'}\nQuota (D1 meta + accounting reserve): ${JSON.stringify(budget)}\nMode: ${mode}${updateRatingText}`;
+  return `Personal timetable\nQueue: ${queue.count}; lag: ${delivery.jobLagSeconds}s\nDue users: ${delivery.dueUsers}; lag: ${delivery.dueLagSeconds}s\nDelivery: ${delivery.late ? 'delayed' : 'on time'}\nBackground: ${policy.night ? 'night (15 min)' : 'day (1 min)'}\nUncertain: ${uncertain.count}\nFailed: ${failed.count}\n429: ${await store.setting("429", 0)}\nParser: ${source ? 'error (last good version retained)' : 'ok'}\nQuota (D1 meta + accounting reserve): ${JSON.stringify(budget)}\nMode: ${mode}${updateRatingText}${showUpdateRating ? await miniAppStatus(store, page) : ""}`;
 }

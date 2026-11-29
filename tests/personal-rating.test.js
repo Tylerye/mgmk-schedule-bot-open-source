@@ -110,3 +110,55 @@ test('the update notice repairs paragraphs and never reopens a voted message', a
     assert.deepEqual(body.reply_markup, keyboard);
   }
 });
+
+test('V1.7 Mini App vote uses the delivered notice, counts once and stays in owner status', async t => {
+  const f = await personalFixture(); t.after(() => f.close());
+  const { miniAppCampaign } = await import('../src/personal/miniapp-poll.js');
+  const { collectPersonalUpdate } = await import('../src/personal/update.js');
+  const now = new Date(), id = 123;
+  await f.store.run('INSERT INTO users(user_id) VALUES(?)', id);
+  await f.store.enqueue(await f.store.user(id), 'alert', miniAppCampaign, {due:+now,payload:{manual:true}});
+  const calls = [];
+  const client = { async call(method, body) { calls.push([method,body]); return {message_id:44}; } };
+  await deliverUser(f.store, client, id, {now});
+  // A replay after a process interruption can see a different language.
+  await f.store.run("UPDATE jobs SET status='pending' WHERE user_id=? AND kind='alert'", id);
+  await f.store.run("UPDATE users SET language='en' WHERE user_id=?", id);
+  await deliverUser(f.store, client, id, {now:new Date(+now+1500)});
+  assert.equal(calls.length, 1);
+  await f.store.run("UPDATE users SET language='ru' WHERE user_id=?", id);
+  const [yes,no] = calls[0][1].reply_markup.inline_keyboard[0];
+  for (const [update_id,message_id,button] of [[1,43,no],[2,44,yes],[3,44,no]]) {
+    const update = collectPersonalUpdate({update_id,callback_query:{id:String(update_id),from:{id},message:{chat:{type:'private',id},message_id},data:button.callback_data}});
+    await enqueuePersonalUpdate(f.store, update, +now);
+    await processPersonalInbox(f.store, await f.store.first('SELECT * FROM inbox WHERE update_id=?', update_id), now);
+  }
+  await deliverUser(f.store, client, id, {now:new Date(+now+2000)});
+  assert.equal(calls[1][0], 'editMessageText');
+  assert.equal(calls[1][1].message_id, 44);
+  assert.match(calls[1][1].text, /Твой голос · Да/u);
+  assert.equal(await f.store.setting(miniAppCampaign + ':123'), 'yes');
+  assert.doesNotMatch(await diagnosticText(f.store, now), /Мини-приложение/u);
+  assert.match(await diagnosticText(f.store, now, null, {showUpdateRating:true}), /Да 1 · Нет 0\n123 · Да/u);
+});
+
+test('paged Mini App status reaches the owner only', async t => {
+  const f = await personalFixture(); t.after(() => f.close());
+  const { relayPersonalUpdate } = await import('../cloudflare/personal-relay.js');
+  const now = new Date(), ownerId = 100;
+  for (let id=201; id<=221; id++) await f.store.setSetting('miniapp-v17:'+id,'no');
+  const env = {PERSONAL_ENABLED:'true', PERSONAL_PUBLIC:'true', PERSONAL_SHARED_SECRET:'fixture', ADMIN_USER_ID:ownerId,
+    PERSONAL:{async fetch(_url, init) {
+      const update = JSON.parse(init.body);
+      await enqueuePersonalUpdate(f.store, update, +now);
+      await processPersonalInbox(f.store, await f.store.first('SELECT * FROM inbox WHERE update_id=?', update.update_id), now, {ownerId});
+      return new Response('{}');
+    }}};
+  const message = id => ({update_id:id,message:{from:{id},chat:{type:'private',id},text:'/status 2'}});
+  assert.equal(await relayPersonalUpdate(env,message(101)),null);
+  assert.ok((await relayPersonalUpdate(env,message(ownerId))).ok);
+  const sent = [];
+  await deliverUser(f.store,{async call(_method,body){sent.push(body);return {message_id:42};}},ownerId,{now,ownerId});
+  assert.match(sent[0].text,/Да 0 · Нет 21\n221 · Нет/u);
+  assert.equal(sent[0].chat_id, ownerId);
+});

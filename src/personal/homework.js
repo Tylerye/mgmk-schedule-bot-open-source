@@ -263,16 +263,14 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const page = Math.min(Number(arg ?? 0), Math.max(0, Math.ceil(all.length / pageSize) - 1));
     const shown = all.slice(page * pageSize, (page + 1) * pageSize);
     const number = index => page * pageSize + index + 1;
-    const rows = shown.map((item, i) => [itemButton(number(i) + ". " + short(item.subject, 23) + (item.date ? " · " + compactDate(item.date) : ""),
+    const rows = shown.map((item, i) => [itemButton(number(i) + ". " + short(item.subject, 23) + (item.done ? " ✓" : "") + (item.date ? " · " + compactDate(item.date) : ""),
       "hw:show:" + item.id, { plain: true })]);
     if (all.length > pageSize) rows.push(buttons(all.length, page, "hw:list:"));
     if (user.group_id) rows.push([itemButton(tr("Записать ДЗ", "Add homework"), "hw:pick:0", { style: "success", icon: "table" })]);
     if (state.draft) rows.push([itemButton(tr("Отменить черновик", "Discard draft"),
       "hw:cancel:" + state.draft.promptUpdate, { plain: true })]);
     rows.push([main]);
-    const hint = shown.length ? shown.map((item, i) =>
-      number(i) + ". <b>" + escapeHtml(short(item.subject, 110)) + "</b>" + (item.done ? " ✓" : "") + "\n" +
-      targetLabel(item) + "\n" + escapeHtml(short(item.text.replace(/\s+/gu, " "), 64))).join("\n\n")
+    const hint = shown.length ? tr("Выбери задание", "Choose an assignment")
       : tr("Здесь пока пусто", "No assignments yet");
     return { text: header + (hint ? "\n\n" + hint : ""),
     keyboard: { inline_keyboard: rows } };

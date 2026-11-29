@@ -27,7 +27,7 @@ export function collectPersonalUpdate(update, botId) {
   const command = String(message.text ?? "").trim().split(/\s/u)[0].split("@")[0].toLowerCase();
   let action;
   if (callback) {
-    if (typeof data !== "string" || !/^personal:(?:menu|schedule|today|tomorrow|next|week(?::\d{4}-\d{2}-\d{2})?|settings|help|feedback|privacy|support|donate|later|language|lang:(?:ru|en)|groups:\d{1,3}|group:\d{1,3}[\p{L}]{1,6}|toggle:(?:sound|changes|pin|paused|auto_pin)|view:\d{4}-\d{2}-\d{2}:(?:full|compact)|preview:\d{4}-\d{2}-\d{2}:(?:full|compact)(?::\d{1,3})?|widget(?::(?:today|tomorrow|next|\d{4}-\d{2}-\d{2}))?|widget-text:\d{4}-\d{2}-\d{2}|table:\d{4}-\d{2}-\d{2}|updates:(?:0|history|v\d{1,3}\.\d{1,3})|rating:(?:update-20261123:)?[1-5]|rating:later|diagnostics)$/u.test(data)) return null;
+    if (typeof data !== "string" || !/^personal:(?:menu|schedule|today|tomorrow|next|week(?::\d{4}-\d{2}-\d{2})?|settings|help|feedback|privacy|support|donate|later|language|lang:(?:ru|en)|groups:\d{1,3}|group:\d{1,3}[\p{L}]{1,6}|toggle:(?:sound|changes|pin|paused|auto_pin)|view:\d{4}-\d{2}-\d{2}:(?:full|compact)|preview:\d{4}-\d{2}-\d{2}:(?:full|compact)(?::\d{1,3})?|widget(?::(?:today|tomorrow|next|\d{4}-\d{2}-\d{2}))?|widget-text:\d{4}-\d{2}-\d{2}|table:\d{4}-\d{2}-\d{2}|updates:(?:0|history|v\d{1,3}\.\d{1,3})|rating:(?:update-20261123:)?[1-5]|miniapp:(?:yes|no)|rating:later|diagnostics)$/u.test(data)) return null;
     action = data.slice("personal:".length);
   } else {
     const prompt = message.reply_to_message;
@@ -42,6 +42,8 @@ export function collectPersonalUpdate(update, botId) {
         homeworkPrompt: title, homeworkPromptId: prompt.message_id, homeworkText: content.length <= homeworkTextLimit ? content : "" };
     }
     action = ({ "/student": "start", "/start": "start", "/today": "today", "/day": "today", "/tomorrow": "tomorrow", "/next": "next", "/latest": "schedule", "/stop": "pause", "/status": "diagnostics" })[command];
+    const statusPage = action === "diagnostics" && /^\/status(?:@\w+)?\s+([1-9]\d{0,4})$/iu.exec(message.text.trim());
+    if (statusPage) action += ":" + statusPage[1];
     if (!action && !command.startsWith("/") && !prompt && typeof message.text === "string" && message.text.trim()) {
       const content = message.text.trim();
       return { update_id: update.update_id, userId: from.id, action: "hw:plain", homeworkText: content.length <= homeworkTextLimit ? content : "" };

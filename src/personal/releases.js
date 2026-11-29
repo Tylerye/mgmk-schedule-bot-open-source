@@ -4,6 +4,19 @@ import { backToMenu, button, screenText, t } from "./view.js";
 // Add new releases at the top. Keep the version IDs stable for old buttons.
 const releases = [
   {
+    version: "V1.7", date: "29.11.2026",
+    ru: ["ДЗ на телефоне и планы на неделю", [
+      "В разделе «Мое ДЗ» нажми на предмет и дату, чтобы открыть текст задания",
+      "С субботы после 16:30 по Минску кнопка «На неделю» открывает следующую учебную неделю",
+      "Исправили пропажу фирменных эмодзи при обновлении закрепа",
+    ]],
+    en: ["Homework on mobile and weekly plans", [
+      "In My homework, tap a subject and date to open the assignment",
+      "From Saturday at 16:30 Minsk time, the weekly view opens the next school week",
+      "Fixed missing custom emoji when the pinned timetable refreshes",
+    ]],
+  },
+  {
     version: "V1.6", date: "27.11.2026",
     ru: ["Быстрее меню, надежнее расписание", [
       "«Главное меню» открывается отдельно от фоновых обновлений расписания",

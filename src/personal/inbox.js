@@ -1,3 +1,4 @@
+import { miniAppCampaign, miniAppNotice } from "./miniapp-poll.js";
 import { weekPage, weekRange } from "./week.js";
 import { publishedDayButtons } from "./timetable-table.js";
 import { releasePage } from "./releases.js";
@@ -58,9 +59,10 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       }
     }
     const rating = /^rating:(?:(update-20261123):)?([1-5]|later)$/u.exec(update.action);
-    if (rating && !(rating[1] && rating[2] === "later")) {
-      const [, campaign, choice] = rating;
-      const key = campaign ? "rating-update-20261123-v1" : "rating-20261120-v1";
+    const poll = /^miniapp:(yes|no)$/u.exec(update.action);
+    if (poll || rating && !(rating[1] && rating[2] === "later")) {
+      const [, campaign, choice] = poll ? [null, miniAppCampaign, poll[1]] : rating;
+      const key = poll ? miniAppCampaign : campaign ? "rating-update-20261123-v1" : "rating-20261120-v1";
       const voteKey = key + ":" + row.user_id;
       const receipt = update.messageId != null && await store.setting(voteKey) === null
         && await store.campaignReceipt(row.user_id, key, update.messageId);
@@ -69,12 +71,12 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
         const later = choice === "later";
         const en = user.language === "en";
         const low = Number(choice) <= 2;
-        const text = campaign
+        const text = poll ? miniAppNotice(user.language, choice).text : campaign
           ? titledUpdate(user, brandedMenu)
           : en
           ? (low ? "💛 Thanks for being honest\n\nMessage the author with suggestions" : choice === "3" ? "🙌 Thanks for rating the bot" : "💛 Thanks for the support\n\nGlad the bot helps")
           : (low ? "💛 Спасибо за честную оценку\n\nЕсли есть идея, напиши автору" : choice === "3" ? "🙌 Спасибо за оценку" : "💛 Спасибо за поддержку\n\nЗдорово, что бот помогает");
-        statements.push(["INSERT INTO settings(key,value) VALUES(?,?)", voteKey, JSON.stringify(later ? choice : Number(choice))]);
+        statements.push(["INSERT INTO settings(key,value) VALUES(?,?)", voteKey, JSON.stringify(poll || later ? choice : Number(choice))]);
         statements.push(job(user, "rating-response", String(update.messageId), { priority: -2, payload: {
           manual: true, messageId: update.messageId, remove: later, text,
           keyboard: { inline_keyboard: !campaign && low ? [informationKeyboard(user, brandedMenu).inline_keyboard[0]] : [] },
@@ -190,9 +192,9 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       supportDetails: true, branded: brandedMenu, keyboard: { inline_keyboard: [[button(t(user).back, "support", { branded: brandedMenu })]] }, editId: update.messageId ?? null,
     });
     else if (action === "later") reply(titled("menu", t(user).closed), mainMenu(), update.messageId);
-    else if (action === "diagnostics") {
-      // Owner-only route is also checked by the Worker. Aggregates, no users.
-      jobs.push(job(user, "diagnostics", String(row.update_id), { priority: 0, payload: { manual: true } }));
+    else if (/^diagnostics(?::[1-9]\d{0,4})?$/u.test(action)) {
+      // Delivery checks the owner again before loading votes.
+      if (String(user.user_id) === String(ownerId)) jobs.push(job(user, "diagnostics", String(row.update_id), { priority: 0, payload: { manual: true, page: Number(action.split(":")[1] ?? 1) } }));
     } else if (action === "widget" || action.startsWith("widget:")) {
       if (user.group_id === widgetGroup) {
         const w = t(user);
