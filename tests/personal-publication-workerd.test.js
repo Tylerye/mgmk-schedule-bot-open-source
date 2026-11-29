@@ -14,7 +14,7 @@ test('workerd immediately delivers a new publication across 22 groups without Cr
   const baseline = process.env.PERSONAL_MEASURE_REF;
   const schemaRef = process.env.PERSONAL_MEASURE_SCHEMA_REF || baseline;
   const recipients = Number(process.env.PERSONAL_MEASURE_USERS ?? 60);
-  assert.ok([60,120].includes(recipients));
+  assert.ok([60,120,130].includes(recipients));
   if (baseline) assert.match(baseline, /^[a-f0-9]{7,40}$/u);
   if (schemaRef) assert.match(schemaRef, /^[a-f0-9]{7,40}$/u);
   const script = (await build({ stdin: { contents: `import worker from './personal/worker.js';

@@ -65,6 +65,17 @@ function sourceFingerprint(source) {
   return JSON.stringify([source.id, source.lastModified, source.contentLength, source.etag]);
 }
 
+async function studentSourceSnapshot(db) {
+  const row = await db.prepare("SELECT json_object('documents',json_extract(json,'$.documents'),'dates',"
+    + "json((SELECT json_group_array(key) FROM json_each(app_state.json,'$.schedules')))) AS json FROM app_state WHERE id=1").first();
+  const snapshot = row?.json ? JSON.parse(row.json) : {};
+  return { documents: snapshot.documents ?? {}, schedules: Object.fromEntries((snapshot.dates ?? []).map(date => [date, true])) };
+}
+
+function needsStudentParse(state, candidate) {
+  return !state.schedules[candidate.scheduleDate] || hasSourceChanged(state.documents[candidate.id], candidate);
+}
+
 function pruneState(state, config, now) {
   const oldest = addDays(dateInTimezone(now, config.timezone), -14);
   for (const [date] of Object.entries(state.schedules)) {
@@ -125,7 +136,7 @@ async function pollSourceAndDispatch(env, store, config, logger, now, candidates
   const ready = [];
   const health = { lastSourcePollAt: nowIso, nextSourcePollAt: new Date(now.getTime() + 60_000).toISOString() };
   for (const candidate of candidates) {
-    if (!hasSourceChanged(store.state.documents[candidate.id], candidate) && store.state.schedules[candidate.scheduleDate]) continue;
+    if (!needsStudentParse(store.state, candidate)) continue;
     health.lastSourceChangeAt = nowIso;
     const job = await ensureParseJob(env.DB, candidate, nowIso);
     if (await env.DB.prepare("SELECT 1 FROM parser_results WHERE job_id = ?").bind(job.id).first()) continue;
@@ -388,11 +399,13 @@ async function dispatchMaintenance(env, tick = new Date()) {
   const logger = createLogger(env.LOG_LEVEL || "info");
   // Public HTTP creates independent invocations/CPU budgets. Equivalent Cron
   // expressions were accepted by the API but did not fire independently.
-  const lanes = maintenanceLanes(env).filter(lane =>
-    (lane !== "source" && lane !== "teacher-source") || backgroundPolicy(tick).night || tick.getUTCMinutes() % 2 === 0);
+  const policy = backgroundPolicy(tick);
+  const fullSourcePoll = policy.run && (policy.night || tick.getUTCMinutes() % 2 === 0);
+  const lanes = policy.run ? maintenanceLanes(env).filter(lane => lane !== "teacher-source" || fullSourcePoll) : ["source"];
   const results = await Promise.allSettled(lanes.map(async lane => {
-    const response = await fetch(`${maintenanceOrigin}/internal/maintenance/${lane}`, {
-      method: "POST", headers: await maintenanceHeaders(env, `/internal/maintenance/${lane}`),
+    const path = "/internal/maintenance/" + (lane === "source" && !fullSourcePoll ? "source-probe" : lane);
+    const response = await fetch(maintenanceOrigin + path, {
+      method: "POST", headers: await maintenanceHeaders(env, path),
       signal: AbortSignal.timeout(55_000), redirect: "manual",
     });
     await response.body?.cancel();
@@ -407,10 +420,19 @@ async function dispatchMaintenance(env, tick = new Date()) {
 
 async function handleMaintenance(request, env, pathname, context) {
   if (!await verifyMaintenance(request, env)) return json({ ok: false }, 403);
-  const lane = pathname.slice("/internal/maintenance/".length);
+  const probe = pathname === "/internal/maintenance/source-probe";
+  const lane = probe ? "source" : pathname.slice("/internal/maintenance/".length);
   if (!maintenanceLanes(env).includes(lane)) return json({ ok: false }, 404);
   if (request.method !== "POST") return json({ ok: false }, 405);
   const interval = Math.floor(Number(request.headers.get("x-maintenance-time")) / 60000);
+  // Extra ticks only take the source lease if a PDF needs processing. The
+  // regular poll rechecks Drive under lock before it can dispatch a job.
+  if (probe) {
+    const candidates = await discoverCandidates(configFromEnv(env), new Date(), createLogger(env.LOG_LEVEL || "info"));
+    if (!candidates.length) return json({ ok: true });
+    const state = await studentSourceSnapshot(env.DB);
+    if (!candidates.some(candidate => needsStudentParse(state, candidate))) return json({ ok: true });
+  }
   const combinedSourceLease = lane === "source" || lane === "teacher-source";
   const claim = async () => (await env.DB.prepare("INSERT INTO runtime_locks(name,owner,locked_until) VALUES(?,'maintenance',?) ON CONFLICT(name) DO UPDATE SET locked_until=excluded.locked_until WHERE runtime_locks.locked_until<excluded.locked_until").bind(`maintenance-admission:${lane}`, interval).run()).meta?.changes > 0;
   // Idle probes only read current state and coalesce health. Claim the signed
@@ -533,10 +555,7 @@ async function scheduled(env, lane = "all", interval = null, admit = null) {
     const candidates = await discoverCandidates(config, new Date(), logger);
     // Discovery needs document fingerprints and the existence of dates, not
     // the complete lesson bodies and their published copies.
-    const row = await env.DB.prepare("SELECT json_object('documents',json_extract(json,'$.documents'),'dates',"
-      + "json((SELECT json_group_array(key) FROM json_each(app_state.json,'$.schedules')))) AS json FROM app_state WHERE id=1").first();
-    const snapshot = row?.json ? JSON.parse(row.json) : {};
-    const store = { state: { documents: snapshot.documents ?? {}, schedules: Object.fromEntries((snapshot.dates ?? []).map(date => [date, true])) } };
+    const store = { state: await studentSourceSnapshot(env.DB) };
     const { ready, health } = await pollSourceAndDispatch(env, store, config, logger, new Date(), candidates);
     for (const job of ready) {
       await phase("github_dispatch", async () => {
@@ -655,7 +674,7 @@ export default {
   async scheduled(controller, env, context) {
     if (controller.cron === "* * * * *") {
       const tick = new Date(controller.scheduledTime ?? Date.now());
-      if (backgroundPolicy(tick).run) context.waitUntil(dispatchMaintenance(env, tick));
+      context.waitUntil(dispatchMaintenance(env, tick));
       return;
     }
     // Legacy/local explicit invocation; production has exactly one Cron.

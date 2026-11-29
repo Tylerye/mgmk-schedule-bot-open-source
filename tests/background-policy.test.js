@@ -29,14 +29,24 @@ test('Minsk quiet hours start at 20:00 and end at 06:30', () => {
   assert.equal(minutes.filter(date => backgroundPolicy(date).run).length, 42);
 });
 
-test('both Cron entrypoints skip D1 and fanout on a quiet minute', async () => {
+test('a quiet minute dispatches only the lightweight student source probe', async () => {
   const code=(await build({entryPoints:['cloudflare/worker.js'],bundle:true,write:false,format:'esm',platform:'node',external:['node:crypto']})).outputFiles[0].text;
   const main=(await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)).default;
   const env={DB:{prepare(){assert.fail('no database access');}},SELF:{fetch(){assert.fail('no HTTP lane');}}};
   const ctx={waitUntil(){assert.fail('no background work');}};
   const controller={cron:'* * * * *',scheduledTime:at('20:01').getTime()};
   await worker.scheduled(controller,env,ctx);
-  await main.scheduled(controller,env,ctx);
+  const original = globalThis.fetch, calls = [], pending = [];
+  try {
+    globalThis.fetch = async url => {
+      calls.push(String(url));
+      return new Response('{}');
+    };
+    await main.scheduled(controller,{...env, WORKER_PUBLIC_ORIGIN:'https://worker.audit-fixture.net', MAINTENANCE_SIGNING_SECRET:'x'.repeat(32)},
+      {waitUntil(p){pending.push(p);}});
+    await Promise.all(pending);
+    assert.deepEqual(calls,['https://worker.audit-fixture.net/internal/maintenance/source-probe']);
+  } finally { globalThis.fetch = original; }
 });
 
 test('due users are visible even with an empty jobs queue; saving health is degraded', async t => {

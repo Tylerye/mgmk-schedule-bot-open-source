@@ -228,6 +228,37 @@ test('a repeated source tick cannot erase a source error or poll again', async (
   } finally {Date.now=originalNow;f.cleanup();}
 });
 
+test('extra student poll skips writes for unchanged PDF and dispatches a same-ID correction once', async () => {
+  const f = await fixture(), drive = globalThis.fetch;
+  const tick = new Date(today + 'T20:01:00+03:00');
+  const env = { ...f.env, WORKER_PUBLIC_ORIGIN: 'https://worker.audit-fixture.net', MAINTENANCE_SIGNING_SECRET: 'x'.repeat(32) };
+  let admissions = 0;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).startsWith(env.WORKER_PUBLIC_ORIGIN)) {
+      assert.equal(new URL(url).pathname, '/internal/maintenance/source-probe');
+      admissions++;
+      return f.lane('source-probe', { clearAdmission: false });
+    }
+    return drive(url, options);
+  };
+  try {
+    f.store.state.schedules[tomorrow] = f.store.state.schedules[today];
+    const document = { id: fileId, scheduleDate: tomorrow, lastModified: null, etag: null, contentLength: 123 };
+    f.store.state.documents[fileId] = document;
+    await f.store.save();
+    const before = f.sqlite.prepare('SELECT total_changes() n').get().n;
+    await dispatchMaintenance(env, tick);
+    assert.equal(f.sqlite.prepare('SELECT total_changes() n').get().n, before);
+    assert.equal(admissions, 1);
+    document.contentLength = 122;
+    await f.store.save();
+    await dispatchMaintenance(env, tick);
+    await dispatchMaintenance(env, tick);
+    assert.equal(admissions, 3);
+    assert.equal(f.calls.filter(c => c.url.includes('api.github.com')).length, 1);
+  } finally { f.cleanup(); }
+});
+
 test("minute dispatcher starts every bounded lane without database work or blind retries", async () => {
   const original = globalThis.fetch; const calls = [];
   globalThis.fetch = async (url, options) => {
@@ -243,7 +274,8 @@ test("minute dispatcher starts every bounded lane without database work or blind
       && !c.options.headers.authorization && !!c.options.headers["x-maintenance-signature"] && c.options.signal));
     calls.length = 0;
     await dispatchMaintenance({ ...env, TEACHERS_ENABLED: "true" }, new Date("2026-11-19T09:01:00+03:00"));
-    assert.equal(calls.length, 9);
+    assert.equal(calls.length, 10);
+    assert.ok(calls.some(c => c.path.endsWith('/source-probe')));
     assert.ok(calls.every(c => !c.path.endsWith("source")));
     calls.length = 0;
     await assert.rejects(dispatchMaintenance({ ...env, TEACHERS_ENABLED: "true" }, new Date("2026-11-19T20:15:00+03:00")));

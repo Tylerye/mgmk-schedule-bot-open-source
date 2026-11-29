@@ -145,10 +145,18 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     await db.prepare("UPDATE budgets SET rows_written=? WHERE day=?").bind(budgetRow.rows_written,budgetRow.day).run();
     calls.splice(11);
     const monday = weekRange(new Date()).start;
-    const planDate = date === monday ? addDays(monday, 1) : monday;
+    // The weekly screen only includes Monday through Saturday.
+    const pdfDate = date > addDays(monday, 5) ? monday : date;
+    if (pdfDate !== date) {
+      const weeklyPdf = await sampleSchedule('8Са',pdfDate);
+      await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES('weekly-pdf',?,1,'{}',1,'ready')").bind(pdfDate).run();
+      await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,'weekly-pdf',1)").bind(pdfDate).run();
+      await db.prepare("INSERT INTO snapshots(dataset_id,group_id,hash,payload) VALUES('weekly-pdf','8СА',?,?)").bind(weeklyPdf.hash,JSON.stringify(weeklyPdf)).run();
+    }
+    const planDate = pdfDate === monday ? addDays(monday, 1) : monday;
     const baseline = { effectiveFrom:'2020-01-01', fingerprint:'a'.repeat(64), previous:null,
       groups:{'8СА':{label:'8-Сба',days:{
-        [dayKey(date)]:{lessons:[[1,'УСТАРЕВШИЙ ПРЕДМЕТ','111']],hours:[]},
+        [dayKey(pdfDate)]:{lessons:[[1,'УСТАРЕВШИЙ ПРЕДМЕТ','111']],hours:[]},
         [dayKey(planDate)]:{lessons:[[1,'ПРАКТИКА / Петров И И','321'],[2,'ФИЗИКА','112']],hours:[]},
       }}} };
     const publish = body => mf.dispatchFetch('http://localhost/week-source',{
