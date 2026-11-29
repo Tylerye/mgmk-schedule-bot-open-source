@@ -72,8 +72,8 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
         const text = campaign
           ? titledUpdate(user, brandedMenu)
           : en
-          ? (low ? "💛 Thanks for being honest\n\nTell me what would make the bot better" : choice === "3" ? "🙌 Thanks for rating the bot\n\nI'll keep improving it" : "💛 Thanks for the support\n\nGlad the bot helps")
-          : (low ? "💛 Спасибо за честную оценку\n\nЕсли есть идея, напиши мне, что можно улучшить" : choice === "3" ? "🙌 Спасибо за оценку\n\nБуду дальше улучшать бота" : "💛 Спасибо за поддержку\n\nРад, что бот помогает");
+          ? (low ? "💛 Thanks for being honest\n\nMessage the author with suggestions" : choice === "3" ? "🙌 Thanks for rating the bot" : "💛 Thanks for the support\n\nGlad the bot helps")
+          : (low ? "💛 Спасибо за честную оценку\n\nЕсли есть идея, напиши автору" : choice === "3" ? "🙌 Спасибо за оценку" : "💛 Спасибо за поддержку\n\nЗдорово, что бот помогает");
         statements.push(["INSERT INTO settings(key,value) VALUES(?,?)", voteKey, JSON.stringify(later ? choice : Number(choice))]);
         statements.push(job(user, "rating-response", String(update.messageId), { priority: -2, payload: {
           manual: true, messageId: update.messageId, remove: later, text,
@@ -101,14 +101,19 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     let initialCards = [];
     let homework;
     const cardHomework = async through => homework === undefined ? (homework = await readCardHomework(store, user, now, through)) : homework;
-    const refreshExistingCards = async dates => {
-      const cards = await store.all("SELECT c.date,j.id AS pending,json_extract(j.payload,'$.manual') AS manual "
+    const refreshExistingCards = async (dates, verifyMessageId = null) => {
+      const cards = await store.all("SELECT c.date,j.id AS pending,json_extract(j.payload,'$.manual') AS manual, "
+        + "json_extract(j.payload,'$.verifyMessageId') AS verifyMessageId "
         + "FROM json_each(?) d CROSS JOIN cards c ON c.user_id=? AND c.group_id=? AND c.date=d.value "
         + "LEFT JOIN jobs j ON j.id=?||c.date AND j.epoch=? AND j.status='pending' "
         + "WHERE json_extract(c.parts,'$[0].id') IS NOT NULL",
       JSON.stringify(dates), user.user_id, user.group_id, `${user.user_id}:card:`, user.epoch);
       for (const card of cards) {
-        if (!card.pending) jobs.push(job(user, "card", card.date, { priority: 0, payload: { manual: true, existingOnly: true } }));
+        if (!card.pending) jobs.push(job(user, "card", card.date, { priority: 0, payload: {
+          manual: true, existingOnly: true, ...(verifyMessageId ? { verifyMessageId } : {}),
+        } }));
+        else if (verifyMessageId && card.verifyMessageId !== verifyMessageId)
+          jobs.push(["UPDATE jobs SET priority=MIN(priority,0),payload=json_set(payload,'$.manual',json('true'),'$.verifyMessageId',?) WHERE id=?", verifyMessageId, card.pending]);
         else if (!card.manual) jobs.push(["UPDATE jobs SET priority=MIN(priority,0),payload=json_set(payload,'$.manual',json('true')) WHERE id=?", card.pending]);
       }
     };
@@ -243,9 +248,10 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
           if (pinned && card?.parts[0]?.id === user.pin_message_id) {
             const fresh = renderPersonal(schedule, user, { now, branded: brandedMenu, mode: card.mode, lessonChanges });
             const expected = homeworkOnCard(fresh, schedule, user, assignments, brandedMenu);
-            if (expected.parts.length <= card.parts.length && expected.parts.some((text, i) =>
-              card.parts[i]?.id && card.parts[i].hash !== screenHash(text, i ? undefined : expected.keyboard)))
-              await refreshExistingCards([date]);
+            const verifyMessageId = card.parts[0].themeAccepted === true ? null : user.pin_message_id;
+            if (expected.parts.length <= card.parts.length && (verifyMessageId || expected.parts.some((text, i) =>
+              card.parts[i]?.id && card.parts[i].hash !== screenHash(text, i ? undefined : expected.keyboard))))
+              await refreshExistingCards([date], verifyMessageId);
           }
           const keyboard = structuredClone(rendered.keyboard);
           for (const row of keyboard.inline_keyboard) for (const item of row) {

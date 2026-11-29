@@ -6,6 +6,19 @@ import { readFile, readdir } from 'node:fs/promises';
 import { sampleSchedule } from './helpers/personal-fixture.js';
 import { addDays, dateInTimezone, dayKey } from '../src/dates.js';
 import { weekRange } from '../src/personal/week.js';
+
+test('the weekly view turns to Monday after Saturday classes in Minsk', () => {
+  for (const [time, monday] of [
+    ['2026-11-28T16:29:59+03:00', '2026-11-23'],
+    ['2026-11-28T16:30:00+03:00', '2026-11-30'],
+    ['2026-11-29T00:01:00+03:00', '2026-11-30'],
+    ['2026-11-30T00:01:00+03:00', '2026-11-30'],
+  ]) {
+    const range = weekRange(new Date(time));
+    assert.equal(range.start, monday);
+    assert.equal(range.end, addDays(monday, 5));
+  }
+});
 import { relayPersonalUpdate } from '../cloudflare/personal-relay.js';
 
 test('a real D1 trigger admits a tap and delivers its timetable without Cron or other users', async () => {
@@ -146,7 +159,7 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     calls.splice(11);
     const monday = weekRange(new Date()).start;
     // The weekly screen only includes Monday through Saturday.
-    const pdfDate = date > addDays(monday, 5) ? monday : date;
+    const pdfDate = date < monday || date > addDays(monday, 5) ? monday : date;
     if (pdfDate !== date) {
       const weeklyPdf = await sampleSchedule('8Са',pdfDate);
       await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES('weekly-pdf',?,1,'{}',1,'ready')").bind(pdfDate).run();

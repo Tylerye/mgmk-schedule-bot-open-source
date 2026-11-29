@@ -33,7 +33,7 @@ export function parseReminderArgument(argument, now = Date.now()) {
 function promptView(r) {
   const date = new Intl.DateTimeFormat('ru', { timeZone: ZONE, day: 'numeric', month: 'long' }).format(new Date(r.due_at));
   const when = `${date} в ${timeInTimezone(new Date(r.due_at), ZONE)} · время Минска`;
-  const labels = { pending: `Напомню ${when}`, sending: `Отправляю напоминание · ${when}`, sent: 'Напоминание отправлено',
+  const labels = { pending: `Бот напомнит ${when}`, sending: `Бот отправляет напоминание · ${when}`, sent: 'Напоминание отправлено',
     cancelled: 'Напоминание отменено', missed: 'Напоминание пропущено — прошло больше 15 минут',
     uncertain: 'Результат отправки неизвестен — автоматический повтор отключён', failed: 'Не удалось отправить напоминание — исходное сообщение недоступно или Telegram отклонил запрос' };
   return { text: `<b>${labels[r.status]}</b>`, replyMarkup: { inline_keyboard: r.status === 'pending'

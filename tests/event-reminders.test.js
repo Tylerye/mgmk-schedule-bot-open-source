@@ -62,7 +62,7 @@ test('create persists sanitized intent, confirms once, binds bot suffix and supp
   assert.ok(!JSON.stringify(intent).includes('завтра'));
   assert.equal((await f.row()).due_at, due + 86_400_000);
   assert.equal(f.sent.length, 1);
-  assert.match(f.sent[0].text, /Напомню 4 октября в 08:00 · время Минска/);
+  assert.match(f.sent[0].text, /Бот напомнит 4 октября в 08:00 · время Минска/);
   assert.equal(f.sent[0].options.replyToMessageId, 5);
   assert.ok(Buffer.byteLength(f.sent[0].options.replyMarkup.inline_keyboard[0][0].callback_data) <= 64);
   assert.ok(!JSON.stringify(await f.store.all('SELECT * FROM event_reminders')).includes('SECRET'));

@@ -231,8 +231,12 @@ test("a weekly forecast stores the selected occurrence and recalculates it from 
     await f.store.batch(statements);
     return screen;
   };
-  assert.match((await show("hw:save:1:2026-12-02")).text, /Урок после ближайшего/u);
+  assert.match((await show("hw:save:1:2026-12-02")).text, /2 декабря \(по плану\)/u);
   assert.equal((await readHomework(f.store, 100)).items[0].relative.number, 2);
+  const list = await show("hw");
+  assert.match(list.text, /<b>Математика<\/b>[\s\S]*Второе занятие/u);
+  assert.equal(list.keyboard.inline_keyboard[0][0].text, "1. Математика · 02.12");
+  assert.equal((await show("hw:move:1")).keyboard.inline_keyboard[0][0].text, "Ср, 25.11 · по плану");
   await installSchedules(f.store, [await sampleSchedule("8Са", "2026-11-24")]);
   await installSchedules(f.store, [await sampleSchedule("8Са", "2026-11-25")], { id: "b".repeat(64) });
   assert.doesNotMatch((await show("hw:day:2026-11-24")).text, /Второе занятие/u);

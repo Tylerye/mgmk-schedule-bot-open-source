@@ -26,10 +26,23 @@ function formatUpdateSurvey(text) {
 }
 
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const cardEmojiIds = text => Array.from(text.matchAll(/<tg-emoji emoji-id="(\d+)">/gu), match => match[1]);
+const buttonEmojiIds = markup => markup?.inline_keyboard?.flat().flatMap(button => button.icon_custom_emoji_id ?? []) ?? [];
+const sameEmojiIds = (expected, actual) => expected.length === actual.length && expected.every((id, index) => id === actual[index]);
+const notModified = error => /message is not modified/iu.test(error.description ?? "");
+
+function confirmedCardTheme(body, text, markup, result) {
+  const textIds = cardEmojiIds(body.text);
+  const buttonIds = buttonEmojiIds(body.reply_markup);
+  if (!sameEmojiIds(textIds, cardEmojiIds(text)) || !sameEmojiIds(buttonIds, buttonEmojiIds(markup))) return false;
+  if (typeof result?.text !== "string") return true;
+  const entities = result.entities?.filter(entity => entity.type === "custom_emoji").map(entity => entity.custom_emoji_id) ?? [];
+  return sameEmojiIds(textIds, entities) && sameEmojiIds(buttonIds, buttonEmojiIds(result.reply_markup));
+}
 
 // One Telegram operation per user invocation. Every send has a durable intent
 // first. A process dying between intent and receipt leaves it uncertain.
-export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), { queuedEdit = false, strictTheme = false, clock } = {}) {
+export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), { queuedEdit = false, strictTheme = false, checkCardTheme = false, clock } = {}) {
   const id = `${user.user_id}:${key}`;
   const sendsMessage = ["sendMessage", "sendRichMessage", "sendWidget"].includes(method);
   // For queued cards and manual screens the job is already durable intent.
@@ -63,20 +76,30 @@ export async function telegramOperation(store, client, user, key, method, body, 
     ["UPDATE users SET last_api_at=? WHERE user_id=?", claimedAt, user.user_id],
   ]);
   try {
+    let themeAccepted;
     const result = body.text === undefined || strictTheme ? await client.call(method, body)
-      : await sendWithThemeFallback((text, markup) => client.call(method, {
-        ...body, text, ...(markup ? { reply_markup: markup } : {}),
-      }), body.text, body.reply_markup, { customEmojiOnly: true });
+      : await sendWithThemeFallback(async (text, markup) => {
+        let result;
+        try {
+          result = await client.call(method, { ...body, text, ...(markup ? { reply_markup: markup } : {}) });
+        } catch (error) {
+          if (!checkCardTheme || method !== "editMessageText" || !notModified(error)) throw error;
+          result = true;
+        }
+        if (checkCardTheme) themeAccepted = confirmedCardTheme(body, text, markup, result);
+        return result;
+      }, body.text, body.reply_markup, { customEmojiOnly: true });
     const themedReceipt = strictTheme && {
       custom_emoji: Boolean(result?.entities?.some(entity => entity.type === "custom_emoji" && entity.custom_emoji_id === homeworkEmojiId)),
     };
-    const stable = sendsMessage ? { message_id: result?.message_id, ...themedReceipt } : themedReceipt || true;
+    const cardTheme = themeAccepted === undefined ? null : { themeAccepted };
+    const stable = sendsMessage ? { message_id: result?.message_id, ...themedReceipt, ...cardTheme } : cardTheme || themedReceipt || true;
     if (sendsMessage && !Number.isSafeInteger(stable.message_id)) throw new Error("Missing Telegram receipt");
     if (method === "sendMessage") stable.content_hash = digest([body.text, body.reply_markup ?? { inline_keyboard: [] }]);
     if (journal) await store.run("UPDATE operations SET status='succeeded',result=? WHERE id=?", JSON.stringify(stable), id);
     return { done: true, result: stable };
   } catch (error) {
-    if (method === "editMessageText" && /message is not modified/iu.test(error.description ?? "")) {
+    if (method === "editMessageText" && notModified(error)) {
       if (journal) await store.run("UPDATE operations SET status='succeeded',result='true' WHERE id=?", id);
       return { done: true, result: true };
     }
@@ -121,6 +144,8 @@ async function applyOutcome(store, job, outcome) {
 
 const pinCards = cards => cards.map(c => ({ date: c.date, messageId: c.parts[0]?.id, hasLessons: Boolean(c.schedule?.lessons.length) }));
 const currentPin = user => ({ messageId: user.pin_message_id, date: user.pin_date });
+const needsLegacyPinTheme = (user, card, branded) => branded && user.auto_pin && !user.paused && user.pin_message_id
+  && card.date === user.pin_date && card.parts[0]?.id === user.pin_message_id && card.parts[0].themeAccepted === undefined;
 async function loadCards(store, user, excludeDate = "") {
   const rows = await store.all("SELECT c.*,s.payload AS active_payload FROM cards c LEFT JOIN active_versions a ON a.date=c.date "
     + "LEFT JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=c.group_id "
@@ -176,7 +201,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const homeworkNotice = job.kind === "alert" && payload.manual === true && [homeworkCampaign, homeworkThemeJob].includes(job.date);
     if ((job.epoch !== user.epoch && job.kind !== "rating-response" && !homeworkNotice && !(job.kind === "alert" && ["rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !payload.manual)) { await finishJob(store, job, "cancelled"); return; }
     if (mode === "stopped" || (mode !== "normal" && !payload.manual)) return;
-    const op = (key, method, body) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply' || job.kind === 'rating-response' || job.date === surveyFormatJob, strictTheme: homeworkNotice, clock });
+    const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply' || job.kind === 'rating-response' || job.date === surveyFormatJob, strictTheme: homeworkNotice, checkCardTheme, clock });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,
       disable_notification: silent, ...(keyboard ? { reply_markup: keyboard } : {}) });
     if (job.kind === "commands") {
@@ -362,7 +387,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         const text = rendered.parts[index] ?? t(user).emptyPart;
         const keyboard = index === 0 ? rendered.keyboard : { inline_keyboard: [] };
         const hash = digest([text, keyboard]);
-        const verify = index === 0 && Boolean(payload.verifyMessageId) && parts[index]?.id === payload.verifyMessageId;
+        const verify = index === 0 && (Boolean(payload.verifyMessageId) && parts[index]?.id === payload.verifyMessageId
+          || needsLegacyPinTheme(user, card, brandedMenu));
         if (parts[index]?.hash === hash && !verify) continue;
         if (payload.existingOnly && !parts[index]?.id) { await finishJob(store, job, "cancelled"); return; }
         if (changed) {
@@ -375,7 +401,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         const body = { ...sendBody(text, keyboard, !user.sound), ...(parts[index]?.id ? { message_id: parts[index].id } : {}) };
         const key = method === "sendMessage" ? `send-card:${user.group_id}:${job.date}:${index}${parts[index]?.replacementFor ? ":replace:"+parts[index].replacementFor : ""}`
           : `edit-card:${user.epoch}:${job.revision}:${user.group_id}:${job.date}:${index}:${parts[index].id}:${hash}`;
-        const result = await op(key, method, body);
+        const result = await op(key, method, body, index === 0 && brandedMenu);
         if (result.failed && result.replaceable && parts[index]?.id && !payload.existingOnly) {
           parts[index]={...parts[index],id:null,hash:null,replacementFor:parts[index].id};
           await store.run("UPDATE cards SET parts=? WHERE user_id=? AND group_id=? AND date=?", JSON.stringify(parts),id,user.group_id,job.date);
@@ -383,7 +409,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         }
         if (await applyOutcome(store, job, result)) {
           const metadata = index === 0 && lessonChanges ? { lessonChanges } : {};
-          parts[index] = { ...metadata, id: parts[index]?.id ?? result.result.message_id, hash: method === "sendMessage" ? result.result.content_hash : hash };
+          const themeAccepted = result.result.themeAccepted;
+          parts[index] = { ...metadata, id: parts[index]?.id ?? result.result.message_id, hash: method === "sendMessage" ? result.result.content_hash : hash,
+            ...(themeAccepted === undefined ? {} : { themeAccepted }) };
           if (parts[index].hash !== hash) {
             // A recovered receipt may contain an older render. Keep its ID and
             // let the next lane edit it before completing schedule metadata.
@@ -456,12 +484,14 @@ async function editDueCard(store, user, candidate, next, date, { client, clock, 
   const result = await telegramOperation(store, client, user, "", "editMessageText", {
     chat_id: id, message_id: part.id, text: rendered.parts[0], parse_mode: "HTML",
     disable_web_page_preview: true, disable_notification: !user.sound, reply_markup: rendered.keyboard,
-  }, date.getTime(), { queuedEdit: true, clock });
+  }, date.getTime(), { queuedEdit: true, checkCardTheme: rendered.parts[0].includes("<tg-emoji "), clock });
   if (result.blocked) return true; // telegramOperation already disabled the recipient.
   const statements = [];
   let expectedParts = pending;
   if (result.done || result.replaceable) {
-    const parts = result.done ? [{ ...part, hash }] : [{ ...part, id: null, hash: null, replacementFor: part.id }];
+    const updated = result.done ? { ...part, hash, themeAccepted: result.result.themeAccepted }
+      : { ...part, id: null, hash: null, replacementFor: part.id };
+    const parts = [updated];
     expectedParts = JSON.stringify(parts);
     statements.push([update, expectedParts, id, group, day, pending, ...args]);
   }
@@ -495,7 +525,10 @@ async function enqueueDueLocked(store, fresh, date, brandedMenu, direct) {
     const base = renderPersonal(schedule, fresh, { mode: card.mode, now: date, branded: brandedMenu, lessonChanges: lessonDetailsChanges(schedule, card) });
     const rendered = homeworkOnCard(base, schedule, fresh, homework, brandedMenu);
     const count = Math.max(card.parts.length, rendered.parts.length);
-    if (!Array.from({ length: count }, (_, i) => card.parts[i]?.hash === digest([rendered.parts[i] ?? t(fresh).emptyPart, i ? { inline_keyboard: [] } : rendered.keyboard])).every(Boolean)) {
+    // Older receipts recorded the intended hash even after losing custom emoji.
+    // Check just the active pin on a scheduled pass, alongside ordinary edits.
+    if (needsLegacyPinTheme(fresh, card, brandedMenu) || !Array.from({ length: count }, (_, i) =>
+      card.parts[i]?.hash === digest([rendered.parts[i] ?? t(fresh).emptyPart, i ? { inline_keyboard: [] } : rendered.keyboard])).every(Boolean)) {
       const pending = await store.first("SELECT 1 FROM jobs WHERE id=? AND status='pending' AND epoch=?", `${fresh.user_id}:card:${schedule.date}`, fresh.epoch);
       if (!pending) {
         statements.push(store.jobStatement(fresh, "card", schedule.date, { priority: 3, due: now }));

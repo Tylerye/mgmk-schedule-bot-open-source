@@ -1,5 +1,5 @@
 import bells from "../../config/bells.json" with { type: "json" };
-import { addDays, dateInTimezone, dayKey } from "../dates.js";
+import { addDays, dateInTimezone, dayKey, timeInTimezone } from "../dates.js";
 import { escapeHtml } from "../schedule/format.js";
 import { buildScheduleTimeline } from "../schedule/timeline.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
@@ -8,7 +8,8 @@ import { backToMenu, button, personalDateLabel, personalEventLines, screenText, 
 export function weekRange(now) {
   const today = dateInTimezone(now, "Europe/Minsk");
   const weekday = new Date(today + "T12:00:00Z").getUTCDay();
-  const start = addDays(today, -((weekday + 6) % 7));
+  const afterSchoolWeek = weekday === 0 || (weekday === 6 && timeInTimezone(now, "Europe/Minsk") >= "16:30");
+  const start = addDays(today, (afterSchoolWeek ? 7 : 0) - ((weekday + 6) % 7));
   return { today, start, end: addDays(start, 5) };
 }
 
@@ -49,9 +50,9 @@ export function weekPage({ schedules, plan, publishedDates }, user, range, brand
   const shortDate = date => date.slice(5).split("-").reverse().join(".");
   const span = shortDate(range.start) + "–" + shortDate(range.end);
   const intro = en
-    ? ["The weekly plan is checked every 3–4 days and can change",
+    ? ["The bot checks the plan every 3–4 days. Classes may change",
       "The latest daily PDF takes priority · For important plans, double-check on the college site"]
-    : ["План на неделю ориентировочный, проверяю его раз в 3–4 дня",
+    : ["Бот проверяет план раз в 3–4 дня. Пары могут поменяться",
       "Дневной PDF всегда в приоритете · Если строишь планы, сверься с сайтом колледжа"];
   const alert = en ? "The bot can still tell you about changes if alerts are on"
     : "Если включены «Замены», бот напишет, когда поменяются пары";

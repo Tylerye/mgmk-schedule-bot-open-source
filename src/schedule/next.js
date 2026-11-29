@@ -29,7 +29,7 @@ export function formatNextMessage(schedule, { now = new Date(), timezone = "Euro
   const result = selectNextEvent(schedule, now, timezone);
   if (result.status === "missing") return "Расписание на сегодня ещё не найдено.";
   if (result.status === "empty") return "В расписании на сегодня занятий нет.";
-  if (result.status === "unknown") return "Время занятий в расписании неизвестно — не могу точно определить текущий или следующий урок.";
+  if (result.status === "unknown") return "В расписании не указано время занятий";
   if (result.status === "finished") return "На сегодняшний день занятия окончены\n\nНовое расписание появится здесь, когда колледж его опубликует";
   const { event, minutes } = result;
   const current = result.status === "current";

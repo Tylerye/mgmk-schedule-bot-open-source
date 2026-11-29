@@ -61,7 +61,7 @@ test('idle ticks take the cheap path until the first pending job is due', async 
   await f.store.run("UPDATE jobs SET due=?, priority=99 WHERE date='ready'", +due);
   assert.equal(await new PersonalStore(f.db).accountIdleTick(now), false);
 });
-async function fixture(t, { cards=true }={}) {
+async function fixture(t, { cards=true, branded=false }={}) {
   const f=await personalFixture();t.after(()=>f.close());
   const s=await sampleSchedule(), tomorrow=await sampleSchedule('8Са','2026-11-13');
   await installSchedules(f.store,[s]); await installSchedules(f.store,[tomorrow],{id:'c'.repeat(64)});
@@ -69,7 +69,7 @@ async function fixture(t, { cards=true }={}) {
   const user=await f.store.user(100);
   if(cards) {
     for(const [j,schedule] of [s,tomorrow].entries()) {
-      const r=renderPersonal(schedule,user,{now:local('08:59')});
+      const r=renderPersonal(schedule,user,{now:local('08:59'),branded});
       await f.store.run('INSERT INTO cards(user_id,group_id,date,parts,schedule_hash,schedule_payload) VALUES(?,?,?,?,?,?)',100,s.canonicalGroup,schedule.date,
         JSON.stringify(r.parts.map((text,i)=>({id:88+j*10+i,hash:hash([text,i?{inline_keyboard:[]}:r.keyboard])}))),schedule.hash,JSON.stringify(schedule));
     }
@@ -379,6 +379,101 @@ test('clock-driven delivery edits the existing card using one user lease', async
   assert.equal((await f.store.first('SELECT count(*) n FROM lease_writes')).n,1);
   assert.equal((await f.store.user(100)).pin_message_id,88);
   assert.equal((await f.store.card(f.user,f.tomorrow.date)).parts[0].id,98);
+});
+
+function themedMessage(body) {
+  const entities = Array.from(body.text.matchAll(/<tg-emoji emoji-id="(\d+)">/gu), ([, id]) => ({ type: 'custom_emoji', custom_emoji_id: id }));
+  return { text: 'Timetable', entities, reply_markup: body.reply_markup };
+}
+
+test('the normal clock pass verifies only the legacy pin, even when the saved branded hash matches', async t => {
+  const f = await fixture(t, { branded: true });
+  const now = local('08:59');
+  await f.store.run('UPDATE users SET next_due=? WHERE user_id=100', +now);
+  f.client.call = async (method, body) => {
+    f.calls.push({ method, body });
+    throw Object.assign(Error('already edited'), { description: 'message is not modified', errorCode: 400, apiRejected: true });
+  };
+
+  await deliverUser(f.store, f.client, 100, { now, catchUp: true, brandedMenu: true });
+  assert.deepEqual(f.calls.map(c => [c.method, c.body.message_id]), [['editMessageText', 88]]);
+  assert.match(f.calls[0].body.text, /<tg-emoji/u);
+  assert.equal((await f.store.card(f.user, f.s.date)).parts[0].themeAccepted, true);
+  assert.equal((await f.store.card(f.user, f.tomorrow.date)).parts[0].themeAccepted, undefined);
+  assert.equal((await f.store.user(100)).pin_message_id, 88);
+  await deliverUser(f.store, f.client, 100, { now: new Date(+now + 2000), catchUp: true, brandedMenu: true });
+  assert.equal(f.calls.length, 1);
+});
+
+for (const silentlyStripped of [false, true]) test(`opening the day restores an incomplete branded pin in place (silent=${silentlyStripped})`, async t => {
+  const f = await fixture(t, { branded: true });
+  const now = local('09:00');
+  let recover = false;
+  f.client.call = async (method, body) => {
+    f.calls.push({ method, body });
+    const message = themedMessage(body);
+    if (recover || body.message_id !== 88) return message;
+    if (silentlyStripped) return { ...message, entities: [] };
+    if (body.reply_markup.inline_keyboard.flat().some(button => button.icon_custom_emoji_id)) {
+      throw Object.assign(Error('invalid icon'), { apiRejected: true, errorCode: 400, description: 'BUTTON_CUSTOM_EMOJI_INVALID' });
+    }
+    throw Object.assign(Error('already edited'), { description: 'message is not modified', errorCode: 400, apiRejected: true });
+  };
+
+  await deliverUser(f.store, f.client, 100, { now, catchUp: true, brandedMenu: true });
+  assert.equal((await f.store.card(f.user, f.s.date)).parts[0].themeAccepted, false);
+  assert.equal(f.calls.length, silentlyStripped ? 1 : 2);
+  assert.match(f.calls.at(-1).body.text, /<tg-emoji/u, 'button fallback preserves the text emoji');
+  const afterFallback = f.calls.length;
+  await f.store.run('UPDATE users SET next_due=? WHERE user_id=100', +now + 2000);
+  await deliverUser(f.store, f.client, 100, { now: new Date(+now + 2000), catchUp: true, brandedMenu: true });
+  assert.equal(f.calls.length, afterFallback, 'an unchanged render does not retry the rejected format on the clock');
+  assert.equal(await f.store.first("SELECT 1 FROM jobs WHERE status='pending'"), null);
+  const tap = async (update_id, offset) => {
+    const time = +now + offset;
+    await enqueuePersonalUpdate(f.store, { update_id, userId: 100, action: 'today', messageId: 42, acknowledged: true }, time);
+    await processPersonalInbox(f.store, await f.store.first('SELECT * FROM inbox WHERE update_id=?', update_id), new Date(time), { brandedMenu: true });
+    for (const delay of [2000, 4000]) await deliverUser(f.store, f.client, 100, { now: new Date(time + delay), brandedMenu: true });
+  };
+  recover = true;
+  await tap(1, 4000);
+  const restored = f.calls.at(-1);
+  assert.deepEqual([restored.method, restored.body.message_id], ['editMessageText', 88]);
+  assert.ok(restored.body.reply_markup.inline_keyboard.flat().every(button => button.icon_custom_emoji_id));
+  assert.equal((await f.store.card(f.user, f.s.date)).parts[0].themeAccepted, true);
+  assert.equal((await f.store.user(100)).pin_message_id, 88);
+  const count = f.calls.filter(c => c.body.message_id === 88).length;
+  await tap(2, 8000);
+  assert.equal(f.calls.filter(c => c.body.message_id === 88).length, count);
+  assert.ok(f.calls.every(c => c.method === 'editMessageText'));
+});
+
+test('automatic card delivery pins the branded receipt and the full view preserves its ID and theme', async t => {
+  const f = await fixture(t, { cards: false });
+  const now = local('08:00');
+  f.client.call = async (method, body) => {
+    f.calls.push({ method, body });
+    if (method === 'pinChatMessage') return true;
+    return { message_id: 88, ...themedMessage(body) };
+  };
+  const deliver = (at) => deliverUser(f.store, f.client, 100, { now: at, brandedMenu: true });
+  await f.store.enqueue(f.user, 'card', f.s.date, { due: +now });
+  await deliver(now);
+  await deliver(new Date(+now + 2000));
+  assert.deepEqual(f.calls.map(c => c.method), ['sendMessage', 'pinChatMessage']);
+  const fromSend = await f.store.card(f.user, f.s.date);
+  assert.equal(fromSend.parts[0].themeAccepted, true);
+  assert.equal((await f.store.user(100)).pin_message_id, 88);
+
+  const tapAt = new Date(+now + 4000);
+  await enqueuePersonalUpdate(f.store, { update_id: 1, userId: 100, action: `view:${f.s.date}:full`, messageId: 88, acknowledged: true }, +tapAt);
+  await processPersonalInbox(f.store, await f.store.first('SELECT * FROM inbox WHERE update_id=1'), tapAt, { brandedMenu: true });
+  await deliver(tapAt);
+  assert.deepEqual([f.calls.at(-1).method, f.calls.at(-1).body.message_id], ['editMessageText', 88]);
+  const full = await f.store.card(f.user, f.s.date);
+  assert.equal(full.parts[0].themeAccepted, true);
+  assert.equal(full.mode, 'full');
+  assert.equal((await f.store.user(100)).pin_message_id, 88);
 });
 
 test('clock edit retains a durable retry deadline after Telegram 429', async t => {
