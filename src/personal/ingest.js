@@ -1,5 +1,6 @@
 import { mergeCatalog, groupKey } from "./catalog.js";
 import { jobConflictUpdate } from './store.js';
+import { enqueueMissingFanout, missingFanoutPrefix, missingFanoutStatement } from './missing-groups.js';
 
 const validDate = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 export const MAX_STAGE_SCHEDULES = 24;
@@ -87,7 +88,7 @@ export async function activeSourceStatus(store, sourceId, date = null) {
   return { enabled: true, known, activeGeneration: active?.generation ?? null };
 }
 
-export async function finishDataset(store, id) {
+export async function finishDataset(store, id, now = Date.now()) {
   const dataset = await store.first("SELECT * FROM datasets WHERE id=?", id);
   if (!dataset) throw new Error("Unknown dataset");
   if (dataset.status === "ready") return false;
@@ -96,7 +97,7 @@ export async function finishDataset(store, id) {
   if (rows.length !== dataset.expected_count || rows.some(r => manifest[r.group_id] !== r.hash)) throw new Error("Incomplete dataset; delivery prohibited");
   // Activation and creation of fanout cursors are one transaction. Generations
   // are assigned by the existing source job; older jobs cannot replace newer.
-  const results = await store.batch([
+  const statements = [
     ["UPDATE datasets SET status='ready' WHERE id=?", id],
     ["UPDATE datasets SET status='superseded' WHERE date=? AND generation<? AND status='staging'", dataset.date, dataset.generation],
     // Unchanged groups keep any unfinished cursor; a changed group starts over.
@@ -119,20 +120,25 @@ export async function finishDataset(store, id) {
       + "AND COALESCE(json_extract(value,'$.generation'),0)<=? "
       + "AND EXISTS(SELECT 1 FROM active_versions WHERE date=? AND dataset_id=?)",
       dataset.date, dataset.generation, dataset.date, id],
-  ]);
-  return Number(results[3]?.meta?.changes) > 0;
+  ];
+  if (dataset.source_id) statements.splice(3, 0, missingFanoutStatement(dataset, now));
+  const results = await store.batch(statements);
+  return Number(results[dataset.source_id ? 4 : 3]?.meta?.changes) > 0;
 }
 
 export async function fanoutBatch(store, now = Date.now()) {
   // Do not spend one minute per empty group before reaching the pilot owner.
   // New/resumed subscribers obtain their own current snapshots on entry.
   await store.run("UPDATE fanout SET status='done' WHERE status='pending' "
+    + "AND group_id NOT GLOB '!missing:*' "
     + "AND EXISTS(SELECT 1 FROM datasets d WHERE d.id=fanout.dataset_id AND d.status='ready') "
     + "AND NOT EXISTS(SELECT 1 FROM users u WHERE u.group_id=fanout.group_id AND u.paused=0 AND u.blocked=0 AND u.user_id>fanout.cursor)");
-  const event = await store.first("SELECT f.*,d.date FROM fanout f JOIN datasets d ON d.id=f.dataset_id WHERE f.status='pending' AND d.status='ready' ORDER BY d.generation DESC LIMIT 1");
+  const event = await store.first("SELECT f.*,d.date FROM fanout f JOIN datasets d ON d.id=f.dataset_id WHERE f.status='pending' AND d.status='ready' "
+    + "ORDER BY d.generation DESC,f.group_id GLOB '!missing:*' LIMIT 1");
   if (!event) return;
   const active = await store.first("SELECT dataset_id FROM active_versions WHERE date=?", event.date);
   if (active?.dataset_id !== event.dataset_id) { await store.run("UPDATE fanout SET status='superseded' WHERE dataset_id=? AND status='pending'", event.dataset_id); return; }
+  if (event.group_id.startsWith(missingFanoutPrefix)) return enqueueMissingFanout(store, event, now);
   // A batch spans subscribed groups in one bounded transaction,
   // rather than making late groups wait behind one HTTP invocation per group.
   // Reserve a revision range once; unused revisions are harmless gaps. All

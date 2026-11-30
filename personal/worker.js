@@ -14,6 +14,11 @@ import { deliveryHealth } from '../src/personal/delivery.js';
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const logger = { info() {}, warn() {}, error() {} }; // Do not log user payloads.
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+const FINISH_PUMP_MS = 24000;
+const CRON_PUMP_MS = 50000;
+const FINISH_SETTLE_MS = 29000;
+const DELIVERY_WAVE_USERS = 44;
+const DELIVERY_LANES = 6;
 // Seek to each distinct priority so sparse queues can use the due bound.
 const pendingPriorities = "WITH RECURSIVE priorities(priority) AS ("
   + "SELECT MIN(priority) FROM jobs WHERE status='pending' UNION ALL "
@@ -26,10 +31,9 @@ async function internal(env, path) {
   if (!r.ok) throw new Error(`Personal lane failed: ${r.status}`);
   return r.json();
 }
-async function kick(env, { inbox = true, delivery = true, due = false, fanout = false } = {}) {
+async function kick(env, { inbox = true, delivery = true, due = false, fanout = false, deadline = Date.now() + FINISH_PUMP_MS } = {}) {
   // Bounded orchestration: each inbox/user runs in a separate HTTP invocation
   // with its own CPU budget. A minute Cron resumes after isolate termination.
-  const deadline = Date.now() + 24000;
   let calls = 0;
   // Fresh fanout inserts a dense wave of immediately due rows. The ordered
   // index can stop at the first entries, without enumerating priorities.
@@ -48,13 +52,20 @@ async function kick(env, { inbox = true, delivery = true, due = false, fanout = 
       return { pending: retry, delivery: retry };
     }
   };
+  // Queue a normal-sized release before selecting the first delivery wave.
+  // Leave room for other work when a backlog spans more than ten batches.
+  const fanoutPath = `/fanout?due=${Date.now()}`;
+  for (let batch = 1; fanout && batch < 10 && Date.now() < deadline; batch++) {
+    fanout = Boolean((await run(fanoutPath)).pending);
+    delivery = true;
+  }
   // At most four router calls per wave. Preserve the previous 48-call bound
   // but allow more delivery-only waves after fanout/due work has finished.
   while (calls <= 44 && Date.now() < deadline) {
     let nextDue = null;
     let dueAdvanced = false;
     let deliverAgain = false;
-    if (fanout) { fanout = Boolean((await run('/fanout')).pending); delivery = true; }
+    if (fanout) { fanout = Boolean((await run(fanoutPath)).pending); delivery = true; }
     if (due) {
       const wave = await run('/tick/due');
       due = Boolean(wave.pending);
@@ -85,15 +96,15 @@ async function kick(env, { inbox = true, delivery = true, due = false, fanout = 
   }
 }
 
-async function runUserLanes(env, users, path, startedAt) {
+async function runUserLanes(env, users, path, startedAt, parallel = 4, startWindowMs = 2200) {
   // Keep independent CPU invocations. Pipeline D1/Telegram I/O across
   // recipients while spacing starts and enforcing the durable rate gate.
   const inFlight = new Set();
   let lastStart = 0;
   let failed = 0;
   for (const { user_id: id } of users) {
-    if (inFlight.size >= 4) await Promise.race(inFlight);
-    if (lastStart && Date.now() - startedAt >= 2200) break;
+    if (inFlight.size >= parallel) await Promise.race(inFlight);
+    if (lastStart && Date.now() - startedAt >= startWindowMs) break;
     if (lastStart) await wait(Math.max(0, 105 - (Date.now() - lastStart)));
     lastStart = Date.now();
     const lane = internal(env, path(id))
@@ -189,7 +200,9 @@ export default {
           + "(SELECT COUNT(*) FROM (SELECT 1 FROM users WHERE paused=0 AND blocked=0 AND next_due<=? LIMIT 1)) due,"
           + "EXISTS(SELECT 1 FROM jobs j WHERE j.status='pending' AND j.due<=?" + priorityRange + manualJobsOnly(budget.mode)
           + " AND EXISTS(SELECT 1 FROM users u WHERE u.user_id=j.user_id AND u.blocked=0)) delivery,"
-          + recovery + " recover", now.getTime(), now.getTime(), ...args);
+          + "(SELECT j.due FROM jobs j WHERE j.status='pending' AND j.priority=1 AND j.kind='card' AND j.due>? AND j.due<=? "
+          + "AND EXISTS(SELECT 1 FROM users u WHERE u.user_id=j.user_id AND u.blocked=0) ORDER BY j.due LIMIT 1) publicationDue,"
+          + recovery + " recover", now.getTime(), now.getTime(), now.getTime() - FINISH_SETTLE_MS, now.getTime(), ...args);
         if (budget.mode !== 'normal') { work.due = 0; work.fanout = 0; }
         return json({ ok: true, ...work, recover: Boolean(work.recover) });
       }
@@ -244,7 +257,7 @@ export default {
         const body = await readJson(request, MAX_STAGE_BYTES); await stageSchedules(store, body.id, body.schedules);
       } else if (path === "/finish") {
         const body = await readJson(request, 4096);
-        const activated = await finishDataset(store, body.id);
+        const activated = await finishDataset(store, body.id, now.getTime());
         // Start delivery as soon as a new source is durable. Cron still recovers
         // interrupted pumps; repeated finish calls never replay a publication.
         if (activated && !paused && budget.mode === 'normal')
@@ -284,7 +297,12 @@ export default {
         // One batch spans groups while fitting the existing D1 reservation.
         return json(await internal(env, '/fanout'));
       } else if (path === '/fanout') {
-        if (budget.mode === 'normal' && !paused) await fanoutBatch(store);
+        const batchDue = Number(url.searchParams.get('due'));
+        // One pump's batches become eligible together, independent of which
+        // group was first in the cursor scan. Each job is still inserted once.
+        const clock = now.getTime();
+        if (budget.mode === 'normal' && !paused)
+          await fanoutBatch(store, Number.isSafeInteger(batchDue) && batchDue > 0 && batchDue <= clock ? batchDue : clock);
         return json({ok:true,pending:Boolean(await store.first("SELECT 1 FROM fanout f JOIN datasets d ON d.id=f.dataset_id WHERE f.status='pending' AND d.status='ready' LIMIT 1"))});
       }
       else if (path === "/tick/due") {
@@ -315,8 +333,8 @@ export default {
         const rows = await store.all(prefix + "SELECT user_id FROM (SELECT j.user_id,j.priority,j.due,u.last_api_at FROM jobs j "
           + "JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.last_api_at<=?"
           + range + manualJobsOnly(budget.mode) + " AND u.blocked=0 ORDER BY j.priority,j.due LIMIT 128) "
-          + "GROUP BY user_id ORDER BY MIN(priority),MIN(due),MIN(last_api_at) LIMIT 8", now.getTime(), now.getTime() - 1050);
-        await runUserLanes(env, rows, id => `/delivery/${id}?background=1`, now.getTime());
+          + "GROUP BY user_id ORDER BY MIN(priority),MIN(due),MIN(last_api_at) LIMIT ?", now.getTime(), now.getTime() - 1050, DELIVERY_WAVE_USERS);
+        await runUserLanes(env, rows, id => `/delivery/${id}?background=1`, now.getTime(), DELIVERY_LANES, 8500);
         // Skip still-cooling users without allocating their locks, intents and
         // HTTP lanes. Other subscribers can advance immediately; only a wave
         // with no eligible recipient waits for the earliest durable deadline.
@@ -327,7 +345,7 @@ export default {
           + "WHERE j.status='pending' AND j.due<=? AND u.blocked=0" + range + manualJobsOnly(budget.mode) + ") END due",
           clock, clock - 1050, clock, clock + 1200);
         return json({ ok: true, pending: next?.due != null && next.due <= Date.now() + 1200,
-          nextDue: next?.due ?? null, ready: rows.length === 8 && next?.due === clock });
+          nextDue: next?.due ?? null, ready: rows.length === DELIVERY_WAVE_USERS && next?.due === clock });
       } else if (/^\/delivery\/\d+$/u.test(path)) {
         const id = Number(path.split("/")[2]);
         if (pilotAllowed(env, id)) {
@@ -347,12 +365,22 @@ export default {
   },
   async scheduled(controller, env, context) {
     if (!backgroundPolicy(new Date(controller.scheduledTime ?? Date.now())).run) return;
+    // A delayed trigger still gets the previous recovery window. On-time
+    // triggers can use most of the minute without adding another lease.
+    const deadline = Math.max((controller.scheduledTime ?? Date.now()) + CRON_PUMP_MS, Date.now() + FINISH_PUMP_MS);
     context.waitUntil(internal(env, "/tick").then(async work => {
       const recovery = work.recover ? internal(env, "/tick/recover").catch(() => {
         console.warn(JSON.stringify({ event: "personal_source_recovery_lane_error" }));
       }) : null;
+      // A fresh publication has its own pump. Give it the HTTP grace window
+      // before starting a second delivery-only pump over the same users.
+      // Inbox and due-card maintenance still start on the regular tick.
+      if (work.publicationDue && !work.inbox && !work.due && (work.fanout || work.delivery)) {
+        const remaining = work.publicationDue + FINISH_SETTLE_MS - Date.now();
+        if (remaining > 0 && Date.now() + remaining < deadline) await wait(remaining);
+      }
       const delivery = work.inbox || work.delivery || work.due || work.fanout
-        ? kick(env, { inbox: Boolean(work.inbox), delivery: Boolean(work.delivery), due: Boolean(work.due), fanout: Boolean(work.fanout) })
+        ? kick(env, { inbox: Boolean(work.inbox), delivery: Boolean(work.delivery), due: Boolean(work.due), fanout: Boolean(work.fanout), deadline })
         : null;
       await Promise.all([recovery, delivery]);
     }).catch(() => {}));

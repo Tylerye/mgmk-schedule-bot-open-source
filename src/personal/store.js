@@ -1,9 +1,17 @@
-import { personalQuota } from './quota.js';
+import { manualJobsOnly, personalQuota } from './quota.js';
 import { dateInTimezone } from '../dates.js';
 const stoppedDays = new WeakMap();
 const idleReadEstimate = new WeakMap();
-const replaceJob = "payload=excluded.payload,revision=excluded.revision,status='pending',completed_at=NULL";
+const notice = "COALESCE(json_extract(jobs.payload,'$.missingNotice'),json_extract(excluded.payload,'$.missingNotice'))";
+const keepMissingNotice = payload => `CASE WHEN ${notice} IS NULL THEN ${payload} ELSE json_set(${payload},'$.missingNotice',json(${notice})) END`;
+const replaceJob = `payload=${keepMissingNotice('excluded.payload')},revision=excluded.revision,status='pending',completed_at=NULL`;
 const samePendingJob = "jobs.status='pending' AND jobs.epoch=excluded.epoch";
+const decodeCard = row => row && { ...row, parts: JSON.parse(row.parts), schedule: row.schedule_payload ? JSON.parse(row.schedule_payload) : null };
+const decodeUser = row => row && { ...row, auto_pin: row.auto_pin === null ? true : JSON.parse(row.auto_pin) };
+const selectUser = id => ["SELECT u.*, p.value AS auto_pin, EXISTS(SELECT 1 FROM settings WHERE key=?) AS has_homework "
+  + "FROM users u LEFT JOIN settings p ON p.key=? WHERE u.user_id=?", `homework:${id}`, `auto-pin:${id}`, id];
+const selectJob = (id, due, mode) => ["SELECT * FROM jobs WHERE user_id=? AND status='pending' AND due<=?"
+  + manualJobsOnly(mode) + " ORDER BY priority,due,id LIMIT 1", id, due];
 export function jobConflictUpdate({ publication = false } = {}) {
   // An automatic refresh can also satisfy a pending manual request. Keep its
   // priority and verification, while allowing a publication to create a card.
@@ -12,7 +20,7 @@ export function jobConflictUpdate({ publication = false } = {}) {
     : "excluded.payload";
   return `ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch,priority=CASE WHEN ${samePendingJob} THEN MIN(jobs.priority,excluded.priority) ELSE excluded.priority END,`
     + `due=CASE WHEN ${samePendingJob} THEN MIN(jobs.due,excluded.due) ELSE excluded.due END,`
-    + `payload=${payload},revision=excluded.revision,status='pending',completed_at=NULL`;
+    + `payload=${keepMissingNotice(payload)},revision=excluded.revision,status='pending',completed_at=NULL`;
 }
 // D1 and the future SQLite runtime share this small async SQL interface.
 // All mutable data below belongs to the separate personal database.
@@ -55,9 +63,14 @@ export class PersonalStore {
     return this.run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value", key, JSON.stringify(value));
   }
   async user(id) {
-    const row = await this.first("SELECT u.*, p.value AS auto_pin, EXISTS(SELECT 1 FROM settings WHERE key=?) AS has_homework "
-      + "FROM users u LEFT JOIN settings p ON p.key=? WHERE u.user_id=?", `homework:${id}`, `auto-pin:${id}`, id);
-    return row && { ...row, auto_pin: row.auto_pin === null ? true : JSON.parse(row.auto_pin) };
+    return decodeUser(await this.first(...selectUser(id)));
+  }
+  async deliveryWork(id, due, mode) {
+    const [user, job] = await this.batch([selectUser(id), selectJob(id, due, mode)]);
+    return { user: decodeUser(user.results[0]), job: job.results[0] };
+  }
+  async pendingJob(id, due, mode) {
+    return this.first(...selectJob(id, due, mode));
   }
   async groups() { return (await this.all("SELECT payload FROM catalog")).map(r => JSON.parse(r.payload)); }
   async schedules(group) {
@@ -112,8 +125,16 @@ export class PersonalStore {
       plan: plan ? { ...JSON.parse(plan.payload), effectiveFrom: plan.effective_from } : null };
   }
   async card(user, date) {
-    const row = await this.first("SELECT * FROM cards WHERE user_id=? AND group_id=? AND date=?", user.user_id, user.group_id, date);
-    return row ? { ...row, parts: JSON.parse(row.parts), schedule: row.schedule_payload ? JSON.parse(row.schedule_payload) : null } : null;
+    return decodeCard(await this.first("SELECT * FROM cards WHERE user_id=? AND group_id=? AND date=?", user.user_id, user.group_id, date));
+  }
+  async scheduleAndCard(user, date) {
+    const row = await this.first("SELECT s.payload AS snapshot,c.* FROM active_versions a "
+      + "JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=? "
+      + "LEFT JOIN cards c ON c.user_id=? AND c.group_id=s.group_id AND c.date=a.date WHERE a.date=?",
+      user.group_id, user.user_id, date);
+    if (!row) return null;
+    const { snapshot, ...card } = row;
+    return { schedule: JSON.parse(snapshot), card: card.user_id == null ? null : decodeCard(card) };
   }
   jobStatement(user, kind, date = "", { priority = 2, due = Date.now(), payload = {}, replacePending = false } = {}) {
     const id = `${user.user_id}:${kind}:${date}`;

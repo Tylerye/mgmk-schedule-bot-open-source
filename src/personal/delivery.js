@@ -5,10 +5,10 @@ import { renderPersonal, t, button, subjectChanges, choosePersonalPin, nextRende
 import { buildScheduleWidget } from "./widget.js";
 import { lessonDetailsChanges } from "./lesson-summary.js";
 import { escapeHtml } from "../schedule/format.js";
-import { manualJobsOnly } from './quota.js';
 import { backgroundPolicy } from '../background-policy.js';
 import { isTimetableMessage, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkOnCard, readCardHomework } from "./homework.js";
+import { missingGroupText } from './missing-groups.js';
 
 const updateSurvey = "rating-update-20261123-v1";
 const surveyFormatJob = "format-" + updateSurvey;
@@ -185,7 +185,9 @@ async function pinStatement(store, user, cards, now, manual = false) {
 
 export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock, catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false } = {}) {
   return store.lock(id, now.getTime(), async token => {
-    const user = await store.user(id);
+    const jobMode = interactive ? 'saving' : mode;
+    const work = catchUp ? { user: await store.user(id) } : await store.deliveryWork(id, now.getTime(), jobMode);
+    const { user } = work;
     if (!user || user.blocked) return;
     if (catchUp) {
       if (mode !== "normal" || user.paused || user.next_due === null || user.next_due > now.getTime()) return;
@@ -196,7 +198,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       // remains durable if another pass must deliver it after the cooldown.
       if (user.last_api_at > now.getTime() - 1050) return;
     }
-    const job = await store.first("SELECT * FROM jobs WHERE user_id=? AND status='pending' AND due<=?" + manualJobsOnly(interactive ? "saving" : mode) + " ORDER BY priority,due,id LIMIT 1", id, now.getTime());
+    const job = catchUp ? await store.pendingJob(id, now.getTime(), jobMode) : work.job;
     if (!job) return;
     const payload = JSON.parse(job.payload);
     if (job.kind === "alert" && job.date === miniAppCampaign) Object.assign(payload, miniAppNotice(user.language));
@@ -380,9 +382,34 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         await store.batch(statements);
       }
     } else if (job.kind === "card") {
-      const schedule = await store.schedule(user.group_id, job.date);
-      if (!schedule) { await finishJob(store, job, "cancelled"); return; }
-      const card = await store.card(user, job.date) ?? { parts: [], mode: "compact", schedule: null };
+      const snapshot = await store.scheduleAndCard(user, job.date);
+      if (!snapshot) {
+        // Keep a previously published card (including its pin) intact. A new
+        // notice uses the same send identity a future real card would use.
+        if (payload.missingNotice?.group !== user.group_id || user.paused
+          || (await store.card(user, job.date))?.parts.length) {
+          await finishJob(store, job, 'cancelled');
+          return;
+        }
+        const text = missingGroupText(user, job.date);
+        const keyboard = { inline_keyboard: [] };
+        const result = await op(`send-card:${user.group_id}:${job.date}:0`, 'sendMessage', sendBody(text, keyboard, !user.sound));
+        if (await applyOutcome(store, job, result)) {
+          const hash = result.result.content_hash;
+          if (hash !== digest([text, keyboard])) {
+            await finishJob(store, job, 'cancelled');
+            return;
+          }
+          await store.batch([
+            ['INSERT INTO cards(user_id,group_id,date,parts) VALUES(?,?,?,?)', id, user.group_id, job.date,
+              JSON.stringify([{ id: result.result.message_id, hash }])],
+            doneJob(job),
+          ]);
+        }
+        return;
+      }
+      const { schedule } = snapshot;
+      const card = snapshot.card ?? { parts: [], mode: "compact", schedule: null };
       const lessonChanges = lessonDetailsChanges(schedule, card);
       const base = renderPersonal(schedule, user, { mode: card.mode, now, branded: brandedMenu, lessonChanges });
       const rendered = homeworkOnCard(base, schedule, user, await readCardHomework(store, user, now, schedule.date), brandedMenu);
