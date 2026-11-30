@@ -1,4 +1,4 @@
-import { miniAppCampaign, miniAppNotice } from "./miniapp-poll.js";
+import { miniAppCampaign, miniAppNotice, miniAppReminderCampaign } from "./miniapp-poll.js";
 import { weekPage, weekRange } from "./week.js";
 import { publishedDayButtons } from "./timetable-table.js";
 import { releasePage } from "./releases.js";
@@ -71,7 +71,9 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
         const later = choice === "later";
         const en = user.language === "en";
         const low = Number(choice) <= 2;
-        const text = poll ? miniAppNotice(user.language, choice).text : campaign
+        const text = poll ? miniAppNotice(user.language, choice, {
+          reminder: receipt.id.startsWith(`${row.user_id}:alert:${miniAppReminderCampaign}:`),
+        }).text : campaign
           ? titledUpdate(user, brandedMenu)
           : en
           ? (low ? "💛 Thanks for being honest\n\nMessage the author with suggestions" : choice === "3" ? "🙌 Thanks for rating the bot" : "💛 Thanks for the support\n\nGlad the bot helps")

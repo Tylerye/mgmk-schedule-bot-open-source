@@ -1,4 +1,4 @@
-import { miniAppCampaign, miniAppNotice, miniAppStatus } from "./miniapp-poll.js";
+import { miniAppCampaign, miniAppNotice, miniAppReminderCampaign, miniAppStatus } from "./miniapp-poll.js";
 import { sendWithThemeFallback, themeIcon } from "../chat-theme.js";
 import { createHash } from "node:crypto";
 import { renderPersonal, t, button, subjectChanges, choosePersonalPin, nextRenderAt, nextPersonalPinAt, noticeParts, supportDetailsText, widgetGroup, screenText } from "./view.js";
@@ -201,7 +201,15 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const job = catchUp ? await store.pendingJob(id, now.getTime(), jobMode) : work.job;
     if (!job) return;
     const payload = JSON.parse(job.payload);
-    if (job.kind === "alert" && job.date === miniAppCampaign) Object.assign(payload, miniAppNotice(user.language));
+    const miniAppReminder = job.kind === 'alert' && job.date === miniAppReminderCampaign;
+    const miniAppPoll = miniAppReminder || (job.kind === 'alert' && job.date === miniAppCampaign);
+    if (miniAppReminder && (user.paused || await store.first(
+      "SELECT 1 FROM settings WHERE key=? UNION ALL SELECT 1 FROM inbox WHERE user_id=? AND status='pending' "
+      + "AND json_extract(payload,'$.action') IN ('miniapp:yes','miniapp:no') LIMIT 1", `${miniAppCampaign}:${id}`, id))) {
+      await finishJob(store, job, 'cancelled');
+      return;
+    }
+    if (miniAppPoll) Object.assign(payload, miniAppNotice(user.language, undefined, { reminder: miniAppReminder }));
     const homeworkNotice = job.kind === "alert" && payload.manual === true && [homeworkCampaign, homeworkThemeJob].includes(job.date);
     if ((job.epoch !== user.epoch && job.kind !== "rating-response" && !homeworkNotice && !(job.kind === "alert" && [miniAppCampaign, "rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !payload.manual)) { await finishJob(store, job, "cancelled"); return; }
     if (mode === "stopped" || (mode !== "normal" && !payload.manual)) return;
@@ -297,7 +305,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       const method = editId ? "editMessageText" : rich ? "sendRichMessage" : "sendMessage";
       const content = rich
         ? { chat_id: id, rich_message: rich, reply_markup: payload.keyboard, ...(editId ? {} : { disable_notification: true }) }
-        : sendBody(text, payload.keyboard, job.kind !== "alert" || !user.sound);
+        : sendBody(text, payload.keyboard, job.kind !== "alert" || miniAppReminder || !user.sound);
       const body = { ...content, ...(editId ? { message_id: editId } : {}) };
       // Only standalone screens are cached: automatic cards and the owner's
       // teacher preview can be edited by other delivery paths.
@@ -308,7 +316,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       // Keep the original operation key for any send attempted before the format fix.
       const outgoing = job.kind === "alert" && job.date === updateSurvey ? { ...body, text: formatUpdateSurvey(body.text) }
         : homeworkNotice && job.date === homeworkCampaign ? { ...body, text: brandHomeworkNotice(body.text) } : body;
-      const operationSuffix = job.kind === "alert" && job.date === miniAppCampaign ? "notice" : details ? "support-details" : digest(body);
+      const operationSuffix = miniAppPoll ? "notice" : details ? "support-details" : digest(body);
       const result = unchanged ? { done: true } : await op(`${job.kind}:${job.date}:${job.revision}:${partIndex}:${operationSuffix}`, method, outgoing);
       if (rich && result.failed && !result.replaceable) {
         // A definitive Rich Message rejection can fall back to text at the

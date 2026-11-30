@@ -142,6 +142,33 @@ test('V1.7 Mini App vote uses the delivered notice, counts once and stays in own
   assert.match(await diagnosticText(f.store, now, null, {showUpdateRating:true}), /Да 1 · Нет 0\nДа\n123/u);
 });
 
+test('Mini App reminder is silent, skips late votes and records replies in the original poll', async t => {
+  const f = await personalFixture(); t.after(() => f.close());
+  const { miniAppCampaign, miniAppReminderCampaign } = await import('../src/personal/miniapp-poll.js');
+  const now = new Date();
+  await f.store.run('INSERT INTO users(user_id) VALUES(100),(101),(102)');
+  for (const id of [100, 101, 102]) await f.store.enqueue(await f.store.user(id), 'alert', miniAppReminderCampaign,
+    { due: +now, payload: { manual: true } });
+  await f.store.setSetting(miniAppCampaign + ':101', 'yes');
+  await enqueuePersonalUpdate(f.store, {update_id:1,userId:102,action:'miniapp:no',messageId:43}, +now);
+  const calls = [];
+  const client = { async call(method, body) { calls.push([method, body]); return {message_id:44}; } };
+  for (const id of [101, 102, 100]) await deliverUser(f.store, client, id, {now});
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1].disable_notification, true);
+  assert.match(calls[0][1].text, /Короткое напоминание/u);
+  assert.equal(calls[0][1].reply_markup.inline_keyboard[0][1].callback_data, 'personal:miniapp:no');
+  assert.equal((await f.store.first("SELECT COUNT(*) n FROM jobs WHERE status='cancelled'")).n, 2);
+  const vote = {update_id:2,userId:100,action:'miniapp:no',messageId:44};
+  await enqueuePersonalUpdate(f.store, vote, +now);
+  await processPersonalInbox(f.store, await f.store.first('SELECT * FROM inbox WHERE update_id=2'), now);
+  await deliverUser(f.store, client, 100, {now:new Date(+now+2000)});
+  assert.equal(await f.store.setting(miniAppCampaign + ':100'), 'no');
+  assert.equal(calls[1][0], 'editMessageText');
+  assert.equal(calls[1][1].message_id, 44);
+  assert.match(calls[1][1].text, /Короткое напоминание.*Твой голос · Нет/su);
+});
+
 test('paged Mini App status reaches the owner only', async t => {
   const f = await personalFixture(); t.after(() => f.close());
   const { relayPersonalUpdate } = await import('../cloudflare/personal-relay.js');

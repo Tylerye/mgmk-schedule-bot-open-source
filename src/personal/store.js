@@ -98,7 +98,7 @@ export class PersonalStore {
     // The status index scans unrelated successful sends for a bound GLOB.
     // Both bounds use the primary key. ':' immediately precedes ';' in ASCII.
     const prefix = `${userId}:alert:${campaign}`;
-    return this.first("SELECT result FROM operations WHERE id>=? AND id<? AND method='sendMessage' AND +status='succeeded'"
+    return this.first("SELECT id,result FROM operations WHERE id>=? AND id<? AND method='sendMessage' AND +status='succeeded'"
       + (messageId === null ? "" : " AND json_extract(result,'$.message_id')=?") + " ORDER BY rowid LIMIT 1",
     prefix + ":", prefix + ";", ...(messageId === null ? [] : [messageId]));
   }
