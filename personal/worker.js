@@ -10,6 +10,8 @@ import { pilotAllowed } from "../cloudflare/personal-relay.js";
 import { manualJobsOnly } from '../src/personal/quota.js';
 import { backgroundPolicy } from '../src/background-policy.js';
 import { deliveryHealth } from '../src/personal/delivery.js';
+import { albumDelay, homeworkMediaAllowed } from "../src/personal/homework-media.js";
+import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const logger = { info() {}, warn() {}, error() {} }; // Do not log user payloads.
@@ -136,6 +138,7 @@ async function deliverInteractive(env, id) {
 async function processInboxRow(store, env, row, now) {
   const acquired = await processPersonalInbox(store, row, now, {
     ownerId: env.ADMIN_USER_ID,
+    homeworkMedia: homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, row.user_id, env.ADMIN_USER_ID),
     widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true",
     brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
   });
@@ -176,6 +179,26 @@ export default {
     const now = new Date();
     let started = false;
     try {
+      const update = path === "/inbox" ? await readJson(request, 8192) : null;
+      if (path === "/inbox" && (!Number.isSafeInteger(update.update_id) || update.update_id < 0
+        || !Number.isSafeInteger(update.userId) || update.userId <= 0 || !pilotAllowed(env, update.userId)
+        || typeof update.action !== "string" || update.action.length > 100 || !validHomeworkUpdate(update)))
+        return json({ ok: false }, 400);
+      if (update?.action === "hw:media") {
+        if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, update.userId, env.ADMIN_USER_ID))
+          return json({ ok: true, queued: false });
+        const { queued, busy } = await enqueueHomeworkMedia(store, update, now);
+        if (busy) return json({ ok: false }, 503);
+        if (queued && !paused) {
+          context.waitUntil((async () => {
+            if (update.mediaGroup) await wait(albumDelay);
+            const result = await internal(env, `/inbox/${update.update_id}`);
+            if (result.busy) await retryInteractiveInbox(env, update);
+            else if (result.delivery) await deliverInteractive(env, update.userId);
+          })().catch(() => {}));
+        }
+        return json({ ok: true, queued });
+      }
       if (path === "/week-source-status") return json(await weeklySourceStatus(store));
       const source = ['/source-status', '/catalog', '/begin', '/stage', '/finish', '/source-error', '/week-source', '/tick/recover'].includes(path);
       if (path === "/tick" && await store.accountIdleTick(now))
@@ -217,17 +240,11 @@ export default {
       }
       if (path === "/inbox") {
         if (budget.mode === "stopped") return json({ ok: true, limited: true });
-        const update = await readJson(request, 8192);
-        if (!Number.isSafeInteger(update.update_id) || update.update_id < 0 || !Number.isSafeInteger(update.userId) || update.userId <= 0
-          || !pilotAllowed(env, update.userId) || typeof update.action !== "string" || update.action.length > 100
-          || !validHomeworkUpdate(update)) return json({ ok: false }, 400);
-        // Revalidate the sanitized schema; this endpoint is private and also
-        // authenticated independently from the main webhook/parser secret.
         const admitted = await enqueuePersonalUpdate(store, update);
         if (!admitted) return json({ ok: true, queued: false });
         if (!paused) {
           // Menu and settings are bounded; heavier actions keep their own CPU lane.
-          let processed = (update.action === 'menu' || update.action === 'settings') && update.acknowledged === true
+          let processed = (update.action === 'menu' || update.action === 'settings' || update.action.startsWith('hw:showmedia:')) && update.acknowledged === true
             ? await processInboxRow(store, env, { update_id: update.update_id, user_id: update.userId, payload: JSON.stringify(update) }, now)
             : await internal(env, `/inbox/${update.update_id}`);
           for (let i=0; processed.earlier != null && i<4; i++) {
@@ -291,6 +308,9 @@ export default {
       } else if (/^\/inbox\/\d+$/u.test(path)) {
         const row = await store.first("SELECT * FROM inbox WHERE update_id=? AND status='pending'", Number(path.split("/")[2]));
         if (row && pilotAllowed(env, row.user_id)) {
+          const pending = JSON.parse(row.payload);
+          if (pending.action === "hw:media" && pending.mediaGroup && now.getTime() < row.received_at + albumDelay)
+            return json({ ok: true, busy: true });
           return json(await processInboxRow(store, env, row, now));
         }
       } else if (path === "/tick/fanout") {
@@ -352,6 +372,7 @@ export default {
           const background = url.searchParams.get("background") === "1";
           const acquired = await deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
             { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS,
+              homeworkMedia: homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, id, env.ADMIN_USER_ID),
               clock: Date.now, interactive: !background, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true" });
           if (background) return json({ ok: true });
           const next = await store.first("SELECT MIN(due) due FROM jobs WHERE user_id=? AND status='pending'" + manualJobsOnly("saving"), id);

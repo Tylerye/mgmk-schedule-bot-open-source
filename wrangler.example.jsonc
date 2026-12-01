@@ -21,6 +21,7 @@
     "TEACHERS_ENABLED": "false",
     "PERSONAL_ENABLED": "false",
     "PERSONAL_PUBLIC": "false",
+    "PERSONAL_HOMEWORK_MEDIA": "off",
     "PERSONAL_PILOT_IDS": "",
     "ADMIN_USER_ID": "REPLACE_WITH_YOUR_TELEGRAM_ID",
     "DRIVE_FOLDER_ID": "REPLACE_WITH_YOUR_PUBLIC_FOLDER_ID",
@@ -61,6 +62,11 @@
         "limit": 30,
         "period": 60
       }
+    },
+    {
+      "name": "INTERACTIVE_ALBUM",
+      "namespace_id": "8104",
+      "simple": { "limit": 20, "period": 60 }
     },
     {
       "name": "INTERACTIVE_TOTAL",

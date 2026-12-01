@@ -18,19 +18,40 @@ function positive(value, fallback) {
   return number;
 }
 
-export async function admitInteractive(env, id, now = Date.now()) {
+async function admitAlbum(database, user, album, now) {
+  const key = `ingress:album:${user}:60`;
+  const recent = () => database.prepare("SELECT 1 FROM runtime_locks, json_each(runtime_locks.owner) "
+    + "WHERE name=? AND locked_until>? AND json_each.key=? AND json_each.value>?")
+    .bind(key, now, album, now).first();
+  if (await recent()) return true;
+  const active = "(SELECT json_group_object(key,value) FROM json_each(runtime_locks.owner) WHERE value>?4)";
+  const result = await database.prepare(`INSERT INTO runtime_locks(name,owner,locked_until)
+    SELECT ?1,json_object(?2,?3),?3 WHERE ${durableCount}<100000
+    ON CONFLICT(name) DO UPDATE SET
+      owner=json_patch(${active},excluded.owner),locked_until=MAX(runtime_locks.locked_until,excluded.locked_until)
+    WHERE NOT EXISTS(SELECT 1 FROM json_each(runtime_locks.owner) WHERE key=?2 AND value>?4)
+      AND (SELECT count(*) FROM json_each(runtime_locks.owner) WHERE value>?4)<6`).bind(key, album, now + 60000, now).run();
+  return result.meta?.changes > 0 || Boolean(await recent());
+}
+
+export async function admitInteractive(env, id, now = Date.now(), { album } = {}) {
   let cache = caches.get(env.DB);
   if (!cache) {
     cache = new Map();
     caches.set(env.DB, cache);
   }
   const user = String(id);
-  if (cache.get(user) > now) return false;
+  if (!album && cache.get(user) > now) return false;
   for (const binding of ["INTERACTIVE_BURST", "INTERACTIVE_USER", "INTERACTIVE_TOTAL"]) {
-    if (!env[binding]) continue;
+    if (!env[binding] || (album && binding === "INTERACTIVE_BURST")) continue;
     const subject = binding === "INTERACTIVE_TOTAL" ? "all" : user;
     const admission = await env[binding].limit({ key: `${env.WORKER_PUBLIC_ORIGIN ?? "instance"}:${subject}` });
     if (!admission.success) return false;
+  }
+  if (album) {
+    const key = `${env.WORKER_PUBLIC_ORIGIN ?? "instance"}:${user}:${album}`;
+    if (env.INTERACTIVE_ALBUM && !(await env.INTERACTIVE_ALBUM.limit({ key })).success) return false;
+    return admitAlbum(env.DB, user, album, now);
   }
   const rules = [
     ["all", 60, positive(env.INTERACTIVE_TOTAL_LIMIT, 120)],

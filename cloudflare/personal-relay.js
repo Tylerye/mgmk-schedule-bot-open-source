@@ -1,4 +1,5 @@
 import { collectPersonalUpdate } from "../src/personal/update.js";
+import { homeworkMediaAllowed } from "../src/personal/homework-media.js";
 
 export function pilotAllowed(env, id) {
   if (env.PERSONAL_PUBLIC === "true" && Number.isSafeInteger(Number(id)) && Number(id)>0) return true;
@@ -8,6 +9,7 @@ export async function relayPersonalUpdate(env, update, teacherAccounts = []) {
   if (env.PERSONAL_ENABLED !== "true" || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return null;
   const collected = collectPersonalUpdate(update, Number(env.BOT_TOKEN?.split(":", 1)[0]));
   if (!collected || !pilotAllowed(env, collected.userId)) return null;
+  if (collected.action === "hw:media" && !homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, collected.userId, env.ADMIN_USER_ID)) return null;
   if (/^diagnostics(?::\d+)?$/u.test(collected.action) && String(collected.userId) !== String(env.ADMIN_USER_ID)) return null;
   const from = update.callback_query?.from ?? update.message?.from;
   // The owner's existing teacher-preview /start is routed before this relay.

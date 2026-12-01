@@ -1,4 +1,5 @@
 import { admitInteractive } from "./ingress-admission.js";
+import { collectHomeworkMedia, homeworkMediaAllowed } from "../src/personal/homework-media.js";
 import { credentialOrigin } from "../src/credential-origin.js";
 import { maintenanceHeaders, verifyMaintenance } from "./maintenance-auth.js";
 import bells from "../config/bells.json" with { type: "json" };
@@ -194,7 +195,12 @@ async function handleWebhook(request, env, config, logger, context) {
   // This marker is internal routing metadata, never accepted from the network.
   delete update._attention;
   const actor = update.callback_query?.from ?? update.message?.from;
-  if (Number.isSafeInteger(actor?.id) && actor.id>0 && !update.message?.new_chat_members && !update.message?.left_chat_member && !await admitInteractive(env, actor.id)) return json({ ok: true, limited: true });
+  const privateMessage = !update.callback_query && update.message?.chat?.type === "private" && update.message.chat.id === actor?.id;
+  const attachment = privateMessage && collectHomeworkMedia(update.message);
+  if (attachment && !homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, actor.id, config.adminUserId))
+    return json({ ok: true, ignored: true });
+  if (Number.isSafeInteger(actor?.id) && actor.id>0 && !update.message?.new_chat_members && !update.message?.left_chat_member
+    && !await admitInteractive(env, actor.id, Date.now(), { album: attachment?.mediaGroup })) return json({ ok: true, limited: true });
   const ownerPersonal = env.PERSONAL_ENABLED === "true" && String(actor?.id) === String(config.adminUserId);
   if (ownerPersonal) {
     const personal = await relayPersonalUpdate(env, update, TEACHER_ACCOUNTS);

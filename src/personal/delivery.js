@@ -7,7 +7,9 @@ import { lessonDetailsChanges } from "./lesson-summary.js";
 import { escapeHtml } from "../schedule/format.js";
 import { backgroundPolicy } from '../background-policy.js';
 import { isTimetableMessage, screenHash as hashScreen, richScreen } from './screen-state.js';
-import { affectedHomeworkCards, homeworkOnCard, readCardHomework } from "./homework.js";
+import { affectedHomeworkCards, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
+import { mediaRequests } from "./homework-media.js";
+import { subjectDisplay } from "./subjects.js";
 import { missingGroupText } from './missing-groups.js';
 
 const updateSurvey = "rating-update-20261123-v1";
@@ -31,6 +33,7 @@ const cardEmojiIds = text => Array.from(text.matchAll(/<tg-emoji emoji-id="(\d+)
 const buttonEmojiIds = markup => markup?.inline_keyboard?.flat().flatMap(button => button.icon_custom_emoji_id ?? []) ?? [];
 const sameEmojiIds = (expected, actual) => expected.length === actual.length && expected.every((id, index) => id === actual[index]);
 const notModified = error => /message is not modified/iu.test(error.description ?? "");
+const sendMethods = ["sendMessage", "sendRichMessage", "sendWidget"];
 
 function confirmedCardTheme(body, text, markup, result) {
   const textIds = cardEmojiIds(body.text);
@@ -41,14 +44,30 @@ function confirmedCardTheme(body, text, markup, result) {
   return sameEmojiIds(textIds, entities) && sameEmojiIds(buttonIds, buttonEmojiIds(result.reply_markup));
 }
 
-// One Telegram operation per user invocation. Every send has a durable intent
-// first. A process dying between intent and receipt leaves it uncertain.
+async function claimTelegramSlot(store, user, interval, now, clock) {
+  const claimSql = "INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at "
+    + "WHERE rate_gate.next_at<=? RETURNING next_at";
+  let claimedAt;
+  for (let attempt = 0; ; attempt++) {
+    claimedAt = clock?.() ?? now;
+    if (user.last_api_at + interval > claimedAt) return { retryAt: user.last_api_at + interval };
+    if (await store.first(claimSql, claimedAt + 84, claimedAt)) return { claimedAt };
+    const retryAt = Math.max(claimedAt + 84, (await store.first("SELECT next_at FROM rate_gate WHERE key='telegram'")).next_at);
+    const delay = retryAt - (clock?.() ?? now);
+    // A neighboring lane can win the same short slot while D1 is busy.
+    // Wait inside this invocation instead of rewriting the job and relaunching it.
+    if (!clock || attempt >= 2 || delay > 170) return { retryAt };
+    await new Promise(resolve => setTimeout(resolve, Math.max(1, delay)));
+  }
+}
+
+// Every send has a durable intent. If a process stops between intent and
+// receipt, the attempt remains uncertain and is never resent automatically.
 export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), { queuedEdit = false, strictTheme = false, checkCardTheme = false, clock } = {}) {
   const id = `${user.user_id}:${key}`;
-  const sendsMessage = ["sendMessage", "sendRichMessage", "sendWidget"].includes(method);
-  // For queued cards and manual screens the job is already durable intent.
-  // An interrupted edit repeats on the same message under the user lock;
-  // completion (and card/screen hash) is the receipt. Sends still need a journal.
+  const sendsMessage = sendMethods.includes(method);
+  // Repeating an edit targets the same message. The job and screen hash are
+  // the existing receipt, so queued text edits need no separate intent.
   const journal = !(queuedEdit && method === 'editMessageText');
   const old = journal ? await store.first("SELECT * FROM operations WHERE id=?", id) : null;
   if (old?.status === "succeeded") return { done: true, result: JSON.parse(old.result) };
@@ -58,20 +77,9 @@ export async function telegramOperation(store, client, user, key, method, body, 
   }
   if (old?.status === "failed") return { failed: true, ...(old.result ? JSON.parse(old.result) : {}) };
   const interval = ["editMessageText", "answerCallbackQuery"].includes(method) ? 120 : 1050;
-  const claimSql = "INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at "
-    + "WHERE rate_gate.next_at<=? RETURNING next_at";
-  let claimedAt;
-  for (let attempt = 0; ; attempt++) {
-    claimedAt = clock?.() ?? now;
-    if (user.last_api_at + interval > claimedAt) return { retryAt: user.last_api_at + interval };
-    if (await store.first(claimSql, claimedAt + 84, claimedAt)) break;
-    const retryAt = Math.max(claimedAt + 84, (await store.first("SELECT next_at FROM rate_gate WHERE key='telegram'")).next_at);
-    const delay = retryAt - (clock?.() ?? now);
-    // A neighboring lane can win the same short slot while D1 is busy.
-    // Wait inside this invocation instead of rewriting the job and relaunching it.
-    if (!clock || attempt >= 2 || delay > 170) return { retryAt };
-    await new Promise(resolve => setTimeout(resolve, Math.max(1, delay)));
-  }
+  const slot = await claimTelegramSlot(store, user, interval, now, clock);
+  if (slot.retryAt) return slot;
+  const { claimedAt } = slot;
   await store.batch([
     ...(journal ? [["INSERT INTO operations(id,user_id,method,status,started_at) VALUES(?,?,?,'started',?) ON CONFLICT(id) DO UPDATE SET status='started',started_at=excluded.started_at", id, user.user_id, method, claimedAt]] : []),
     ["UPDATE users SET last_api_at=? WHERE user_id=?", claimedAt, user.user_id],
@@ -143,6 +151,70 @@ async function applyOutcome(store, job, outcome) {
   return false;
 }
 
+async function deliverHomeworkMedia(store, client, user, job, requests, now, clock, complete) {
+  const key = `${user.user_id}:hwmedia:${job.date}:${job.revision}`;
+  const previous = await store.first("SELECT status,result FROM operations WHERE id=?", key);
+  const plan = digest(requests);
+  const end = requests.length;
+  const unavailable = ["sendMessage", { text: user.language === "en" ? "Attachments are unavailable" : "Вложения недоступны" }];
+  const saved = previous?.result ? JSON.parse(previous.result) : null;
+  const progress = (cursor, status) => ["UPDATE operations SET status=?,result=? WHERE id=?",
+    status, JSON.stringify({ cursor, plan }), key];
+  const finish = (status, statements = []) => complete([...statements,
+    status === "done" ? doneJob(job) : ["UPDATE jobs SET status=? WHERE id=? AND revision=?", status, job.id, job.revision]]);
+  if (previous?.status === "started") return finish("uncertain", [progress(saved?.cursor ?? 0, "uncertain")]);
+  if (previous?.status === "succeeded") return finish("done");
+  if (previous?.status === "uncertain") return finish("uncertain");
+  if (previous?.status === "failed" || (saved && saved.plan !== plan)) return finish("failed");
+  let recorded = previous?.status, lastClaim;
+  const cooldown = () => lastClaim === undefined ? []
+    : [["UPDATE users SET last_api_at=? WHERE user_id=?", lastClaim, user.user_id]];
+  const defer = (cursor, retryAt, extra = []) => complete([
+    ...(recorded === "started" ? [progress(cursor, "retry")] : []), ...extra, ...cooldown(),
+    ["UPDATE jobs SET due=? WHERE id=? AND revision=?", retryAt, job.id, job.revision],
+  ]);
+  for (let cursor = saved?.cursor ?? 0; cursor <= end; cursor++) {
+    const [method, body] = requests[cursor] ?? unavailable;
+    let slot = await claimTelegramSlot(store, user, 1050, now, clock);
+    const wait = slot.retryAt - (clock?.() ?? now);
+    if (clock && wait > 0 && wait <= 1100) {
+      await new Promise(resolve => setTimeout(resolve, wait + 4));
+      slot = await claimTelegramSlot(store, user, 1050, now, clock);
+    }
+    if (slot.retryAt) return defer(cursor, slot.retryAt);
+    // Advancing the cursor commits the previous receipt and records the next
+    // intent in one write. A crash with the current intent stays ambiguous.
+    const data = JSON.stringify({ cursor, plan });
+    if (!recorded) await store.run("INSERT INTO operations(id,user_id,method,status,result,started_at) VALUES(?,?,'sendHomeworkMedia','started',?,?)",
+      key, user.user_id, data, slot.claimedAt);
+    else if (recorded === "started") await store.run("UPDATE operations SET result=? WHERE id=?", data, key);
+    else await store.run(...progress(cursor, "started"));
+    recorded = "started";
+    lastClaim = slot.claimedAt;
+    user.last_api_at = lastClaim;
+    try {
+      const result = await client.call(method, { chat_id: user.user_id, disable_notification: true, ...body });
+      if (method === "sendMediaGroup"
+        ? !Array.isArray(result) || result.length !== body.media.length || result.some(message => !Number.isSafeInteger(message?.message_id))
+        : !Number.isSafeInteger(result?.message_id)) throw new Error("Missing Telegram receipt");
+    } catch (error) {
+      if (!error.apiRejected) return finish("uncertain", [progress(cursor, "uncertain"), ...cooldown()]);
+      if (error.errorCode === 400 && cursor < end) { cursor = end - 1; continue; }
+      if (error.errorCode === 429) {
+        const retryAt = (clock?.() ?? now) + Math.max(1, Number(error.parameters?.retry_after) || 30) * 1000;
+        const rejected = await store.setting("429", 0);
+        await store.setSetting("429", rejected + 1);
+        return defer(cursor, retryAt, [["UPDATE rate_gate SET next_at=MAX(next_at,?) WHERE key='telegram'", retryAt]]);
+      }
+      if (error.errorCode === 403) return finish("blocked", [progress(cursor, "failed"),
+        ["UPDATE users SET blocked=1,next_due=NULL,last_api_at=? WHERE user_id=?", lastClaim, user.user_id]]);
+      if (error.errorCode >= 500) return defer(cursor, (clock?.() ?? now) + 5000);
+      return finish("failed", [progress(cursor, "failed"), ...cooldown()]);
+    }
+    if (cursor >= end - 1) return finish("done", [progress(cursor, "succeeded"), ...cooldown()]);
+  }
+}
+
 const pinCards = cards => cards.map(c => ({ date: c.date, messageId: c.parts[0]?.id, hasLessons: Boolean(c.schedule?.lessons.length) }));
 const currentPin = user => ({ messageId: user.pin_message_id, date: user.pin_date });
 const needsLegacyPinTheme = (user, card, branded) => branded && user.auto_pin && !user.paused && user.pin_message_id
@@ -183,7 +255,8 @@ async function pinStatement(store, user, cards, now, manual = false) {
   return [store.jobStatement(user, "pin", "", { priority: manual ? 1 : 2, due: now.getTime(), ...(manual ? { payload: { manual: true } } : {}) })];
 }
 
-export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock, catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false } = {}) {
+export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock,
+  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, homeworkMedia = false } = {}) {
   const jobMode = interactive ? 'saving' : mode;
   return store.lock(id, now.getTime(), async (token, claimed, complete) => {
     const work = catchUp ? { user: await store.user(id) } : claimed;
@@ -216,7 +289,13 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply' || job.kind === 'rating-response' || job.date === surveyFormatJob, strictTheme: homeworkNotice, checkCardTheme, clock });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,
       disable_notification: silent, ...(keyboard ? { reply_markup: keyboard } : {}) });
-    if (job.kind === "commands") {
+    if (job.kind === "hwmedia") {
+      const state = homeworkMedia && await readHomework(store, id);
+      const item = state && state.items.find(entry => String(entry.id) === job.date);
+      if (!item?.media?.length) { await finishJob(store, job, "cancelled"); return; }
+      const caption = [subjectDisplay(item.subject).label, item.date].filter(Boolean).join(" · ");
+      return deliverHomeworkMedia(store, client, user, job, mediaRequests(item.media, caption), now.getTime(), clock, complete);
+    } else if (job.kind === "commands") {
       const w = t(user);
       const commands = [{ command: "start", description: user.language === "en" ? "Personal timetable" : "Личное расписание" }, { command: "today", description: w.today }, { command: "tomorrow", description: w.tomorrow },
         { command: "next", description: w.next }, { command: "stop", description: w.pause },

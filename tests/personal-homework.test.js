@@ -498,8 +498,15 @@ test("every personal keyboard callback crosses the Main collector and Personal v
         now, true, [], { items, draft: currentDraft });
       verify(result.keyboard);
     }
+    const withMedia = { ...item, media: [{ t: "p", id: "p_1", u: "u_1" }] };
+    for (const action of ["hw:show:1", "hw:change:1", "hw:addmedia:1", "hw:removemedia:1"]) {
+      const result = await homeworkScreen(store, user, { action, update_id: 52 }, now, true, [],
+        { items: [withMedia], draft: null }, undefined, true);
+      verify(result.keyboard);
+    }
   }
-  for (const action of ["hw:after:settings", "hw:pick:0", "hw:show:1", "hw:save:44:" + date, "hw:day:" + date, "hw:reopen:1", "hw:delete:1"])
+  for (const action of ["hw:after:settings", "hw:pick:0", "hw:show:1", "hw:save:44:" + date, "hw:day:" + date, "hw:reopen:1", "hw:delete:1",
+    "hw:showmedia:1", "hw:change:1", "hw:addmedia:1", "hw:removemedia:1", "hw:clearmedia:1"])
     assert.ok(seen.has(action), action);
 });
 

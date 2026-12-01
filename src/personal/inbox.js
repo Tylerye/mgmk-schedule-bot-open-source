@@ -35,7 +35,7 @@ export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
   return Number(inserted.meta?.changes ?? 0) > 0;
 }
 
-export async function processPersonalInbox(store, row, now = new Date(), { ownerId, widgetEnabled = false, brandedMenu = false } = {}) {
+export async function processPersonalInbox(store, row, now = new Date(), { ownerId, widgetEnabled = false, brandedMenu = false, homeworkMedia = false } = {}) {
   const update = JSON.parse(row.payload);
   const job = (user, kind, date, options = {}) => store.jobStatement(user, kind, date, { due: now.getTime(), ...options });
   let earlier = null;
@@ -132,16 +132,24 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     const supersedeNavigation = ["UPDATE jobs SET status='superseded',completed_at=COALESCE(completed_at,unixepoch()*1000),"
       + "payload=CASE WHEN json_extract(payload,'$.homework')=1 THEN '{}' ELSE payload END "
       + "WHERE user_id=? AND status='pending' AND kind IN ('reply','callback','commands')", user.user_id];
-    jobs.push(supersedeNavigation);
+    if (!action.startsWith("hw:showmedia:")) jobs.push(supersedeNavigation);
     if (action === "start") action = user.group_id ? "menu" : "language";
     if ((action === "menu" || update.action === "start") && user.has_homework) jobs.push(discardHomeworkDraft(user.user_id));
     if (action === "hw" || action.startsWith("hw:")) {
       const refreshDates = new Set();
-      const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates);
+      const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates, homeworkMedia);
       if (refreshDates.size) await refreshExistingCards([...refreshDates]);
       if (action === "hw:after:settings")
         reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu, view.afterLesson));
-      else reply(view.text, view.keyboard, view.editId);
+      else if (view.mediaItem !== undefined) {
+        const jobId = `${user.user_id}:hwmedia:${view.mediaItem}`;
+        jobs.push(["INSERT INTO jobs (id,user_id,epoch,kind,date,priority,due,payload,revision) "
+          + "SELECT ?,?,?,'hwmedia',?,-2,?,'{\"manual\":true}',? "
+          + "WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE user_id=? AND kind='hwmedia' AND status='pending' LIMIT 1 OFFSET 4) "
+          + "ON CONFLICT(id) DO UPDATE SET "
+          + "epoch=excluded.epoch,due=excluded.due,payload=excluded.payload,revision=excluded.revision,status='pending',completed_at=NULL "
+          + "WHERE jobs.status<>'pending'", jobId, user.user_id, user.epoch, String(view.mediaItem), now.getTime(), row.update_id, user.user_id]);
+      } else if (!view.silent) reply(view.text, view.keyboard, view.editId);
     } else if (action === "language") {
       const en = user.language === "en";
       reply(titled("language", en ? "<b>Pick a language</b>" : "<b>На каком языке будем общаться?</b>"), {
