@@ -13,7 +13,7 @@ export const words = {
     settings: "Настройки", help: "Как пользоваться", support: "Поддержать автора", group: "Группа", language: "Язык",
     feedback: "Обратная связь", privacy: "О боте и данных", contact: "Написать автору",
     feedbackText: "<b>Есть идея или что-то не работает?</b>\n\nНапиши @{contact}\nЕсли дело в расписании, скинь группу и дату — так проще найти, что случилось",
-    privacyText: "<b>О боте и данных</b>\n\nБот каждую минуту проверяет, появилось ли новое расписание в PDF колледжа\nРасписание можно открыть в любое время\n\nЕсли пару перенесли или отменили, уточни у куратора\nВ PDF изменения могут появиться позже\n\n<blockquote expandable><b>Что хранит бот</b>\nТвой Telegram ID, группу, язык, настройки и отметки о доставке\nЕсли поставишь оценку, бот сохранит ее один раз\nИсторию переписки и имя пользователя бот не хранит\n\nБот работает в Telegram и Cloudflare\nPDF обрабатывает GitHub Actions\nХочешь удалить свои данные? Напиши @{contact}</blockquote>",
+    privacyText: "<b>О боте и данных</b>\n\nБот каждую минуту проверяет, появилось ли новое расписание в PDF колледжа\nРасписание можно открыть в любое время\n\nЕсли пару перенесли или отменили, уточни у куратора\nВ PDF изменения могут появиться позже\n\n<blockquote expandable><b>Что хранит бот</b>\nТвой Telegram ID, группу, язык, настройки и отметки о доставке\nЕсли поставишь оценку, бот сохранит ее один раз\nБот хранит записанные ДЗ и удаляет выполненные через 14 дней\nИсторию переписки и имя пользователя бот не хранит\n\nБот работает в Telegram и Cloudflare\nPDF обрабатывает GitHub Actions\nХочешь удалить свои данные? Напиши @{contact}</blockquote>",
     sound: "Звук", changes: "Замены", auto_pin: "Закреп", pin: "Сообщение о закрепе", pause: "Автообновления",
     resume: "Возобновить автообновления", back: "Назад", more: "Далее", choose: "<b>В какой ты группе?</b>\n\nНайди свою в списке или просто напиши ее название сюда",
     missing: "<b>Расписания на этот день пока нет</b>\n\nКогда колледж опубликует расписание, бот пришлет его сюда",
@@ -22,14 +22,14 @@ export const words = {
     supportText: "<b>Поддержать автора</b>\n\nРасписание бесплатное для всех\nХочешь помочь боту? Реквизиты ниже",
     channel: "ТГК автора", donate: "Реквизиты", later: "Позже", details: "<b>Реквизитов пока нет</b>", closed: "<b>Привет! Это расписание МГМК</b>\n\nКакой день посмотрим?",
     helpText: "<b>Как пользоваться</b>\n\n«Сегодня» и «Завтра» открывают пары на день\nЕсли расписания еще нет, нажми «Ближайший день»\n\n«На неделю» показывает учебные дни с понедельника по субботу\n\nВ «Мое ДЗ» нажми «Записать ДЗ», выбери предмет, отправь задание и выбери дату\n\nЗакреп и уведомления можно изменить в настройках",
-    settingsText: "<b>Настройки</b>\n\nСмотри на значок рядом с подписью\n🟢 вкл · 🔴 выкл\n\n<blockquote expandable><b>Что тут можно поменять</b>\nЗакреп — расписание будет сверху чата\nЗвук — новое расписание придет со звуком\nЗамены — бот предупредит, если пара поменяется\nАвтообновления — выключи, если пока не нужны новые карточки\nКнопками дни можно смотреть всегда</blockquote>",
+    settingsText: "<b>Настройки</b>\n\nСмотри на значок рядом с подписью\n🟢 вкл · 🔴 выкл\n\n<blockquote expandable><b>Что тут можно поменять</b>\nЗакреп — расписание будет сверху чата\nЗвук — новое расписание придет со звуком\nЗамены — бот предупредит, если пара поменяется\nАвтообновления — выключи, если пока не нужны новые карточки\nКнопками дни можно смотреть всегда\nДЗ после урока — оставлять задание, отмечать выполненным или удалять</blockquote>",
     changed: "Изменения в расписании", added: "добавлен", removed: "отменен", on: "вкл", off: "выкл", saving: "Автообновления пока на паузе\nРасписание можно открыть кнопками",
     part: "часть", emptyPart: "Остальное расписание теперь в предыдущих сообщениях", pinned: "Закреплено расписание", pilot: "Этот экран пока открыт для участников теста" },
-  en: { settingsText: "<b>Settings</b>\n\nLook for the dot next to the label\n🟢 on · 🔴 off\n\n<blockquote expandable><b>What each switch does</b>\nPin keeps the timetable at the top\nSound alerts you when a new card arrives\nChanges sends a separate alert when a class changes\nTurn off Auto-updates to pause new cards\nThe day buttons still work</blockquote>", menu: "<b>Hey! This is the МГМК timetable</b>\n\nTap Today or Tomorrow to see your classes\nThe bot will post here when the college shares a new timetable or changes", updates: "What’s new", week: "This week", table: "Table", textView: "Plain text", main: "Main menu", schedule: "Timetable", today: "Today", tomorrow: "Tomorrow", next: "Next school day",
+  en: { settingsText: "<b>Settings</b>\n\nLook for the dot next to the label\n🟢 on · 🔴 off\n\n<blockquote expandable><b>What each switch does</b>\nPin keeps the timetable at the top\nSound alerts you when a new card arrives\nChanges sends a separate alert when a class changes\nTurn off Auto-updates to pause new cards\nThe day buttons still work\nHomework after class keeps, completes or deletes the assignment</blockquote>", menu: "<b>Hey! This is the МГМК timetable</b>\n\nTap Today or Tomorrow to see your classes\nThe bot will post here when the college shares a new timetable or changes", updates: "What’s new", week: "This week", table: "Table", textView: "Plain text", main: "Main menu", schedule: "Timetable", today: "Today", tomorrow: "Tomorrow", next: "Next school day",
     settings: "Settings", help: "How to use", support: "Support the author", group: "Group", language: "Language",
     feedback: "Feedback", privacy: "About and privacy", contact: "Message the author",
     feedbackText: "<b>Got an idea or spotted a problem?</b>\n\nMessage @{contact}\nIf it’s about the timetable, include your group and the date",
-    privacyText: "<b>About the bot and your data</b>\n\nThe bot gets the timetable from the college PDFs\nIt checks student PDFs every minute\nYou can open the timetable anytime\n\nIf a class moves or is cancelled, check with your tutor — the PDF might change later\n\n<blockquote expandable><b>What the bot stores</b>\nYour Telegram ID, group, language, settings and delivery records\nThe bot saves one rating if you leave one\nIt does not store chat history or usernames\n\nThe bot runs on Telegram and Cloudflare, and GitHub Actions handles the PDFs\nTo delete your data, message @{contact}</blockquote>",
+    privacyText: "<b>About the bot and your data</b>\n\nThe bot gets the timetable from the college PDFs\nIt checks student PDFs every minute\nYou can open the timetable anytime\n\nIf a class moves or is cancelled, check with your tutor — the PDF might change later\n\n<blockquote expandable><b>What the bot stores</b>\nYour Telegram ID, group, language, settings and delivery records\nThe bot saves one rating if you leave one\nThe bot stores saved homework and removes completed assignments after 14 days\nIt does not store chat history or usernames\n\nThe bot runs on Telegram and Cloudflare, and GitHub Actions handles the PDFs\nTo delete your data, message @{contact}</blockquote>",
     sound: "Sound", changes: "Change alerts", auto_pin: "Pin", pin: "Pin announcement", pause: "Auto-updates",
     resume: "Resume automatic updates", back: "Back", more: "Next", choose: "<b>Which group are you in?</b>\n\nPick yours below or type its name here",
     missing: "<b>No timetable for this day yet</b>\n\nThe bot will post it here when it’s ready",
@@ -112,7 +112,15 @@ export function supportDetailsText(user, binding) {
     english ? "<i>Thanks for your support</i>" : "<i>Спасибо за поддержку</i>",
   ].join("\n\n");
 }
-export function settingsKeyboard(user, branded) {
+export function homeworkAfterLessonButton(user, branded, mode, screen) {
+  const en = user.language === "en";
+  const names = en ? { keep: "keep", done: "mark done", delete: "delete" }
+    : { keep: "оставлять", done: "в выполненные", delete: "удалять" };
+  const title = en ? "Homework after class: " : "ДЗ после урока: ";
+  return button(title + (Object.hasOwn(names, mode) ? names[mode] : names.keep), "hw:after:" + screen, { branded, plain: true });
+}
+
+export function settingsKeyboard(user, branded, afterLesson) {
   const w = t(user);
   const toggle = (label, key, enabled) => button(
     label + ": " + (enabled ? "🟢 " + w.on : "🔴 " + w.off),
@@ -122,6 +130,7 @@ export function settingsKeyboard(user, branded) {
     [button(w.group, "groups:0", { branded, style: "primary" }), button(w.language, "language", { branded, style: "primary" })],
     ...["auto_pin", "sound", "changes"].map(key => [toggle(w[key], key, user[key])]),
     [toggle(w.pause, "paused", !user.paused)],
+    [homeworkAfterLessonButton(user, branded, afterLesson, "settings")],
     ...backToMenu(user, branded).inline_keyboard,
   ] };
 }

@@ -1,42 +1,19 @@
-import { createHash } from "node:crypto";
-import { addDays, dateInTimezone, timeInTimezone } from "../dates.js";
+import { addDays, dateInTimezone, dayKey, timeInTimezone } from "../dates.js";
 import { escapeHtml } from "../schedule/format.js";
+import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { plannedDay } from "./week.js";
+import { serviceSubject, subjectChoice, subjectKey, subjectName } from "./subjects.js";
 import { lessonHeading } from "../chat-theme.js";
-import { button, personalDateLabel, screenText, t } from "./view.js";
+import { button, homeworkAfterLessonButton, personalDateLabel, screenText, t } from "./view.js";
 import { homeworkTextLimit } from "./update.js";
 
 const zone = "Europe/Minsk";
 const limit = 100;
 const pageSize = 6;
+const nextAfterLesson = { keep: "done", done: "delete", delete: "keep" };
+const expiresAfterLesson = mode => mode === "done" || mode === "delete";
 const homeworkKey = id => "homework:" + id;
 const short = (value, max) => Array.from(value).slice(0, max).join("");
-const subjectName = name => short(name.replace(/\s+/gu, " ").trim(), 150);
-const foldName = name => subjectName(name).normalize("NFKC").toLowerCase().replaceAll("ё", "е").replaceAll("і", "и");
-const subjectToken = name => foldName(name).replace(/[^\p{L}\p{N}]/gu, "");
-const aliases = new Map([
-  ["Белорусская литература", "Бел.лит-ра", "Белолитра"],
-  ["Белорусский язык", "Бел.язык", "Беляз"],
-  ["Русская литература", "Русск.лит-ра"],
-  ["Русский язык", "Русск.язык"],
-  ["Иностранный язык", "Ин.язык", "Иняз"],
-  ["История Беларуси в контексте всемирной истории", "История Беларуси", "История Бел"],
-  ["Допуски, посадки и технические измерения", "Допуски и пос.", "Допуски и посадки"],
-  ["Общий курс слесарного дела", "Слесарное дело", "Слесарка"],
-  ["Физическая культура и здоровье", "Физкультура", "Физическая культура"],
-  ["Электротехника", "Элтехника", "Эл.техн."],
-  ["Производственное обучение", "Произв.обуч", "Произв. обучение"],
-  ["Устройство транспортных средств", "Уст-во тр/сред"],
-  ["Специальная технология", "Спецтехнология"],
-  ["Основы технологии машиностроения", "Техмаш"],
-].flatMap(([full, ...variants]) => variants.map(variant => [subjectToken(variant), subjectToken(full)])));
-const hash = value => createHash("sha256").update(value).digest("hex").slice(0, 16);
-const subjectKey = name => {
-  const token = subjectToken(name);
-  return hash(aliases.get(token) ?? token);
-};
-const techmach = subjectKey("Техмаш");
-const legacyKey = name => hash(subjectName(name).normalize("NFKC").toLowerCase().replaceAll("ё", "е"));
 const subjectsOf = schedule => (schedule?.lessons ?? []).flatMap(lesson => lesson.variants.map(variant => subjectName(variant.subject)).filter(Boolean));
 
 export async function homeworkTimetable(store, group, now, from) {
@@ -90,20 +67,58 @@ function projectHomework(state, user, timetable) {
   return { ...state, items: state.items.map(item => item.group === user.group_id ? resolveHomework(item, timetable) : item) };
 }
 
-function listSubjects({ today, plan, published }) {
-  const names = new Map();
-  const planned = Array.from({ length: 7 }, (_, i) => plannedDay(plan, addDays(today, i)));
-  const addNames = (days, fromPlan) => {
-    for (const day of days) for (const name of subjectsOf(day)) {
-      const key = subjectKey(name);
-      const entry = names.get(key) ?? { key, legacy: new Set() };
-      entry.label = fromPlan && key === techmach ? "Техмаш" : name;
-      entry.legacy.add(legacyKey(name));
-      names.set(key, entry);
+export function lessonOver(item, schedule, now) {
+  if (item.done || item.keepOpen || item.preliminary || !item.date || !schedule
+    || schedule.preliminary || schedule.date !== item.date) return false;
+  const key = subjectKey(item.subject);
+  const lessons = scheduleViewTimeline(schedule).filter(event => event.type === "lesson");
+  const matches = lesson => lesson.variants.some(variant => subjectKey(variant.subject) === key);
+  let index = lessons.findIndex(matches);
+  if (index < 0) return false;
+  while (lessons[index + 1]?.number === lessons[index].number + 1 && matches(lessons[index + 1])) index++;
+  const { end } = lessons[index];
+  const today = dateInTimezone(now, zone);
+  return Boolean(end) && (item.date < today || (item.date === today && end <= timeInTimezone(now, zone)));
+}
+
+export function normalizeHomework(state, user, timetable, now) {
+  const today = dateInTimezone(now, zone);
+  const cutoff = addDays(today, -14);
+  const items = [];
+  for (let item of state.items) {
+    if (timetable && item.date && item.group === user.group_id && !item.done && !item.keepOpen
+      && expiresAfterLesson(state.afterLesson)) {
+      const target = resolveHomework(item, timetable);
+      if (lessonOver(target, timetable.published.get(target.date), now)) {
+        if (state.afterLesson === "delete") continue;
+        item = { ...item, date: target.date, preliminary: false, relative: undefined, done: true, doneAt: target.date };
+      }
     }
+    if (item.done) {
+      const doneAt = item.doneAt ?? item.date ?? today;
+      if (doneAt <= cutoff) continue;
+      if (!item.doneAt && !item.date) item = { ...item, doneAt };
+    }
+    items.push(item);
+  }
+  return { ...state, items };
+}
+
+export function listSubjects({ today, plan, published }) {
+  const names = new Map();
+  const add = name => {
+    if (!name || serviceSubject(name)) return;
+    const choice = subjectChoice(name);
+    const previous = names.get(choice.key);
+    if (!previous) names.set(choice.key, choice);
+    else for (const key of choice.legacy) previous.legacy.add(key);
   };
-  addNames(planned, true);
-  addNames(published.values(), false);
+  for (let i = 0; i < 7; i++) {
+    const date = addDays(today, i);
+    if (date >= plan?.effectiveFrom)
+      for (const [, entry] of plan.days[dayKey(date)]?.lessons ?? []) add(subjectName(entry.split("/")[0]));
+  }
+  for (const schedule of published.values()) for (const name of subjectsOf(schedule)) add(name);
   return [...names.values()].sort((a, b) => a.label.localeCompare(b.label, "ru"));
 }
 
@@ -183,16 +198,35 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   const screen = (text, rows = [], withMenu = false) => ({
     text: header + "\n\n" + text, keyboard: { inline_keyboard: [...rows, withMenu ? [back, main] : [back]] },
   });
-  const [_, action = "list", arg, value] = update.action.split(":");
-  const state = savedState ?? await readHomework(store, user.user_id);
+  const [_, requested = "list", arg, value] = update.action.split(":");
+  let state = savedState ?? await readHomework(store, user.user_id);
+  let calendar;
+  const mayExpire = item => !item.done && !item.keepOpen && item.date && item.group === user.group_id;
+  const timetable = () => calendar ??= homeworkTimetable(store, user.group_id, now,
+    state.items.reduce((from, item) => expiresAfterLesson(state.afterLesson) && mayExpire(item)
+      && !item.preliminary && (from === undefined || item.date < from) ? item.date : from,
+    earliestHomework(state.items, user.group_id, now)));
+  const normalize = async data => normalizeHomework(data, user,
+    expiresAfterLesson(data.afterLesson) && data.items.some(mayExpire) ? await timetable() : null, now);
+  if (requested === "after") {
+    const mode = Object.hasOwn(nextAfterLesson, state.afterLesson) ? state.afterLesson : "keep";
+    state = { ...state, afterLesson: nextAfterLesson[mode] };
+  }
+  state = await normalize(state);
+  const action = requested === "after" ? "list" : requested;
   const { items } = state;
   const draft = state.draft?.until > now.getTime() && state.draft?.group === user.group_id ? state.draft : null;
   const entry = items.find(item => String(item.id) === arg);
-  const persist = nextDraft => statements.push(["INSERT INTO settings(key,value) VALUES(?,?) "
-    + "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value",
-  homeworkKey(user.user_id), JSON.stringify({ items, draft: nextDraft })]);
-  let calendar;
-  const timetable = () => calendar ??= homeworkTimetable(store, user.group_id, now, earliestHomework(items, user.group_id, now));
+  const persist = async nextDraft => {
+    const normalized = await normalize({ ...state, draft: nextDraft });
+    statements.push(["INSERT INTO settings(key,value) VALUES(?,?) "
+      + "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value",
+    homeworkKey(user.user_id), JSON.stringify(normalized)]);
+  };
+  if (requested === "after") {
+    await persist(state.draft);
+    if (arg === "settings") return { afterLesson: state.afterLesson };
+  }
   const resolve = async item => item.group === user.group_id && !item.done ? resolveHomework(item, await timetable()) : item;
   const refresh = date => { if (date && date >= dateInTimezone(now, zone)) refreshDates?.add(date); };
   const expired = () => screen(tr("Этот шаг устарел\nОткрой «Мое ДЗ» и попробуй еще раз", "Open My homework and try again"));
@@ -269,7 +303,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     if (user.group_id) rows.push([itemButton(tr("Записать ДЗ", "Add homework"), "hw:pick:0", { style: "success", icon: "table" })]);
     if (state.draft) rows.push([itemButton(tr("Отменить черновик", "Discard draft"),
       "hw:cancel:" + state.draft.promptUpdate, { plain: true })]);
-    rows.push([main]);
+    rows.push([homeworkAfterLessonButton(user, branded, state.afterLesson, "list")], [main]);
     const hint = shown.length ? tr("Выбери задание", "Choose an assignment")
       : tr("Здесь пока пусто", "No assignments yet");
     return { text: header + (hint ? "\n\n" + hint : ""),
@@ -277,7 +311,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   }
   if (action === "cancel") {
     if (!state.draft || String(state.draft.promptUpdate) !== arg) return expired();
-    persist(null);
+    await persist(null);
     return screen(tr("Черновик отменен", "Draft discarded"));
   }
   if (action === "pick" || action === "subject") {
@@ -286,26 +320,22 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const subjects = listSubjects(await timetable());
     if (action === "pick") {
       if (!subjects.length) return screen(tr("Пока нет списка предметов для твоей группы", "There are no subjects for your group yet"));
-      const rows = [];
-      for (const { key, label } of subjects) {
-        const choice = itemButton(short(label, 58), "hw:subject:" + key, { plain: true });
-        const row = rows.at(-1);
-        if (row?.length === 1 && row[0].text.length <= 11 && choice.text.length <= 11) row.push(choice);
-        else rows.push([choice]);
-      }
+      const rows = subjects.map(({ key, label }) => [
+        itemButton(short(label, 58), "hw:subject:" + key, { plain: true }),
+      ]);
       return screen(tr("Выбери предмет", "Choose a subject"), rows);
     }
     const selected = subjects.find(({ key, legacy }) => key === arg || legacy.has(arg));
     if (!selected) return expired();
     const { label: subject, key } = selected;
     const prompt = askText(subject);
-    persist({ group: user.group_id, key, subject, prompt: prompt.first, promptUpdate: update.update_id, until: now.getTime() + 86_400_000, plainUntil: now.getTime() + 600_000 });
+    await persist({ group: user.group_id, key, subject, prompt: prompt.first, promptUpdate: update.update_id, until: now.getTime() + 86_400_000, plainUntil: now.getTime() + 600_000 });
     return prompt.view;
   }
   if (action === "edit") {
     if (!entry || !user.group_id) return expired();
     const prompt = askText(entry.subject, true, (await resolve(entry)).date);
-    persist({ group: user.group_id, edit: entry.id, subject: entry.subject, date: entry.date, prompt: prompt.first,
+    await persist({ group: user.group_id, edit: entry.id, subject: entry.subject, date: entry.date, prompt: prompt.first,
       promptUpdate: update.update_id, until: now.getTime() + 86_400_000, plainUntil: now.getTime() + 600_000 });
     return prompt.view;
   }
@@ -322,7 +352,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const rows = draft.edit !== undefined ? [[itemButton(tr("Сохранить", "Save"), "hw:save:" + id, { style: "success", icon: "completed" })]]
       : dateRows(homeworkDates(await timetable(), subjectKey(draft.subject), now), date => "hw:save:" + id + ":" + date);
     if (!rows.length) return screen(tr("Этой пары пока нет в расписании. Попробуй снова, когда появится дата.", "No upcoming classes yet. Try again when a date is available."));
-    persist({ ...draft, id, text: content });
+    await persist({ ...draft, id, text: content });
     return screen("<b>" + escapeHtml(draft.subject) + "</b>\n" + escapeHtml(content) + "\n\n" + (draft.edit !== undefined ? tr("Сохранить новый текст?", "Save the new text?")
       : tr("К какому уроку?", "Which class is it due for?")), rows);
   }
@@ -335,7 +365,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
         edited.text = draft.text;
         refresh((await resolve(edited)).date);
       }
-      persist(null);
+      await persist(null);
       return detail(edited, tr("Сохранено", "Saved"));
     }
     if (items.length >= limit || !value) return expired();
@@ -350,7 +380,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const saved = { id: draft.id, group: draft.group, subject: draft.subject, key, ...dueFields(selected, dates), text: draft.text, done: false };
     items.push(saved);
     refresh(value);
-    persist(null);
+    await persist(null);
     return detail(saved, tr("Сохранено", "Saved"));
   }
   if (!entry) return expired();
@@ -360,9 +390,14 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     if (entry.done !== done) {
       const target = await resolve({ ...entry, done: false });
       refresh(target.date);
-      if (done && target.date) Object.assign(entry, { date: target.date, preliminary: target.preliminary, relative: undefined });
+      if (done) Object.assign(entry, { date: target.date, preliminary: target.preliminary, relative: undefined });
       entry.done = done;
-      persist(state.draft);
+      if (done) entry.doneAt = dateInTimezone(now, zone);
+      else {
+        delete entry.doneAt;
+        entry.keepOpen = true;
+      }
+      await persist(state.draft);
     }
     return detail(entry);
   }
@@ -373,7 +408,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   if (action === "delete") {
     if (!entry.done) refresh((await resolve(entry)).date);
     items.splice(items.indexOf(entry), 1);
-    persist(state.draft?.edit === entry.id ? null : state.draft);
+    await persist(state.draft?.edit === entry.id ? null : state.draft);
     return screen(tr("Задание удалено", "Assignment deleted"));
   }
   if (action === "move" && !entry.done && entry.group === user.group_id) {
@@ -382,11 +417,12 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const matches = homeworkDates(await timetable(), subjectKey(entry.subject), now);
     const selected = matches.find(day => day.date === value);
     if (!selected) return expired();
-    if (entry.date !== value || entry.preliminary !== selected.preliminary) {
+    if (entry.date !== value || entry.preliminary !== selected.preliminary || entry.keepOpen) {
       refresh((await resolve(entry)).date);
       refresh(value);
       Object.assign(entry, dueFields(selected, matches));
-      persist(state.draft);
+      delete entry.keepOpen;
+      await persist(state.draft);
     }
     return detail(entry, tr("Срок обновлён", "Due date updated"));
   }

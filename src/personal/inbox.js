@@ -99,6 +99,10 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     const mainMenu = () => menu(user, widgetEnabled, brandedMenu);
     const reply = (text, keyboard = mainMenu(), editId = update.messageId ?? null) => replies.push({ text, keyboard, editId });
     const titled = (icon, text) => screenText(icon, text, brandedMenu);
+    const settings = async () => {
+      const state = user.has_homework ? await readHomework(store, user.user_id) : null;
+      reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu, state?.afterLesson));
+    };
     const menuText = () => titled("menu", t(user).menu);
     const groupText = () => titled("group", t(user).choose);
     const missingText = () => titled("view", t(user).missing);
@@ -135,7 +139,9 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       const refreshDates = new Set();
       const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates);
       if (refreshDates.size) await refreshExistingCards([...refreshDates]);
-      reply(view.text, view.keyboard, view.editId);
+      if (action === "hw:after:settings")
+        reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu, view.afterLesson));
+      else reply(view.text, view.keyboard, view.editId);
     } else if (action === "language") {
       const en = user.language === "en";
       reply(titled("language", en ? "<b>Pick a language</b>" : "<b>На каком языке будем общаться?</b>"), {
@@ -167,7 +173,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
         if (!initialCards.length) reply(missingText());
         repeatedSelection = group.id === original.group_id;
       }
-    } else if (action === "pause") { user.paused = 1; user.next_due = null; reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu));
+    } else if (action === "pause") { user.paused = 1; user.next_due = null; await settings();
     } else if (action.startsWith("toggle:")) {
       const key = action.split(":")[1]; user[key] = user[key] ? 0 : 1;
       if (key === 'auto_pin') {
@@ -182,8 +188,8 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
         user.epoch++; user.next_due = null;
         if (!user.paused && user.group_id) for (const s of await initial(user.group_id)) jobs.push(job(user, "card", s.date, { priority: 0, payload: { manual: true } }));
       }
-      reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu));
-    } else if (action === "settings") reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu));
+      await settings();
+    } else if (action === "settings") await settings();
     else if (action === "help") reply(titled("help", t(user).helpText), backToMenu(user, brandedMenu));
     else if (action === "feedback" || action === "privacy") reply(titled(action, informationText(user, action)), informationKeyboard(user, brandedMenu));
     else if (action.startsWith("updates:")) {

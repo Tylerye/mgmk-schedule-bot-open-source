@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
+import subjectNames from "./fixtures/subject-names.json" with { type: "json" };
+import { serviceSubject, subjectKey } from "../src/personal/subjects.js";
+import { plannedDay } from "../src/personal/week.js";
 import { personalFixture, sampleSchedule, installSchedules } from "./helpers/personal-fixture.js";
 import { collectPersonalUpdate, enqueuePersonalUpdate, processPersonalInbox } from "../src/personal/inbox.js";
 import { deliverUser } from "../src/personal/delivery.js";
-import { homeworkScreen, readHomework } from "../src/personal/homework.js";
+import { homeworkOnCard, homeworkScreen, lessonOver, normalizeHomework, readCardHomework, readHomework } from "../src/personal/homework.js";
 import { sendWithThemeFallback } from "../src/chat-theme.js";
 import { personalEventLines } from "../src/personal/view.js";
 
@@ -49,8 +53,8 @@ test("private homework follows its dated lesson, stays scoped to the owner, and 
   const buttons = call => call.body.reply_markup.inline_keyboard.flat();
   await tap("hw");
   const list = await tap("hw:pick:0");
-  assert.deepEqual(buttons(list).filter(button => /лит/iu.test(button.text)).map(button => button.text), ["БЕЛ.ЛИТ-РА"]);
-  assert.ok(buttons(list).some(button => button.text === "Техмаш"));
+  assert.deepEqual(buttons(list).filter(button => /лит/iu.test(button.text)).map(button => button.text), ["Белорусская литература"]);
+  assert.ok(buttons(list).some(button => button.text === "Технология машиностроения"));
   assert.ok(buttons(list).filter(button => button.callback_data.startsWith("personal:hw:subject:")).length > 6);
   assert.ok(!buttons(list).some(button => button.callback_data.startsWith("personal:hw:pick:")));
   const physics = buttons(list).filter(button => /физика/iu.test(button.text));
@@ -242,4 +246,197 @@ test("a weekly forecast stores the selected occurrence and recalculates it from 
   assert.doesNotMatch((await show("hw:day:2026-11-24")).text, /Второе занятие/u);
   assert.match((await show("hw:day:2026-11-25")).text, /Второе занятие/u);
   assert.match((await show("hw:show:1")).text, /25 ноября/u);
+});
+
+test("homework entered from the weekly plan follows the abbreviated PDF subject", async t => {
+  const f = await personalFixture();
+  t.after(() => f.close());
+  const group = "101ТМ", date = "2026-12-02";
+  const now = new Date("2026-12-01T18:00:00+03:00");
+  await f.store.setSetting("weekly:manifest", { effectiveFrom: "2026-11-30", groups: [group] });
+  await f.store.setSetting("weekly:" + group, { days: { wednesday: {
+    lessons: [[1, "МЕТАЛЛОРЕЖУЩИЕ СТАНКИ", "210"]], hours: [],
+  } } });
+  await f.store.run("INSERT INTO users(user_id,group_id) VALUES(100,?)", group);
+  const user = await f.store.user(100);
+  await f.store.setSetting("homework:100", { items: [], draft: {
+    group, subject: "МЕТАЛЛОРЕЖУЩИЕ СТАНКИ", id: 1, text: "Изучить станок", until: +now + 60000,
+  } });
+  const statements = [];
+  await homeworkScreen(f.store, user, { action: "hw:save:1:" + date }, now, false, statements);
+  await f.store.batch(statements);
+  const pdf = await sampleSchedule(group, date);
+  pdf.lessons[0].variants[0].subject = "МРСТАНКИ";
+  pdf.timeline.find(event => event.type === "lesson").variants[0].subject = "МРСТАНКИ";
+  await installSchedules(f.store, [pdf]);
+  const detail = await homeworkScreen(f.store, user, { action: "hw:show:1" }, now, false, []);
+  assert.match(detail.text, /2 декабря/u);
+  assert.doesNotMatch(detail.text, /по плану/u);
+  const state = await readCardHomework(f.store, { ...user, has_homework: 1 }, now, date);
+  const card = homeworkOnCard({ parts: ["Расписание"], keyboard: { inline_keyboard: [[]] } }, pdf, user, state, false);
+  assert.match(card.parts[0], /Изучить станок/u);
+});
+
+
+test("homework expires at the end of the first consecutive published block", () => {
+  const subject = "Металлорежущие станки", date = "2026-12-01";
+  const item = { subject, date };
+  const make = (number, name, end) => ({ number, type: "lesson", variants: [{ subject: name }], end });
+  const first = make(1, "МРСТАНКИ", "08:45"), second = make(2, subject, "09:40");
+  const later = make(4, subject, "12:00");
+  const pdf = { date, timeline: [first, { type: "break" }, second, later] };
+  const now = time => new Date(date + "T" + time + ":00+03:00");
+  assert.equal(lessonOver(item, pdf, now("09:39")), false);
+  assert.equal(lessonOver(item, pdf, now("09:40")), true);
+  assert.equal(lessonOver(item, { date, timeline: [first, later] }, now("08:45")), true);
+  assert.equal(lessonOver(item, pdf, new Date("2026-12-02T00:01:00+03:00")), true);
+  for (const extra of [{ date: null }, { done: true }, { preliminary: true }, { keepOpen: true }])
+    assert.equal(lessonOver({ ...item, ...extra }, pdf, now("13:00")), false);
+  assert.equal(lessonOver(item, { ...pdf, preliminary: true }, now("13:00")), false);
+  assert.equal(lessonOver(item, { date, timeline: [{ ...first, end: null }] }, now("13:00")), false);
+  assert.equal(lessonOver(item, null, now("13:00")), false);
+});
+
+test("lazy homework rules apply to the list, item, date and limit without touching delivery", async t => {
+  const f = await personalFixture();
+  t.after(() => f.close());
+  const group = "101ТМ", date = "2026-12-01", now = new Date(date + "T19:00:00+03:00");
+  const pdf = await sampleSchedule(group, date);
+  await installSchedules(f.store, [pdf]);
+  await f.store.run("INSERT INTO users(user_id,group_id) VALUES(100,?)", group);
+  const subject = pdf.lessons[0].variants[0].subject;
+  const item = { id: 1, date, subject, group, done: false, text: "Проверка срока" };
+  const user = { ...(await f.store.user(100)), has_homework: 1 };
+  const render = { parts: ["Расписание"], keyboard: { inline_keyboard: [[]] } };
+  const baseline = homeworkOnCard(render, pdf, user, { items: [item] }, false);
+  for (const afterLesson of [undefined, "keep", "done", "delete"]) {
+    const state = { items: [item], draft: null, afterLesson };
+    await f.store.setSetting("homework:100", state);
+    const sql = [], refresh = new Set();
+    const show = action => homeworkScreen(f.store, user, { action }, now, false, sql, undefined, refresh);
+    const buttons = view => view.keyboard.inline_keyboard.flat();
+    const list = buttons(await show("hw")).find(b => b.callback_data === "personal:hw:show:1");
+    const detail = await show("hw:show:1"), daily = await show("hw:day:" + date);
+    assert.equal(Boolean(list), afterLesson !== "delete");
+    assert.equal(Boolean(list?.text.includes("✓")), afterLesson === "done");
+    assert.equal(detail.text.includes("Выполнено"), afterLesson === "done");
+    assert.equal(detail.text.includes(item.text), afterLesson !== "delete");
+    assert.equal(daily.text.includes(item.text), !afterLesson || afterLesson === "keep");
+    assert.deepEqual(homeworkOnCard(render, pdf, user, await readCardHomework(f.store, user, now, date), false), baseline);
+    assert.deepEqual(sql, []);
+    assert.equal(refresh.size, 0);
+  }
+  const old = Array.from({ length: 100 }, (_, i) => ({ ...item, id: i + 2, done: true, doneAt: "2026-11-17" }));
+  await f.store.setSetting("homework:100", { items: old, draft: null });
+  const pick = await homeworkScreen(f.store, user, { action: "hw:pick:0" }, now, false, []);
+  assert.match(pick.text, /Выбери предмет/u);
+  assert.equal((await readHomework(f.store, 100)).items.length, 100);
+  const statements = [], refresh = new Set();
+  await homeworkScreen(f.store, user, { action: "hw:after:list" }, now, false, statements, undefined, refresh);
+  assert.equal(statements.length, 1);
+  assert.equal(refresh.size, 0);
+  await f.store.batch(statements);
+  assert.deepEqual(await readHomework(f.store, 100), { items: [], draft: null, afterLesson: "done" });
+});
+
+test("cleanup uses the exact Minsk date and preserves other groups' unfinished homework", () => {
+  const now = new Date("2026-12-01T22:30:00Z");
+  const group = "101ТМ";
+  const items = [
+    { id: 1, done: true, doneAt: "2026-11-19" },
+    { id: 2, done: true, doneAt: "2026-11-18" },
+    { id: 3, done: true, date: "2026-11-18" },
+    { id: 4, done: true, date: null },
+    { id: 5, group: "102Д", date: "2026-11-18", subject: "Математика" },
+  ];
+  for (const afterLesson of ["keep", "done", "delete"]) {
+    const state = normalizeHomework({ items, draft: null, afterLesson }, { group_id: group }, null, now);
+    assert.deepEqual(state.items.map(item => item.id), [1, 4, 5]);
+    assert.equal(state.items[1].doneAt, "2026-12-02");
+    assert.equal(items[3].doneAt, undefined);
+  }
+});
+
+test("published forecast becomes done, reopening protects it, and moving clears the override", async t => {
+  const f = await personalFixture();
+  t.after(() => f.close());
+  const group = "8СА", date = "2026-12-01", nextDate = "2026-12-02";
+  const now = new Date("2026-12-01T20:00:00+03:00");
+  await installSchedules(f.store, [await sampleSchedule(group, date)]);
+  await installSchedules(f.store, [await sampleSchedule(group, nextDate)], { id: "b".repeat(64) });
+  await f.store.run("INSERT INTO users(user_id,group_id) VALUES(100,?)", group);
+  await f.store.setSetting("homework:100", { afterLesson: "done", draft: null, items: [{
+    id: 1, group, subject: "Математика", date, done: false, text: "Пример",
+    preliminary: true, relative: { from: date, number: 1 },
+  }] });
+  const user = await f.store.user(100);
+  const tap = async action => {
+    const sql = [];
+    const result = await homeworkScreen(f.store, user, { action }, now, false, sql);
+    assert.equal(sql.length, 1, action);
+    await f.store.batch(sql);
+    return result;
+  };
+  assert.match((await homeworkScreen(f.store, user, { action: "hw:show:1" }, now, false, [])).text, /Выполнено/u);
+  const reopened = await tap("hw:reopen:1");
+  assert.doesNotMatch(reopened.text, /Выполнено/u);
+  let [item] = (await readHomework(f.store, 100)).items;
+  assert.equal(item.keepOpen, true);
+  assert.equal(item.doneAt, undefined);
+  assert.equal(item.relative, undefined);
+  await tap("hw:move:1:" + nextDate);
+  [item] = (await readHomework(f.store, 100)).items;
+  assert.equal(item.keepOpen, undefined);
+  assert.equal(item.date, nextDate);
+  await tap("hw:done:1");
+  assert.equal((await readHomework(f.store, 100)).items[0].doneAt, date);
+  assert.ok(collectPersonalUpdate({ update_id: 1, callback_query: {
+    id: "cb", data: "personal:hw:after:settings", from: { id: 100 },
+    message: { message_id: 1, chat: { id: 100, type: "private" } },
+  } }));
+});
+
+test("weekly plan and published PDF use the same homework keys in the subject sample", () => {
+  const exceptions = {
+    // The sample has no coursework in its weekly plan.
+    "101ТМ": { pdf: ["МРСТАНКИ кп"] },
+  };
+  assert.ok(Object.keys(subjectNames).length);
+  for (const [group, { plan, pdf }] of Object.entries(subjectNames)) {
+    const keys = names => new Set(names.map(subjectKey));
+    const missing = (names, other) => names.filter(name => !serviceSubject(name) && !other.has(subjectKey(name))).sort();
+    assert.deepEqual(missing(plan, keys(pdf)), [...(exceptions[group]?.plan ?? [])].sort(), group + " plan");
+    assert.deepEqual(missing(pdf, keys(plan)), [...(exceptions[group]?.pdf ?? [])].sort(), group + " PDF");
+  }
+});
+
+test("subject picker separates coursework, hides service entries and keeps old button keys", async () => {
+  const group = "101ТМ", date = "2026-12-01", now = new Date(date + "T12:00:00+03:00");
+  const plan = { effectiveFrom: date, days: { tuesday: { lessons: [
+    [1, "МЕТАЛЛОРЕЖУЩИЕ СТАНКИ", "210"], [2, "БЕЛ. ЛИТ-РА Иванова Т. О.", "210"],
+    [3, "Экзамен", "210"], [4, "Основы технологии машиностроения", "210"],
+  ], hours: [] } } };
+  const names = ["МРСТАНКИ", "МРСТАНКИ кп", "БЕЛ.ЛИТ-РА", "Д.и.ф.Зачёт", "Консультация", "ТЕХМАШИНОСТР"];
+  const schedule = { date, lessons: names.map(subject => ({ variants: [{ subject }] })) };
+  const store = { weekSchedules: async () => ({ schedules: [schedule], plan, publishedDates: [date] }),
+    setting: async () => ({ items: [], draft: null }) };
+  const user = { user_id: 1, group_id: group, language: "ru" };
+  const { keyboard } = await homeworkScreen(store, user, { action: "hw:pick:0" }, now, false, []);
+  const rows = keyboard.inline_keyboard.slice(0, -1);
+  assert.ok(rows.every(row => row.length === 1));
+  assert.deepEqual(rows.flat().map(b => b.text), ["Белорусская литература", "Металлорежущие станки",
+    "Металлорежущие станки (курсовой)", "Технология машиностроения"]);
+  assert.notEqual(subjectKey("МРСТАНКИ"), subjectKey("МРСТАНКИ кп"));
+  assert.equal(subjectKey("Металлорежущие станки к"), subjectKey("МРСТАНКИ кп"));
+  assert.equal(subjectKey("БЕЛ. ЛИТ-РА Иванова Т О"), subjectKey("БЕЛ.ЛИТ-РА"));
+  assert.deepEqual(plannedDay(plan, date).lessons[1].variants[0], {
+    subject: "БЕЛ. ЛИТ-РА", teacher: "Иванова Т. О.", room: "210",
+  });
+  const old = createHash("sha256").update("основытехнологиимашиностроения").digest("hex").slice(0, 16);
+  const oldTeacher = createHash("sha256").update("беллитраивановато").digest("hex").slice(0, 16);
+  for (const key of [old, oldTeacher]) {
+    const statements = [];
+    assert.match((await homeworkScreen(store, user, { action: "hw:subject:" + key }, now, false, statements)).text, /Запиши ДЗ/u);
+    assert.equal(statements.length, 1);
+  }
 });
