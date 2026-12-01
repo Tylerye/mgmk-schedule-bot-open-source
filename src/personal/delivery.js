@@ -7,9 +7,7 @@ import { lessonDetailsChanges } from "./lesson-summary.js";
 import { escapeHtml } from "../schedule/format.js";
 import { backgroundPolicy } from '../background-policy.js';
 import { isTimetableMessage, screenHash as hashScreen, richScreen } from './screen-state.js';
-import { affectedHomeworkCards, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
-import { mediaRequests } from "./homework-media.js";
-import { subjectDisplay } from "./subjects.js";
+import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
 import { missingGroupText } from './missing-groups.js';
 
 const updateSurvey = "rating-update-20261123-v1";
@@ -293,8 +291,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       const state = homeworkMedia && await readHomework(store, id);
       const item = state && state.items.find(entry => String(entry.id) === job.date);
       if (!item?.media?.length) { await finishJob(store, job, "cancelled"); return; }
-      const caption = [subjectDisplay(item.subject).label, item.date].filter(Boolean).join(" · ");
-      return deliverHomeworkMedia(store, client, user, job, mediaRequests(item.media, caption), now.getTime(), clock, complete);
+      return deliverHomeworkMedia(store, client, user, job, homeworkMediaRequests(item, user), now.getTime(), clock, complete);
     } else if (job.kind === "commands") {
       const w = t(user);
       const commands = [{ command: "start", description: user.language === "en" ? "Personal timetable" : "Личное расписание" }, { command: "today", description: w.today }, { command: "tomorrow", description: w.tomorrow },

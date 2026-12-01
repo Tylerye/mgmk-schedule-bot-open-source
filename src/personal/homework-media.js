@@ -50,9 +50,10 @@ export function mediaSummary(media, en, badge = false) {
 export function mediaRequests(media, caption) {
   const photos = media.filter(file => file.t === "p");
   const documents = media.filter(file => file.t === "d");
-  return [photos.slice(0, 10), photos.slice(10), documents].filter(group => group.length).map(group => {
+  return [photos.slice(0, 10), photos.slice(10), documents].filter(group => group.length).map((group, groupIndex) => {
     const type = group[0].t === "p" ? "photo" : "document";
-    if (group.length === 1) return [type === "photo" ? "sendPhoto" : "sendDocument", { [type]: group[0].id, caption }];
-    return ["sendMediaGroup", { media: group.map((file, i) => ({ type, media: file.id, ...(i ? {} : { caption }) })) }];
+    const firstCaption = groupIndex === 0 ? { caption } : {};
+    if (group.length === 1) return [type === "photo" ? "sendPhoto" : "sendDocument", { [type]: group[0].id, ...firstCaption }];
+    return ["sendMediaGroup", { media: group.map((file, i) => ({ type, media: file.id, ...(i === 0 ? firstCaption : {}) })) }];
   });
 }

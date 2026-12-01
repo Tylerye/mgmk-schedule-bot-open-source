@@ -202,8 +202,13 @@ export function noticeParts(title, lines) {
   if (body) parts.push(`<b>${escapeHtml(title)}</b>\n${body}`);
   return parts;
 }
-export function personalDateLabel(schedule, user) {
+export function personalDateLabel(schedule, user, { compact = false } = {}) {
   const day = new Date(`${schedule.date}T12:00:00Z`);
+  if (compact) {
+    const weekdays = user.language === "en" ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+      : ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+    return weekdays[day.getUTCDay()] + ", " + schedule.date.slice(8) + "." + schedule.date.slice(5, 7);
+  }
   return user.language === "en" ? `${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][day.getUTCDay()]}, ${day.getUTCDate()} ${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][day.getUTCMonth()]}` : dateTitle(schedule.date);
 }
 

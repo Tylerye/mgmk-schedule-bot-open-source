@@ -9,7 +9,7 @@ import { addDays, dateInTimezone } from "../src/dates.js";
 import { sampleSchedule } from "./helpers/personal-fixture.js";
 import { collectPersonalUpdate, validHomeworkUpdate } from "../src/personal/update.js";
 import { homeworkMediaAllowed, mediaRequests } from "../src/personal/homework-media.js";
-import { normalizeHomework } from "../src/personal/homework.js";
+import { homeworkMediaRequests, normalizeHomework } from "../src/personal/homework.js";
 
 const owner = 100;
 const group = "8СА";
@@ -18,6 +18,20 @@ const makeFile = (type, index) => ({ file_id: type + "_" + index, file_unique_id
 const incoming = (type, index, mediaGroup, caption = "") => ({
   ...(type === "p" ? { photo: [makeFile(type, index + 1000), makeFile(type, index)] } : { document: makeFile(type, index) }),
   ...(mediaGroup ? { media_group_id: mediaGroup } : {}), caption,
+});
+
+const captions = requests => requests.flatMap(([, body]) => (body.media ?? [body]).map(attachment => attachment.caption));
+
+test("homework attachments caption only the first item in the user's date format", () => {
+  const media = [...Array.from({ length: 15 }, (_, i) => ({ t: "p", id: "p_" + i })),
+    ...Array.from({ length: 5 }, (_, i) => ({ t: "d", id: "d_" + i }))];
+  const item = { subject: "Математика", date: "2026-12-05", media };
+  assert.deepEqual(captions(homeworkMediaRequests(item, { language: "ru" })),
+    ["Математика · сб, 05.12", ...Array(19).fill(undefined)]);
+  assert.deepEqual(captions(homeworkMediaRequests(item, { language: "en" })),
+    ["Математика · Sat, 05.12", ...Array(19).fill(undefined)]);
+  assert.deepEqual(captions(homeworkMediaRequests({ ...item, date: null, media: [media[15]] }, { language: "ru" })),
+    ["Математика"]);
 });
 
 test("photo and document collection honors owner, size, captions and the video exclusion", () => {
@@ -221,10 +235,12 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     await settled(beforeCalls + 3, "view 15 photos and 5 files");
     assert.deepEqual(calls.slice(beforeCalls).map(call => [call.method, call.body.media?.length]),
       [["sendMediaGroup", 10], ["sendMediaGroup", 5], ["sendMediaGroup", 5]]);
-    assert.ok(calls.slice(beforeCalls).every(call => call.body.media[0].caption.endsWith(date)));
+    const sentCaptions = captions(calls.slice(beforeCalls).map(call => [call.method, call.body]));
+    assert.match(sentCaptions[0], / · [а-я]{2}, \d{2}\.\d{2}$/u);
+    assert.deepEqual(sentCaptions.slice(1), Array(19).fill(undefined));
     matrix.view = costs(beforeView, await readCosts());
     statementCosts.view = breakdown(beforeView, await readCosts());
-    assert.ok(matrix.view.personal <= matrix.ordinaryTap.personal + 7, JSON.stringify(matrix));
+    assert.ok(matrix.view.main <= 3 && matrix.view.personal <= 30, JSON.stringify(matrix.view));
     await gate();
     transientSend = true;
     const retryStart = calls.length;

@@ -6,7 +6,7 @@ import { serviceSubject, subjectChoice, subjectDisplay, subjectKey, subjectName 
 import { lessonHeading } from "../chat-theme.js";
 import { button, personalDateLabel, screenText, t } from "./view.js";
 import { homeworkTextLimit } from "./update.js";
-import { homeworkMediaLimits, mediaCounts, mediaSummary } from "./homework-media.js";
+import { homeworkMediaLimits, mediaCounts, mediaRequests, mediaSummary } from "./homework-media.js";
 
 const zone = "Europe/Minsk";
 const limit = 100;
@@ -133,6 +133,12 @@ export function homeworkDates({ today, rangeEnd, plan, published }, key, now) {
 }
 
 export const readHomework = (store, id) => store.setting(homeworkKey(id), { items: [], draft: null });
+
+export function homeworkMediaRequests(item, user) {
+  const subject = subjectDisplay(item.subject).label;
+  const caption = item.date ? subject + " · " + personalDateLabel(item, user, { compact: true }) : subject;
+  return mediaRequests(item.media, caption);
+}
 export async function readCardHomework(store, user, now, through) {
   if (!user.has_homework) return null;
   const state = await readHomework(store, user.user_id);
