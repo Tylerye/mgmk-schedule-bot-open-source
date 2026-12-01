@@ -117,8 +117,10 @@ function homeworkAfterLessonButton(user, branded, mode) {
   const names = en ? { keep: "keep", done: "mark done", delete: "delete" }
     : { keep: "оставлять", done: "в выполненные", delete: "удалять" };
   const title = en ? "Homework after class: " : "ДЗ после урока: ";
-  return button(title + (Object.hasOwn(names, mode) ? names[mode] : names.keep), "hw:after:settings",
-    { branded, style: "primary", icon: "homework" });
+  const selected = Object.hasOwn(names, mode) ? mode : "keep";
+  const styles = { keep: "success", done: "primary", delete: "danger" };
+  return button(title + names[selected], "hw:after:settings",
+    { branded, style: styles[selected], icon: "homework" });
 }
 
 export function settingsKeyboard(user, branded, afterLesson) {

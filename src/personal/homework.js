@@ -252,9 +252,9 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     return [page > 0 && itemButton("‹", prefix + (page - 1), { plain: true }),
       page < last && itemButton("›", prefix + (page + 1), { plain: true })].filter(Boolean);
   };
-  const dateRows = (dates, callback, subject) => dates.map(day => [
+  const dateRows = (dates, callback, subject, options = { plain: true }) => dates.map(day => [
     itemButton(subjectDisplay(subject).short + " · " + weekdays[new Date(day.date + "T12:00:00Z").getUTCDay()] + ", " + compactDate(day.date)
-      + (day.preliminary ? tr(" · по плану", " · planned") : ""), callback(day.date), { plain: true }),
+      + (day.preliminary ? tr(" · по плану", " · planned") : ""), callback(day.date), options),
   ]);
   const askText = (subject, editing, date, attachmentsOnly = false) => {
     const first = tr(editing ? "Замени текст ДЗ" : "Запиши ДЗ", editing ? "Replace homework text" : "Write homework")
@@ -280,8 +280,8 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
       [itemButton(tr(item.done ? "Вернуть в список" : "Выполнено", item.done ? "Reopen" : "Mark done"),
         "hw:" + (item.done ? "reopen:" : "done:") + item.id, { style: "success", icon: "completed" })],
       [itemButton(mediaEnabled ? tr("Изменить", "Edit") : tr("Изменить текст", "Edit text"), "hw:" + (mediaEnabled ? "change:" : "edit:") + item.id, { icon: "table" }),
-        ...(item.group === user.group_id && !item.done ? [itemButton(tr("Перенести", "Move"), "hw:move:" + item.id, { plain: true })] : [])],
-      [itemButton(tr("Удалить", "Delete"), "hw:remove:" + item.id, { style: "danger", plain: true })],
+        ...(item.group === user.group_id && !item.done ? [itemButton(tr("Перенести", "Move"), "hw:move:" + item.id, { icon: "today" })] : [])],
+      [itemButton(tr("Удалить", "Delete"), "hw:remove:" + item.id, { style: "danger", icon: "homework" })],
     ], true);
   };
 
@@ -430,14 +430,14 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
       [itemButton(tr("Заменить текст", "Replace text"), "hw:edit:" + entry.id, { icon: "table" })],
       ...(canAdd ? [[itemButton(tr("Добавить фото или файлы", "Add photos or files"), "hw:addmedia:" + entry.id, { icon: "homework" })]] : []),
       ...(entry.media?.length && entry.text ? [[itemButton(tr("Удалить вложения", "Remove attachments"), "hw:removemedia:" + entry.id,
-        { style: "danger", plain: true })]] : []),
+        { style: "danger", icon: "homework" })]] : []),
     ]);
   }
   if (mediaEnabled && action === "removemedia" && entry.media?.length) return screen(
     entry.text ? tr("Удалить все вложения?", "Remove all attachments?")
       : tr("Добавь текст, чтобы сохранить задание без вложений", "Add text to keep the assignment without attachments"),
     entry.text ? [[itemButton(tr("Да, удалить вложения", "Yes, remove attachments"), "hw:clearmedia:" + entry.id,
-      { style: "danger", plain: true })]] : []);
+      { style: "danger", icon: "homework" })]] : []);
   if (mediaEnabled && action === "clearmedia" && entry.media?.length && entry.text) {
     delete entry.media;
     if (!entry.done) refresh((await resolve(entry)).date);
@@ -462,7 +462,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     return detail(entry);
   }
   if (action === "remove") return screen(tr("Удалить это задание?", "Delete this assignment?"), [
-    [itemButton(tr("Да, удалить", "Yes, delete"), "hw:delete:" + entry.id, { style: "danger", plain: true })],
+    [itemButton(tr("Да, удалить", "Yes, delete"), "hw:delete:" + entry.id, { style: "danger", icon: "homework" })],
     [itemButton(tr("Отмена", "Cancel"), "hw:show:" + entry.id, { icon: "back" })],
   ]);
   if (action === "delete") {
@@ -473,7 +473,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   }
   if (action === "move" && !entry.done && entry.group === user.group_id) {
     if (!value) return screen(tr("Выбери новую дату", "Choose a new date"),
-      dateRows(homeworkDates(await timetable(), subjectKey(entry.subject), now), date => "hw:move:" + entry.id + ":" + date, entry.subject));
+      dateRows(homeworkDates(await timetable(), subjectKey(entry.subject), now), date => "hw:move:" + entry.id + ":" + date, entry.subject, { icon: "today" }));
     const matches = homeworkDates(await timetable(), subjectKey(entry.subject), now);
     const selected = matches.find(day => day.date === value);
     if (!selected) return expired();

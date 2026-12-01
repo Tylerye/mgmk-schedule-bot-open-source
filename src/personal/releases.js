@@ -1,8 +1,25 @@
 import { themedButton } from "../chat-theme.js";
 import { backToMenu, button, screenText, t } from "./view.js";
 
+export const homeworkReleaseCampaign = "notice-20261202-v18";
+
 // Add new releases at the top. Keep the version IDs stable for old buttons.
 const releases = [
+  {
+    version: "V1.8", date: "02.12.2026",
+    ru: ["Фото и файлы в ДЗ", [
+      "В «Моем ДЗ» предметы без повторов, длинные названия стали короче, а для курсового проекта есть отдельная кнопка «(курсовой)»",
+      "В «Настройках» выбери, что делать с ДЗ после урока: оставлять (зеленый), переносить в выполненные (синий) или удалять (красный)",
+      "Выбери предмет и отправь до 15 фото и 5 файлов, с подписью или без нее. К готовому заданию добавь их через «Изменить», чтобы открыть — нажми «Показать вложения». Видео бот не принимает",
+      "Выполненные задания удаляются через 14 дней",
+    ]],
+    en: ["Photos and files in homework", [
+      "In My homework, subjects appear once, long names are shorter, and course projects have a separate button",
+      "In Settings, choose what happens to homework after class: keep it (green), mark it done (blue), or delete it (red)",
+      "Choose a subject and send up to 15 photos and 5 files, with or without a caption. Use Edit to add them to a saved assignment and Show attachments to open them. Videos are not supported",
+      "Completed assignments are removed after 14 days",
+    ]],
+  },
   {
     version: "V1.7", date: "29.11.2026",
     ru: ["ДЗ на телефоне и планы на неделю", [

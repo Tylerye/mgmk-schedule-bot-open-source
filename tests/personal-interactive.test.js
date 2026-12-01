@@ -116,10 +116,10 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
       assert.equal(calls.length,expectedCalls);
     }
     await tap('updates:0',4,7);
-    assert.match(calls[6].body.text,/V1\.7.*<\/b>/u);
-    assert.match(calls[6].body.text,/ДЗ на телефоне и планы на неделю/u);
+    assert.match(calls[6].body.text,/V1\.8.*<\/b>/u);
+    assert.match(calls[6].body.text,/Фото и файлы в ДЗ/u);
     assert.equal(calls[6].body.message_id,77);
-    assert.ok(calls[6].body.reply_markup.inline_keyboard.flat().some(button=>button.callback_data==='personal:updates:v1.6'));
+    assert.ok(calls[6].body.reply_markup.inline_keyboard.flat().some(button=>button.callback_data==='personal:updates:v1.7'));
     await tap('updates:history',5,8);
     assert.match(calls[7].body.text,/V0\.1[\s\S]*11\.11\.2026[\s\S]*V1\.5[\s\S]*V1\.6/u);
     await tap('updates:v0.1',6,9);

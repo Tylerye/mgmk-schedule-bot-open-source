@@ -532,14 +532,27 @@ test("legacy after-list opens page one and subject captions use the dictionary w
   assert.deepEqual(statements, []);
   assert.match((await screen("hw:show:1")).text, /<b>Организация производства<\/b>/u);
   assert.match((await screen("hw:day:" + date)).text, /<b>Организация производства<\/b>/u);
-  assert.match((await screen("hw:move:1")).keyboard.inline_keyboard[0][0].text, /^Орг\. производства/u);
+  const detail = await screen("hw:show:1");
+  const move = detail.keyboard.inline_keyboard.flat().find(b => b.callback_data === "personal:hw:move:1");
+  const moveDate = (await screen("hw:move:1")).keyboard.inline_keyboard[0][0];
+  assert.ok(move.icon_custom_emoji_id);
+  assert.equal(move.icon_custom_emoji_id, moveDate.icon_custom_emoji_id);
+  assert.match(moveDate.text, /^Орг\. производства/u);
   assert.equal(item.subject, original);
   for (const [raw, label] of [["МАРКЕТИНГ", "Маркетинг"], ["ЛОГИСТИКА", "Логистика"], ["САПР", "САПР"],
     ["ПДД", "ПДД"], ["ЧС", "ЧС"], ["CAD", "CAD"], ["ДВС", "ДВС"]]) {
     assert.equal(subjectDisplay(raw).label, label);
   }
   assert.ok(aliases.every(({ short }) => short.length <= 18));
-  const setting = settingsKeyboard(user, true).inline_keyboard.flat().find(b => b.callback_data === "personal:hw:after:settings");
-  assert.equal(setting.style, "primary");
-  assert.ok(setting.icon_custom_emoji_id);
+});
+
+test("the after-lesson setting shows each mode with its matching color", () => {
+  for (const [mode, label, style] of [[undefined, "оставлять", "success"], ["keep", "оставлять", "success"],
+    ["done", "в выполненные", "primary"], ["delete", "удалять", "danger"]]) {
+    const setting = settingsKeyboard({ language: "ru" }, true, mode).inline_keyboard.flat()
+      .find(b => b.callback_data === "personal:hw:after:settings");
+    assert.equal(setting.text, "ДЗ после урока: " + label);
+    assert.equal(setting.style, style);
+    assert.ok(setting.icon_custom_emoji_id);
+  }
 });

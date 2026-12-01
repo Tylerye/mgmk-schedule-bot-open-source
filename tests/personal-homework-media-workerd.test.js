@@ -123,7 +123,7 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
       PERSONAL_SHARED_SECRET: "test-personal", TELEGRAM_WEBHOOK_SECRET: "test-hook", LOG_LEVEL: "error" },
     serviceBindings: { PERSONAL: "personal" } },
     { ...personalOptions, bindings: { ADMIN_USER_ID: String(owner), PERSONAL_PUBLIC: "true", PERSONAL_SHARED_SECRET: "test-personal",
-      BOT_TOKEN: "fake", PERSONAL_DELIVERY_ENABLED: "true" }, serviceBindings: { SELF: "personal" },
+      BOT_TOKEN: "fake", PERSONAL_DELIVERY_ENABLED: "true", PERSONAL_BRANDED_MENU: "true" }, serviceBindings: { SELF: "personal" },
     outboundService: async request => {
       const method = new URL(request.url).pathname.split("/").at(-1), body = await request.json();
       calls.push({ method, body });
@@ -225,6 +225,29 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
 
     await gate();
     const big = (await state()).items[0];
+    const beforeSettings = await readCosts();
+    for (const [mode, style] of [["done", "primary"], ["delete", "danger"], ["keep", "success"]]) {
+      await gate();
+      const start = calls.length;
+      await tap("hw:after:settings");
+      await settled(start + 1, "switch after-lesson mode");
+      const setting = calls[start].body.reply_markup.inline_keyboard.flat()
+        .find(button => button.callback_data === "personal:hw:after:settings");
+      assert.equal(setting.style, style);
+      assert.equal((await state()).afterLesson, mode);
+    }
+    matrix.settings = costs(beforeSettings, await readCosts());
+    assert.ok(matrix.settings.personal <= 75, JSON.stringify(matrix.settings));
+    await gate();
+    const beforeMove = await readCosts(), moveCalls = calls.length;
+    await tap("hw:move:" + big.id);
+    await settled(moveCalls + 1, "open homework move dates");
+    const moveDate = calls[moveCalls].body.reply_markup.inline_keyboard.flat()
+      .find(button => button.callback_data === "personal:hw:move:" + big.id + ":" + date);
+    assert.ok(moveDate.icon_custom_emoji_id);
+    matrix.move = costs(beforeMove, await readCosts());
+    await gate();
+    await simulateFreshAdmission();
     const normalStart = await readCosts(), ordinaryCalls = calls.length;
     await tap("hw:show:" + big.id);
     await settled(ordinaryCalls + 1, "ordinary detail tap");
@@ -316,6 +339,18 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     for (let i = 0; i < 10; i++) await tick();
     matrix.idle = costs(idle, await readCosts());
     assert.deepEqual(matrix.idle, { main: 0, personal: 10 });
+    await simulateFreshAdmission();
+    await db.prepare("INSERT INTO jobs(id,user_id,epoch,kind,date,priority,due,payload) "
+      + "SELECT user_id||':alert:notice-20261202-v18',user_id,epoch,'alert','notice-20261202-v18',0,0,? FROM users WHERE user_id=200")
+      .bind(JSON.stringify({ manual: true, text: "V1.8 fixture announcement" })).run();
+    const campaignStart = calls.length;
+    await message({ text: "/status" }, 200);
+    assert.equal(await db.prepare("SELECT status FROM jobs WHERE date='notice-20261202-v18'").first("status"), "pending");
+    await gate();
+    await message({ text: "/status" });
+    await settled(campaignStart + 2, "owner status starts the queued campaign without a cron tick");
+    assert.equal(calls.slice(campaignStart).filter(call => call.body.text === "V1.8 fixture announcement").length, 1);
+    assert.equal(await db.prepare("SELECT status FROM jobs WHERE date='notice-20261202-v18'").first("status"), "done");
     console.log("Homework media D1 (physical writes):", JSON.stringify(matrix));
     console.log("Homework media D1 by statement target:", JSON.stringify(statementCosts));
   } finally { await mf.dispose(); }

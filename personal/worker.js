@@ -12,6 +12,7 @@ import { backgroundPolicy } from '../src/background-policy.js';
 import { deliveryHealth } from '../src/personal/delivery.js';
 import { albumDelay, homeworkMediaAllowed } from "../src/personal/homework-media.js";
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
+import { homeworkReleaseCampaign } from "../src/personal/releases.js";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const logger = { info() {}, warn() {}, error() {} }; // Do not log user payloads.
@@ -256,6 +257,12 @@ export default {
             context.waitUntil(retryInteractiveInbox(env, update).catch(() => {}));
           else if (!processed.stopped && processed.delivery !== false)
             context.waitUntil(deliverInteractive(env, update.userId).catch(() => {}));
+          // An owner status check can start the queued release immediately,
+          // including between the normal 15-minute night passes.
+          if (update.action === "diagnostics" && String(update.userId) === String(env.ADMIN_USER_ID)
+            && await store.first("SELECT 1 FROM jobs WHERE kind='alert' AND date=? AND status='pending' LIMIT 1", homeworkReleaseCampaign)) {
+            context.waitUntil(kick(env, { inbox: false, deadline: Date.now() + CRON_PUMP_MS }).catch(() => {}));
+          }
         }
       } else if (path === "/week-source") {
         return json(await activateWeeklyPlan(store, await readJson(request, 320_000)));
