@@ -184,9 +184,9 @@ async function pinStatement(store, user, cards, now, manual = false) {
 }
 
 export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock, catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false } = {}) {
-  return store.lock(id, now.getTime(), async token => {
-    const jobMode = interactive ? 'saving' : mode;
-    const work = catchUp ? { user: await store.user(id) } : await store.deliveryWork(id, now.getTime(), jobMode);
+  const jobMode = interactive ? 'saving' : mode;
+  return store.lock(id, now.getTime(), async (token, claimed, complete) => {
+    const work = catchUp ? { user: await store.user(id) } : claimed;
     const { user } = work;
     if (!user || user.blocked) return;
     if (catchUp) {
@@ -408,7 +408,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
             await finishJob(store, job, 'cancelled');
             return;
           }
-          await store.batch([
+          await complete([
             ['INSERT INTO cards(user_id,group_id,date,parts) VALUES(?,?,?,?)', id, user.group_id, job.date,
               JSON.stringify([{ id: result.result.message_id, hash }])],
             doneJob(job),
@@ -499,9 +499,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         if (user.next_due !== next) statements.push(dueStatement(user, next));
       }
       statements.push(doneJob(job));
-      await store.batch(statements);
+      await complete(statements);
     } else await finishJob(store, job, "cancelled");
-  });
+  }, { deliveryMode: catchUp ? undefined : jobMode });
 }
 
 // The overdue deadline survives a crash. Invalidate the old Telegram hash

@@ -19,7 +19,7 @@ test('workerd delivers a new publication without duplicate finish sends', async 
   const groups = realistic ? 40 : 22;
   const cronPhaseMs = Number(process.env.PERSONAL_MEASURE_CRON_PHASE_MS ?? 9000);
   const manual = realistic && process.env.PERSONAL_MEASURE_MANUAL === '1';
-  assert.ok([60,120,130].includes(recipients));
+  assert.ok([60,114,120,130].includes(recipients));
   if (baseline) assert.match(baseline, /^[a-f0-9]{7,40}$/u);
   if (schemaRef) assert.match(schemaRef, /^[a-f0-9]{7,40}$/u);
   const script = (await build({ stdin: { contents: `import worker from './personal/worker.js';

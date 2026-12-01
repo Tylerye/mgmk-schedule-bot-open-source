@@ -129,15 +129,16 @@ export async function finishDataset(store, id, now = Date.now()) {
 export async function fanoutBatch(store, now = Date.now()) {
   // Do not spend one minute per empty group before reaching the pilot owner.
   // New/resumed subscribers obtain their own current snapshots on entry.
-  await store.run("UPDATE fanout SET status='done' WHERE status='pending' "
+  const [, selected] = await store.batch([["UPDATE fanout SET status='done' WHERE status='pending' "
     + "AND group_id NOT GLOB '!missing:*' "
     + "AND EXISTS(SELECT 1 FROM datasets d WHERE d.id=fanout.dataset_id AND d.status='ready') "
-    + "AND NOT EXISTS(SELECT 1 FROM users u WHERE u.group_id=fanout.group_id AND u.paused=0 AND u.blocked=0 AND u.user_id>fanout.cursor)");
-  const event = await store.first("SELECT f.*,d.date FROM fanout f JOIN datasets d ON d.id=f.dataset_id WHERE f.status='pending' AND d.status='ready' "
-    + "ORDER BY d.generation DESC,f.group_id GLOB '!missing:*' LIMIT 1");
+    + "AND NOT EXISTS(SELECT 1 FROM users u WHERE u.group_id=fanout.group_id AND u.paused=0 AND u.blocked=0 AND u.user_id>fanout.cursor)"],
+  ["SELECT f.*,d.date,a.dataset_id active_dataset FROM fanout f JOIN datasets d ON d.id=f.dataset_id "
+    + "LEFT JOIN active_versions a ON a.date=d.date WHERE f.status='pending' AND d.status='ready' "
+    + "ORDER BY d.generation DESC,f.group_id GLOB '!missing:*' LIMIT 1"]]);
+  const event = selected.results[0];
   if (!event) return;
-  const active = await store.first("SELECT dataset_id FROM active_versions WHERE date=?", event.date);
-  if (active?.dataset_id !== event.dataset_id) { await store.run("UPDATE fanout SET status='superseded' WHERE dataset_id=? AND status='pending'", event.dataset_id); return; }
+  if (event.active_dataset !== event.dataset_id) { await store.run("UPDATE fanout SET status='superseded' WHERE dataset_id=? AND status='pending'", event.dataset_id); return; }
   if (event.group_id.startsWith(missingFanoutPrefix)) return enqueueMissingFanout(store, event, now);
   // A batch spans subscribed groups in one bounded transaction,
   // rather than making late groups wait behind one HTTP invocation per group.

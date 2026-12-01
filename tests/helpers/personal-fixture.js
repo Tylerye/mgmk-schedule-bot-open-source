@@ -14,12 +14,12 @@ export async function personalFixture() {
   const db = { prepare(sql) {
     const s = sqlite.prepare(sql); let params = [];
     return { bind(...args) { params = args; return this; },
-      async all() { const results = s.all(...params); return { results, meta: { rows_read: results.length, rows_written: /^\s*(?:INSERT|UPDATE)/iu.test(sql) ? 1 : 0 } }; },
-      async run() {
-        if (/^SELECT\b/iu.test(sql)) return this.all();
+      all() { const results = s.all(...params); return { results, meta: { rows_read: results.length, rows_written: /^\s*(?:INSERT|UPDATE)/iu.test(sql) ? results.length : 0 } }; },
+      run() {
+        if (/^SELECT\b|\bRETURNING token$/iu.test(sql)) return this.all();
         const result = s.run(...params); return { meta: { ...result, rows_written: Number(result.changes), rows_read: 1 } };
       } };
-  }, async batch(statements) { sqlite.exec("BEGIN"); try { const r = []; for (const s of statements) r.push(await s.run()); sqlite.exec("COMMIT"); return r; }
+  }, async batch(statements) { sqlite.exec("BEGIN"); try { const r = statements.map(s => s.run()); sqlite.exec("COMMIT"); return r; }
     catch (e) { sqlite.exec("ROLLBACK"); throw e; } } };
   return { sqlite, db, store: new PersonalStore(db), close() { sqlite.close(); } };
 }

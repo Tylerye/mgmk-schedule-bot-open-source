@@ -4,7 +4,7 @@ import { jobConflictUpdate } from './store.js';
 // One recoverable fanout item per PDF, after the ordinary group cursors.
 // Its key also identifies the UTC D1 budget day without a separate counter.
 export const missingFanoutPrefix = '!missing:';
-const dailyRows = 266;
+const dailyRows = 600;
 const publicationRows = 12;
 const recipientRows = 20;
 const maxRecipients = Math.floor((dailyRows - publicationRows) / recipientRows);
@@ -60,6 +60,6 @@ const enMonths = ['January', 'February', 'March', 'April', 'May', 'June', 'July'
 export function missingGroupText(user, date) {
   const [, month, day] = date.split('-').map(Number);
   if (user.language === 'en')
-    return `Group ${user.group_id} is missing from the timetable PDF for ${enMonths[month - 1]} ${day}\nIf the group appears in the updated timetable, I’ll update this message`;
-  return `В PDF с расписанием на ${day} ${ruMonths[month - 1]} нет группы ${user.group_id}\nЕсли группа появится в обновленном расписании, я обновлю это сообщение`;
+    return `The college’s timetable PDF for ${enMonths[month - 1]} ${day} doesn’t list group ${user.group_id}\n\nYou might still have classes. Check with your group adviser or class representative\n\nIf the college adds your group to the PDF, I’ll update this message`;
+  return `В PDF колледжа на ${day} ${ruMonths[month - 1]} нет расписания для группы ${user.group_id}\n\nПары все еще могут быть. Лучше уточни у куратора или старосты\n\nЕсли колледж добавит группу в PDF, я обновлю это сообщение`;
 }

@@ -10,8 +10,9 @@ const decodeCard = row => row && { ...row, parts: JSON.parse(row.parts), schedul
 const decodeUser = row => row && { ...row, auto_pin: row.auto_pin === null ? true : JSON.parse(row.auto_pin) };
 const selectUser = id => ["SELECT u.*, p.value AS auto_pin, EXISTS(SELECT 1 FROM settings WHERE key=?) AS has_homework "
   + "FROM users u LEFT JOIN settings p ON p.key=? WHERE u.user_id=?", `homework:${id}`, `auto-pin:${id}`, id];
-const selectJob = (id, due, mode) => ["SELECT * FROM jobs WHERE user_id=? AND status='pending' AND due<=?"
-  + manualJobsOnly(mode) + " ORDER BY priority,due,id LIMIT 1", id, due];
+const ownsLock = ' AND EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)';
+const selectJob = (id, due, mode, token) => ["SELECT * FROM jobs WHERE user_id=? AND status='pending' AND due<=?"
+  + manualJobsOnly(mode) + (token ? ownsLock : '') + " ORDER BY priority,due,id LIMIT 1", id, due, ...(token ? [id, token] : [])];
 export function jobConflictUpdate({ publication = false } = {}) {
   // An automatic refresh can also satisfy a pending manual request. Keep its
   // priority and verification, while allowing a publication to create a card.
@@ -64,10 +65,6 @@ export class PersonalStore {
   }
   async user(id) {
     return decodeUser(await this.first(...selectUser(id)));
-  }
-  async deliveryWork(id, due, mode) {
-    const [user, job] = await this.batch([selectUser(id), selectJob(id, due, mode)]);
-    return { user: decodeUser(user.results[0]), job: job.results[0] };
   }
   async pendingJob(id, due, mode) {
     return this.first(...selectJob(id, due, mode));
@@ -145,13 +142,27 @@ export class PersonalStore {
       + conflict.replace('revision=excluded.revision', 'revision=jobs.revision+1'), id, user.user_id, user.epoch, kind, date, priority, due, JSON.stringify(payload)];
   }
   async enqueue(user, kind, date, options) { return this.batch([this.jobStatement(user, kind, date, options)]); }
-  async lock(id, now, action) {
+  async lock(id, now, action, { deliveryMode } = {}) {
     const token = crypto.randomUUID();
-    const row = await this.first("INSERT INTO locks(user_id,token,expires_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
-      + "token=excluded.token,expires_at=excluded.expires_at WHERE locks.expires_at<=? RETURNING token", id, token, now + 90000, now);
+    const claim = ["INSERT INTO locks(user_id,token,expires_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
+      + "token=excluded.token,expires_at=excluded.expires_at WHERE locks.expires_at<=? RETURNING token", id, token, now + 90000, now];
+    let row, work;
+    if (deliveryMode === undefined) row = await this.first(...claim);
+    else {
+      const [sql, ...args] = selectUser(id);
+      const [locked, user, job] = await this.batch([claim, [sql + ownsLock, ...args, id, token], selectJob(id, now, deliveryMode, token)]);
+      row = locked.results[0];
+      work = { user: decodeUser(user.results[0]), job: job.results[0] };
+    }
     if (row?.token !== token) return false;
-    try { await action(token); return true; }
-    finally { await this.run("UPDATE locks SET expires_at=0 WHERE user_id=? AND token=?", id, token); }
+    const unlock = ["UPDATE locks SET expires_at=0 WHERE user_id=? AND token=?", id, token];
+    let released = false;
+    const complete = async statements => {
+      await this.batch([...statements, unlock]);
+      released = true;
+    };
+    try { await action(token, work, complete); return true; }
+    finally { if (!released) await this.run(...unlock); }
   }
   backgroundPaused(row) {
     return row.rows_written >= this.quota.background || row.rows_read >= 800000 || row.requests >= 22000;

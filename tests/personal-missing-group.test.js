@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { personalFixture, sampleSchedule } from './helpers/personal-fixture.js';
 import { beginDataset, fanoutBatch, finishDataset, stageSchedules } from '../src/personal/ingest.js';
 import { deliverUser } from '../src/personal/delivery.js';
+import { missingGroupText } from '../src/personal/missing-groups.js';
 
 const now = Date.parse('2026-11-30T14:00:00+03:00');
 const timetable = '2026-12-01';
@@ -33,7 +34,8 @@ test('daily PDF omission sends once, keeps the pin, and a correction edits the s
   await publish(store, 'b', timetable, ['12ТМ'], 2);
   await deliverUser(store, client, 100, {now:new Date(now)});
   assert.deepEqual(calls.map(c => c.method), ['sendMessage']);
-  assert.match(calls[0].body.text, /на 1 декабря нет группы 22МД/u);
+  assert.match(calls[0].body.text, /В PDF колледжа на 1 декабря нет расписания для группы 22МД.*Пары все еще могут быть\. Лучше уточни у куратора или старосты.*я обновлю это сообщение/su);
+  assert.match(missingGroupText({group_id:'22МД',language:'en'}, timetable), /college’s timetable PDF for December 1 doesn’t list group 22МД.*You might still have classes.*group adviser or class representative.*I’ll update this message/su);
   assert.equal((await store.user(100)).pin_message_id, 55);
   assert.equal((await store.card(await store.user(100), timetable)).schedule, null);
   assert.equal(await store.first("SELECT 1 FROM jobs WHERE user_id<>100"), null);
@@ -58,15 +60,28 @@ test('daily PDF omission sends once, keeps the pin, and a correction edits the s
 test('weekly expectation uses the actual day and limits notice allocations to the UTC write budget', async t => {
   const { store, close } = await personalFixture();
   t.after(close);
-  await store.setSetting('weekly:manifest', {effectiveFrom:'2026-11-01',groups:['22МД','44МД']});
+  await store.setSetting('weekly:manifest', {effectiveFrom:'2026-11-01',groups:['22МД','21МД','44МД']});
   const day = {lessons:[[1,'Математика','1']],hours:[]};
-  await store.setSetting('weekly:22МД', {days:{tuesday:day,wednesday:day,thursday:day,sunday:day}});
+  await store.setSetting('weekly:22МД', {days:{tuesday:day,wednesday:day,thursday:day,friday:day,sunday:day}});
+  await store.setSetting('weekly:21МД', {days:{tuesday:day,wednesday:day,thursday:day,friday:day,sunday:day}});
   await store.setSetting('weekly:44МД', {days:{friday:day}});
-  for (let id = 200; id < 206; id++) await store.run("INSERT INTO users(user_id,group_id) VALUES(?,'22МД')", id);
+  for (let id = 200; id < 212; id++) await store.run('INSERT INTO users(user_id,group_id) VALUES(?,?)', id, id % 2 ? '22МД' : '21МД');
   await store.run("INSERT INTO users(user_id,group_id) VALUES(300,'44МД')");
-  for (const [index, date] of ['2026-12-06','2026-12-01','2026-12-02','2026-12-03'].entries())
-    await publish(store, 'abcd'[index], date, ['12ТМ'], 10 + index);
-  const rows = await store.all("SELECT date,COUNT(*) n FROM jobs WHERE json_extract(payload,'$.missingNotice.group')='22МД' GROUP BY date ORDER BY date");
-  assert.deepEqual(rows.map(({date,n}) => [date,n]), [['2026-12-01',6],['2026-12-02',6]]);
+  const calls = [];
+  const client = { async call(method, body) { calls.push([method, body.chat_id]); return {message_id:calls.length}; } };
+  let time = now;
+  for (const [index, date] of ['2026-12-06','2026-12-01','2026-12-02','2026-12-02','2026-12-03','2026-12-04'].entries()) {
+    await publish(store, 'abcdef'[index], date, ['12ТМ'], 10 + index);
+    for (let id = 200; id < 212; id++) {
+      time += 1100;
+      await deliverUser(store, client, id, {now:new Date(time)});
+    }
+    if (index === 2 || index === 3) assert.equal(calls.length, 24);
+  }
+  const rows = await store.all("SELECT date,COUNT(*) n FROM jobs WHERE json_extract(payload,'$.missingNotice.group') IN ('21МД','22МД') GROUP BY date ORDER BY date");
+  assert.deepEqual(rows.map(({date,n}) => [date,n]), [['2026-12-01',12],['2026-12-02',12],['2026-12-03',4]]);
+  assert.equal(calls.length, 28);
+  assert.ok(calls.every(([method]) => method === 'sendMessage'));
+  assert.equal((await store.first('SELECT COUNT(DISTINCT revision) n FROM jobs')).n, 28);
   assert.equal(await store.first('SELECT 1 FROM jobs WHERE user_id=300'), null);
 });
