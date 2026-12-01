@@ -30,12 +30,24 @@ function subjectClass(name) {
 
 export const subjectKey = name => subjectClass(name).key;
 
+const displayCaps = name => /\p{Lu}/u.test(name) && name === name.toUpperCase()
+  ? name.toLowerCase().replace(/\p{L}+/gu, word => word.length <= 4 ? word.toUpperCase() : word)
+    .replace(/^\p{L}/u, letter => letter.toUpperCase())
+  : name;
+const fit = (label, length) => label.length <= length ? label : label.slice(0, length - 1).trimEnd() + "…";
+
+export function subjectDisplay(name) {
+  const { label, entry } = subjectClass(name);
+  const display = entry ? label : displayCaps(label);
+  return { label: display, short: entry?.short ?? fit(display, 18) };
+}
+
 export function subjectChoice(name) {
   const { label, entry, key } = subjectClass(name);
   const variants = entry ? [entry.label, ...entry.variants] : [];
   const legacy = new Set([name, ...variants].flatMap(value => [hash(folded(value)), hash(token(value))]));
   if (Object.hasOwn(previousLabels, label)) legacy.add(hash(token(previousLabels[label])));
-  return { label, key, legacy };
+  return { ...subjectDisplay(name), key, legacy };
 }
 
 export const serviceSubject = name => /^(?:дифзачет|консультация|экзамен)$/u.test(token(splitSubjectTeacher(name).subject));

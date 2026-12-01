@@ -112,12 +112,13 @@ export function supportDetailsText(user, binding) {
     english ? "<i>Thanks for your support</i>" : "<i>Спасибо за поддержку</i>",
   ].join("\n\n");
 }
-export function homeworkAfterLessonButton(user, branded, mode, screen) {
+function homeworkAfterLessonButton(user, branded, mode) {
   const en = user.language === "en";
   const names = en ? { keep: "keep", done: "mark done", delete: "delete" }
     : { keep: "оставлять", done: "в выполненные", delete: "удалять" };
   const title = en ? "Homework after class: " : "ДЗ после урока: ";
-  return button(title + (Object.hasOwn(names, mode) ? names[mode] : names.keep), "hw:after:" + screen, { branded, plain: true });
+  return button(title + (Object.hasOwn(names, mode) ? names[mode] : names.keep), "hw:after:settings",
+    { branded, style: "primary", icon: "homework" });
 }
 
 export function settingsKeyboard(user, branded, afterLesson) {
@@ -130,7 +131,7 @@ export function settingsKeyboard(user, branded, afterLesson) {
     [button(w.group, "groups:0", { branded, style: "primary" }), button(w.language, "language", { branded, style: "primary" })],
     ...["auto_pin", "sound", "changes"].map(key => [toggle(w[key], key, user[key])]),
     [toggle(w.pause, "paused", !user.paused)],
-    [homeworkAfterLessonButton(user, branded, afterLesson, "settings")],
+    [homeworkAfterLessonButton(user, branded, afterLesson)],
     ...backToMenu(user, branded).inline_keyboard,
   ] };
 }

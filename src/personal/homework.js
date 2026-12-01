@@ -2,9 +2,9 @@ import { addDays, dateInTimezone, dayKey, timeInTimezone } from "../dates.js";
 import { escapeHtml } from "../schedule/format.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { plannedDay } from "./week.js";
-import { serviceSubject, subjectChoice, subjectKey, subjectName } from "./subjects.js";
+import { serviceSubject, subjectChoice, subjectDisplay, subjectKey, subjectName } from "./subjects.js";
 import { lessonHeading } from "../chat-theme.js";
-import { button, homeworkAfterLessonButton, personalDateLabel, screenText, t } from "./view.js";
+import { button, personalDateLabel, screenText, t } from "./view.js";
 import { homeworkTextLimit } from "./update.js";
 
 const zone = "Europe/Minsk";
@@ -182,7 +182,7 @@ function homeworkBlock({ item, number }, en, preview = false) {
   const text = preview ? item.text.replace(/\s+/gu, " ") : item.text;
   const excerpt = preview && text.length > 160 ? short(text, 160) + "…" : text;
   const title = number ? lessonHeading({ number }, en) + " · " : "";
-  return title + "<b>" + escapeHtml(item.subject) + (preview ? ":" : "") + "</b>\n" + escapeHtml(excerpt);
+  return title + "<b>" + escapeHtml(subjectDisplay(item.subject).label) + (preview ? ":" : "") + "</b>\n" + escapeHtml(excerpt);
 }
 
 function homeworkHeading(en, branded) {
@@ -199,6 +199,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     text: header + "\n\n" + text, keyboard: { inline_keyboard: [...rows, withMenu ? [back, main] : [back]] },
   });
   const [_, requested = "list", arg, value] = update.action.split(":");
+  const toggleAfterLesson = requested === "after" && arg === "settings";
   let state = savedState ?? await readHomework(store, user.user_id);
   let calendar;
   const mayExpire = item => !item.done && !item.keepOpen && item.date && item.group === user.group_id;
@@ -208,7 +209,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     earliestHomework(state.items, user.group_id, now)));
   const normalize = async data => normalizeHomework(data, user,
     expiresAfterLesson(data.afterLesson) && data.items.some(mayExpire) ? await timetable() : null, now);
-  if (requested === "after") {
+  if (toggleAfterLesson) {
     const mode = Object.hasOwn(nextAfterLesson, state.afterLesson) ? state.afterLesson : "keep";
     state = { ...state, afterLesson: nextAfterLesson[mode] };
   }
@@ -223,9 +224,9 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
       + "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value",
     homeworkKey(user.user_id), JSON.stringify(normalized)]);
   };
-  if (requested === "after") {
+  if (toggleAfterLesson) {
     await persist(state.draft);
-    if (arg === "settings") return { afterLesson: state.afterLesson };
+    return { afterLesson: state.afterLesson };
   }
   const resolve = async item => item.group === user.group_id && !item.done ? resolveHomework(item, await timetable()) : item;
   const refresh = date => { if (date && date >= dateInTimezone(now, zone)) refreshDates?.add(date); };
@@ -243,13 +244,13 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     return [page > 0 && itemButton("‹", prefix + (page - 1), { plain: true }),
       page < last && itemButton("›", prefix + (page + 1), { plain: true })].filter(Boolean);
   };
-  const dateRows = (dates, callback) => dates.map(day => [
-    itemButton(weekdays[new Date(day.date + "T12:00:00Z").getUTCDay()] + ", " + compactDate(day.date)
+  const dateRows = (dates, callback, subject) => dates.map(day => [
+    itemButton(subjectDisplay(subject).short + " · " + weekdays[new Date(day.date + "T12:00:00Z").getUTCDay()] + ", " + compactDate(day.date)
       + (day.preliminary ? tr(" · по плану", " · planned") : ""), callback(day.date), { plain: true }),
   ]);
   const askText = (subject, editing, date) => {
     const first = tr(editing ? "Замени текст ДЗ" : "Запиши ДЗ", editing ? "Replace homework text" : "Write homework")
-      + " · " + subject + (date ? " · " + dateLabel(date) : "");
+      + " · " + subjectDisplay(subject).label + (date ? " · " + dateLabel(date) : "");
     return { first, view: { text: escapeHtml(first) + "\n\n<b>" + tr("Напиши здесь в чате задание или отправь ссылку.", "Type in this chat or send a link.")
       + "</b>\n" + tr("До 1 000 символов", "Up to 1,000 characters"),
       keyboard: { inline_keyboard: [[itemButton(tr("Отмена", "Cancel"), "hw:cancel:" + update.update_id, { plain: true })],
@@ -258,7 +259,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   const detail = async (item, notice = "") => {
     const target = await resolve(item);
     const due = tr("Срок — ", "Due — ") + targetLabel(target);
-    return screen([notice, "<b>" + escapeHtml(item.subject) + "</b>", escapeHtml(item.text), due, item.done && tr("Выполнено", "Done")].filter(Boolean).join("\n\n"), [
+    return screen([notice, "<b>" + escapeHtml(subjectDisplay(item.subject).label) + "</b>", escapeHtml(item.text), due, item.done && tr("Выполнено", "Done")].filter(Boolean).join("\n\n"), [
       [itemButton(tr(item.done ? "Вернуть в список" : "Выполнено", item.done ? "Reopen" : "Mark done"),
         "hw:" + (item.done ? "reopen:" : "done:") + item.id, { style: "success", icon: "completed" })],
       [itemButton(tr("Изменить текст", "Edit text"), "hw:edit:" + item.id, { icon: "table" }),
@@ -274,7 +275,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const pages = [[]];
     let length = 0;
     for (const task of tasks) {
-      const size = task.item.text.length + task.item.subject.length + 40;
+      const size = task.item.text.length + subjectDisplay(task.item.subject).label.length + 40;
       if (length + size > 3500) { pages.push([]); length = 0; }
       pages.at(-1).push(homeworkBlock(task, en));
       length += size;
@@ -294,16 +295,14 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   if (action === "list") {
     const projected = items.some(item => !item.done && item.group === user.group_id) ? projectHomework(state, user, await timetable()).items : items;
     const all = [...projected].sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "9999").localeCompare(b.date ?? "9999"));
-    const page = Math.min(Number(arg ?? 0), Math.max(0, Math.ceil(all.length / pageSize) - 1));
+    const page = Math.min(/^\d+$/u.test(arg ?? "") ? Number(arg) : 0, Math.max(0, Math.ceil(all.length / pageSize) - 1));
     const shown = all.slice(page * pageSize, (page + 1) * pageSize);
     const number = index => page * pageSize + index + 1;
-    const rows = shown.map((item, i) => [itemButton(number(i) + ". " + short(item.subject, 23) + (item.done ? " ✓" : "") + (item.date ? " · " + compactDate(item.date) : ""),
+    const rows = shown.map((item, i) => [itemButton(number(i) + ". " + subjectDisplay(item.subject).short + (item.done ? " ✓" : "") + (item.date ? " · " + compactDate(item.date) : ""),
       "hw:show:" + item.id, { plain: true })]);
     if (all.length > pageSize) rows.push(buttons(all.length, page, "hw:list:"));
     if (user.group_id) rows.push([itemButton(tr("Записать ДЗ", "Add homework"), "hw:pick:0", { style: "success", icon: "table" })]);
-    if (state.draft) rows.push([itemButton(tr("Отменить черновик", "Discard draft"),
-      "hw:cancel:" + state.draft.promptUpdate, { plain: true })]);
-    rows.push([homeworkAfterLessonButton(user, branded, state.afterLesson, "list")], [main]);
+    rows.push([main]);
     const hint = shown.length ? tr("Выбери задание", "Choose an assignment")
       : tr("Здесь пока пусто", "No assignments yet");
     return { text: header + (hint ? "\n\n" + hint : ""),
@@ -320,8 +319,8 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const subjects = listSubjects(await timetable());
     if (action === "pick") {
       if (!subjects.length) return screen(tr("Пока нет списка предметов для твоей группы", "There are no subjects for your group yet"));
-      const rows = subjects.map(({ key, label }) => [
-        itemButton(short(label, 58), "hw:subject:" + key, { plain: true }),
+      const rows = subjects.map(({ key, label, short: compact }) => [
+        itemButton(label.length <= 28 ? label : compact, "hw:subject:" + key, { plain: true }),
       ]);
       return screen(tr("Выбери предмет", "Choose a subject"), rows);
     }
@@ -350,10 +349,10 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     if (!content) return screen(tr("Напиши в чат или ответь на приглашение текстом до 1 000 символов", "Type in chat or reply to the prompt with up to 1,000 characters"));
     const id = update.update_id;
     const rows = draft.edit !== undefined ? [[itemButton(tr("Сохранить", "Save"), "hw:save:" + id, { style: "success", icon: "completed" })]]
-      : dateRows(homeworkDates(await timetable(), subjectKey(draft.subject), now), date => "hw:save:" + id + ":" + date);
+      : dateRows(homeworkDates(await timetable(), subjectKey(draft.subject), now), date => "hw:save:" + id + ":" + date, draft.subject);
     if (!rows.length) return screen(tr("Этой пары пока нет в расписании. Попробуй снова, когда появится дата.", "No upcoming classes yet. Try again when a date is available."));
     await persist({ ...draft, id, text: content });
-    return screen("<b>" + escapeHtml(draft.subject) + "</b>\n" + escapeHtml(content) + "\n\n" + (draft.edit !== undefined ? tr("Сохранить новый текст?", "Save the new text?")
+    return screen("<b>" + escapeHtml(subjectDisplay(draft.subject).label) + "</b>\n" + escapeHtml(content) + "\n\n" + (draft.edit !== undefined ? tr("Сохранить новый текст?", "Save the new text?")
       : tr("К какому уроку?", "Which class is it due for?")), rows);
   }
   if (action === "date" || action === "save") {
@@ -373,8 +372,8 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const dates = homeworkDates(await timetable(), key, now);
     const selected = dates.find(day => day.date === value);
     if (!selected) return screen(tr("Дата поменялась\nВыбери урок из нового расписания", "The date has changed\nPick a class from the updated timetable"),
-      dateRows(dates, date => "hw:save:" + arg + ":" + date));
-    if (action === "date") return screen("<b>" + escapeHtml(draft.subject) + "</b> · " + dateLabel(value) + "\n\n" + escapeHtml(draft.text), [
+      dateRows(dates, date => "hw:save:" + arg + ":" + date, draft.subject));
+    if (action === "date") return screen("<b>" + escapeHtml(subjectDisplay(draft.subject).label) + "</b> · " + dateLabel(value) + "\n\n" + escapeHtml(draft.text), [
       [itemButton(tr("Сохранить", "Save"), "hw:save:" + arg + ":" + value, { style: "success", icon: "completed" })],
     ]);
     const saved = { id: draft.id, group: draft.group, subject: draft.subject, key, ...dueFields(selected, dates), text: draft.text, done: false };
@@ -413,7 +412,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   }
   if (action === "move" && !entry.done && entry.group === user.group_id) {
     if (!value) return screen(tr("Выбери новую дату", "Choose a new date"),
-      dateRows(homeworkDates(await timetable(), subjectKey(entry.subject), now), date => "hw:move:" + entry.id + ":" + date));
+      dateRows(homeworkDates(await timetable(), subjectKey(entry.subject), now), date => "hw:move:" + entry.id + ":" + date, entry.subject));
     const matches = homeworkDates(await timetable(), subjectKey(entry.subject), now);
     const selected = matches.find(day => day.date === value);
     if (!selected) return expired();

@@ -216,12 +216,12 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     const homeworkCallback = (call, prefix) => call.body.reply_markup.inline_keyboard.flat()
       .find(button => button.callback_data.startsWith("personal:hw:" + prefix)).callback_data.slice(9);
     await tap("hw:pick:0", 12, 16);
-    const practice = calls.at(-1).body.reply_markup.inline_keyboard.flat().find(button => /ПРАКТИКА/u.test(button.text));
+    const practice = calls.at(-1).body.reply_markup.inline_keyboard.flat().find(button => /^Практика$/u.test(button.text));
     await tap(practice.callback_data.slice(9), 13, 17);
     const prompt = calls.at(-1).body;
     assert.equal(prompt.reply_markup.force_reply, undefined);
     assert.ok(prompt.reply_markup.inline_keyboard.flat().some(button => button.text === "Отмена"));
-    assert.match(prompt.text, /^Запиши ДЗ · ПРАКТИКА/u);
+    assert.match(prompt.text, /^Запиши ДЗ · Практика/u);
     const submitted = await relayPersonalUpdate({
       BOT_TOKEN: "42:fixture", PERSONAL_ENABLED: "true", ADMIN_USER_ID: "100", PERSONAL_SHARED_SECRET: "local-test",
       PERSONAL: { fetch: (url, options) => mf.dispatchFetch("http://localhost/inbox", options) },

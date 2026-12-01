@@ -1,15 +1,19 @@
+import { validHomeworkUpdate } from "../src/personal/update.js";
+import { miniAppNotice } from "../src/personal/miniapp-poll.js";
+import { releasePage } from "../src/personal/releases.js";
+import aliases from "../config/subject-aliases.json" with { type: "json" };
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import subjectNames from "./fixtures/subject-names.json" with { type: "json" };
-import { serviceSubject, subjectKey } from "../src/personal/subjects.js";
-import { plannedDay } from "../src/personal/week.js";
+import { serviceSubject, subjectDisplay, subjectKey } from "../src/personal/subjects.js";
+import { plannedDay, weekPage, weekRange } from "../src/personal/week.js";
 import { personalFixture, sampleSchedule, installSchedules } from "./helpers/personal-fixture.js";
 import { collectPersonalUpdate, enqueuePersonalUpdate, processPersonalInbox } from "../src/personal/inbox.js";
 import { deliverUser } from "../src/personal/delivery.js";
 import { homeworkOnCard, homeworkScreen, lessonOver, normalizeHomework, readCardHomework, readHomework } from "../src/personal/homework.js";
 import { sendWithThemeFallback } from "../src/chat-theme.js";
-import { personalEventLines } from "../src/personal/view.js";
+import { groupsKeyboard, informationKeyboard, menu, personalEventLines, renderPersonal, settingsKeyboard, supportKeyboard } from "../src/personal/view.js";
 
 test("private homework follows its dated lesson, stays scoped to the owner, and is saved once", async t => {
   const f = await personalFixture();
@@ -240,7 +244,7 @@ test("a weekly forecast stores the selected occurrence and recalculates it from 
   const list = await show("hw");
   assert.doesNotMatch(list.text, /Второе занятие/u);
   assert.equal(list.keyboard.inline_keyboard[0][0].text, "1. Математика · 02.12");
-  assert.equal((await show("hw:move:1")).keyboard.inline_keyboard[0][0].text, "Ср, 25.11 · по плану");
+  assert.equal((await show("hw:move:1")).keyboard.inline_keyboard[0][0].text, "Математика · Ср, 25.11 · по плану");
   await installSchedules(f.store, [await sampleSchedule("8Са", "2026-11-24")]);
   await installSchedules(f.store, [await sampleSchedule("8Са", "2026-11-25")], { id: "b".repeat(64) });
   assert.doesNotMatch((await show("hw:day:2026-11-24")).text, /Второе занятие/u);
@@ -332,7 +336,7 @@ test("lazy homework rules apply to the list, item, date and limit without touchi
   assert.match(pick.text, /Выбери предмет/u);
   assert.equal((await readHomework(f.store, 100)).items.length, 100);
   const statements = [], refresh = new Set();
-  await homeworkScreen(f.store, user, { action: "hw:after:list" }, now, false, statements, undefined, refresh);
+  await homeworkScreen(f.store, user, { action: "hw:after:settings" }, now, false, statements, undefined, refresh);
   assert.equal(statements.length, 1);
   assert.equal(refresh.size, 0);
   await f.store.batch(statements);
@@ -425,7 +429,7 @@ test("subject picker separates coursework, hides service entries and keeps old b
   const rows = keyboard.inline_keyboard.slice(0, -1);
   assert.ok(rows.every(row => row.length === 1));
   assert.deepEqual(rows.flat().map(b => b.text), ["Белорусская литература", "Металлорежущие станки",
-    "Металлорежущие станки (курсовой)", "Технология машиностроения"]);
+    "Станки (курсовой)", "Технология машиностроения"]);
   assert.notEqual(subjectKey("МРСТАНКИ"), subjectKey("МРСТАНКИ кп"));
   assert.equal(subjectKey("Металлорежущие станки к"), subjectKey("МРСТАНКИ кп"));
   assert.equal(subjectKey("БЕЛ. ЛИТ-РА Иванова Т О"), subjectKey("БЕЛ.ЛИТ-РА"));
@@ -439,4 +443,96 @@ test("subject picker separates coursework, hides service entries and keeps old b
     assert.match((await homeworkScreen(store, user, { action: "hw:subject:" + key }, now, false, statements)).text, /Запиши ДЗ/u);
     assert.equal(statements.length, 1);
   }
+});
+
+test("every personal keyboard callback crosses the Main collector and Personal validator", async () => {
+  const now = new Date("2026-12-01T07:00:00+03:00");
+  const date = "2026-12-01", group = "8СА";
+  const pdf = await sampleSchedule(group, date);
+  const subject = pdf.lessons[0].variants[0].subject;
+  const item = { id: 1, date, subject, group, done: false, text: "Sample" };
+  const draft = { id: 44, group, subject, text: "Sample", until: +now + 60000, promptUpdate: 23 };
+  const store = {
+    weekSchedules: async () => ({ schedules: [pdf], plan: null, publishedDates: [date] }),
+    first: async () => ({ present: 1 }),
+  };
+  const id = 100;
+  const seen = new Set();
+  const verify = keyboard => {
+    for (const { callback_data: data } of keyboard?.inline_keyboard?.flat() ?? []) {
+      if (!data) continue;
+      const update = collectPersonalUpdate({ update_id: 50, callback_query: {
+        id: "cb", data, from: { id }, message: { message_id: 77, chat: { id, type: "private" } },
+      } });
+      assert.ok(update, data);
+      assert.equal(update.action, data.slice("personal:".length));
+      assert.ok(validHomeworkUpdate(update), data);
+      seen.add(update.action);
+    }
+  };
+  for (const language of ["ru", "en"]) {
+    const user = { user_id: id, group_id: group, language };
+    const catalog = Array.from({ length: 11 }, (_, i) => ({ id: (i + 1) + "СА", displayName: "Group " + (i + 1) }));
+    const range = weekRange(now), week = { schedules: [pdf] };
+    const card = renderPersonal(pdf, user, { now, branded: true });
+    const screens = [menu(user, true, true), supportKeyboard(user, true), informationKeyboard(user, true),
+      groupsKeyboard(catalog, user, 0, true), groupsKeyboard(catalog, user, 1, true),
+      ...["keep", "done", "delete"].map(mode => settingsKeyboard(user, true, mode)),
+      card.keyboard, renderPersonal(pdf, user, { mode: "full", now, branded: true }).keyboard,
+      homeworkOnCard(card, pdf, user, { items: [item] }, true).keyboard,
+      weekPage(week, user, range, true).keyboard, weekPage(week, user, range, true, date).keyboard,
+      ...["0", "history", "v1.7"].map(page => releasePage(user, page, true).keyboard),
+      miniAppNotice(language).keyboard];
+    screens.forEach(verify);
+    const many = Array.from({ length: 8 }, (_, i) => ({ ...item, id: i + 1, text: "x".repeat(900) }));
+    for (const [action, items, currentDraft] of [
+      ["hw", [], null], ["hw:list:1", many, draft], ["hw:after:list", [item], draft],
+      ["hw:pick:0", [], null], ["hw:subject:" + subjectKey(subject), [], null],
+      ["hw:show:1", [item], null], ["hw:show:1", [{ ...item, done: true }], null],
+      ["hw:edit:1", [item], null], ["hw:remove:1", [item], null], ["hw:move:1", [item], null],
+      ["hw:day:" + date, many, null], ["hw:day:" + date + ":1", many, null],
+      ["hw:date:44:" + date, [], draft], ["hw:plain", [], { ...draft, text: undefined }],
+      ["hw:plain", [item], { ...draft, text: undefined, edit: 1 }],
+    ]) {
+      const result = await homeworkScreen(store, user, { action, update_id: 51, homeworkText: "Sample" },
+        now, true, [], { items, draft: currentDraft });
+      verify(result.keyboard);
+    }
+  }
+  for (const action of ["hw:after:settings", "hw:pick:0", "hw:show:1", "hw:save:44:" + date, "hw:day:" + date, "hw:reopen:1", "hw:delete:1"])
+    assert.ok(seen.has(action), action);
+});
+
+test("legacy after-list opens page one and subject captions use the dictionary without changing saved names", async () => {
+  const now = new Date("2026-12-01T07:00:00+03:00"), date = "2026-12-01";
+  const user = { user_id: 100, group_id: "8СА" };
+  const original = "Организация машиностроительного производства";
+  const subject = "ОРГ-Я ПР-ВА";
+  const item = { id: 1, group: user.group_id, subject: original, date, text: "Sample", done: false };
+  const pdf = await sampleSchedule(user.group_id, date);
+  pdf.lessons[0].variants[0].subject = subject;
+  pdf.timeline.find(event => event.type === "lesson").variants[0].subject = subject;
+  const store = { weekSchedules: async () => ({ schedules: [pdf], plan: null, publishedDates: [date] }) };
+  const state = { items: [item], draft: null, afterLesson: "keep" };
+  const statements = [];
+  const screen = action => homeworkScreen(store, user, { action }, now, true, statements, state);
+  for (const action of ["hw:after:list", "hw:list:wrong"]) {
+    const list = await screen(action);
+    assert.deepEqual(list.keyboard.inline_keyboard.map(row => row[0].text), [
+      "1. Орг. производства · 01.12", "Записать ДЗ", "Главное меню",
+    ]);
+  }
+  assert.deepEqual(statements, []);
+  assert.match((await screen("hw:show:1")).text, /<b>Организация производства<\/b>/u);
+  assert.match((await screen("hw:day:" + date)).text, /<b>Организация производства<\/b>/u);
+  assert.match((await screen("hw:move:1")).keyboard.inline_keyboard[0][0].text, /^Орг\. производства/u);
+  assert.equal(item.subject, original);
+  for (const [raw, label] of [["МАРКЕТИНГ", "Маркетинг"], ["ЛОГИСТИКА", "Логистика"], ["САПР", "САПР"],
+    ["ПДД", "ПДД"], ["ЧС", "ЧС"], ["CAD", "CAD"], ["ДВС", "ДВС"]]) {
+    assert.equal(subjectDisplay(raw).label, label);
+  }
+  assert.ok(aliases.every(({ short }) => short.length <= 18));
+  const setting = settingsKeyboard(user, true).inline_keyboard.flat().find(b => b.callback_data === "personal:hw:after:settings");
+  assert.equal(setting.style, "primary");
+  assert.ok(setting.icon_custom_emoji_id);
 });
