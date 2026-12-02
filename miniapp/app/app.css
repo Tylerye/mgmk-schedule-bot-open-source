@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.45 system-ui, sans-serif;
+  --background: var(--tg-theme-bg-color, light-dark(#f5f4ed, #171a19));
+  --surface: var(--tg-theme-secondary-bg-color, light-dark(#fff, #222725));
+  --text: var(--tg-theme-text-color, light-dark(#242925, #ecf1ed));
+  --hint: var(--tg-theme-hint-color, light-dark(#58665e, #a4b2a9));
+  --accent: var(--tg-theme-button-color, light-dark(#27634d, #93d4b8));
+  --on-accent: var(--tg-theme-button-text-color, light-dark(white, #11281d));
+  --line: color-mix(in srgb, var(--hint) 28%, transparent);
+  color: var(--text);
+  background: var(--background);
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { max-width: 720px; margin: auto; padding: 18px 16px calc(88px + env(safe-area-inset-bottom)) }
+header { padding: 12px 2px 16px }
+header p { color: var(--hint); margin: 0 }
+h1 { margin: 2px 0; font-size: clamp(1.7rem, 6vw, 2.45rem); letter-spacing: -.035em }
+h2 { font-size: 1.06rem; margin: 20px 0 8px }
+p { margin: 4px 0 }
+button, summary { cursor: pointer }
+button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
+.card, details, .event { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 8px }
+.card p { white-space: pre-wrap; overflow-wrap: anywhere }
+.event { display: grid; grid-template-columns: minmax(88px, auto) 1fr; gap: 12px }
+.event time, .muted, #status { color: var(--hint); font-size: .9rem }
+.event strong { overflow-wrap: anywhere }
+.event.current { border-color: var(--accent) }
+.event.compact { background: transparent; padding-block: 8px }
+summary { font-weight: 650 }
+details[open] > summary { margin-bottom: 10px }
+nav { position: fixed; bottom: 0; left: 50%; width: min(100%, 720px); transform: translateX(-50%); display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; background: var(--surface); border-top: 1px solid var(--line); padding: 8px 14px max(8px, env(safe-area-inset-bottom)) }
+nav button, .close { border: 0; border-radius: 10px; padding: 10px 5px; background: transparent }
+nav [aria-current="page"], .close { background: var(--accent); color: var(--on-accent) }
+.close { padding-inline: 16px }
+#progress { height: 2px; margin-bottom: 8px; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 55% 100%; background-repeat: no-repeat; animation: move 1.2s linear infinite }
+@keyframes move { from { background-position: -65% } to { background-position: 165% } }
+@media (prefers-reduced-motion: reduce) { #progress { animation: none; background-size: 100% 100% } }

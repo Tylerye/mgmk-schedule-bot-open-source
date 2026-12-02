@@ -20,6 +20,10 @@ const subjectsOf = schedule => (schedule?.lessons ?? []).flatMap(lesson => lesso
 export async function homeworkTimetable(store, group, now, from) {
   const today = dateInTimezone(now, zone), rangeEnd = addDays(today, 28);
   const { schedules, plan, publishedDates } = await store.weekSchedules(group, from && from < today ? from : today, rangeEnd);
+  return homeworkCalendar({ schedules, plan, publishedDates }, today, rangeEnd);
+}
+
+export function homeworkCalendar({ schedules, plan, publishedDates }, today, rangeEnd) {
   const published = new Map(schedules.map(schedule => [schedule.date, schedule]));
   for (const date of publishedDates) if (!published.has(date)) published.set(date, null);
   return { today, rangeEnd, plan, published };

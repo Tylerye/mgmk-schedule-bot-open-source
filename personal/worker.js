@@ -13,6 +13,8 @@ import { deliveryHealth } from '../src/personal/delivery.js';
 import { albumDelay, homeworkMediaAllowed } from "../src/personal/homework-media.js";
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
 import { homeworkReleaseCampaign } from "../src/personal/releases.js";
+import { miniAppAllowed, miniAppMenuUrl, miniAppMode } from "../src/personal/miniapp-access.js";
+import { miniAppView } from "../src/personal/miniapp.js";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const logger = { info() {}, warn() {}, error() {} }; // Do not log user payloads.
@@ -141,6 +143,7 @@ async function processInboxRow(store, env, row, now) {
     ownerId: env.ADMIN_USER_ID,
     homeworkMedia: homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, row.user_id, env.ADMIN_USER_ID),
     widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true",
+    miniAppUrl: miniAppMenuUrl(env, row.user_id),
     brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
   });
   if (acquired?.earlier != null) return { ok:true, busy:true, earlier:acquired.earlier };
@@ -180,6 +183,15 @@ export default {
     const now = new Date();
     let started = false;
     try {
+      if (path === "/miniapp/bootstrap") {
+        const mode = miniAppMode(env.PERSONAL_MINIAPP);
+        if (mode === "off") return json({ ok: false }, 404);
+        const { userId } = await readJson(request, 128);
+        if (!miniAppAllowed(mode, userId, env.ADMIN_USER_ID) || !pilotAllowed(env, userId))
+          return json({ ok: false }, 403);
+        return new Response(await miniAppView(store, userId, now),
+          { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+      }
       const update = path === "/inbox" ? await readJson(request, 8192) : null;
       if (path === "/inbox" && (!Number.isSafeInteger(update.update_id) || update.update_id < 0
         || !Number.isSafeInteger(update.userId) || update.userId <= 0 || !pilotAllowed(env, update.userId)

@@ -1,0 +1,115 @@
+import { addDays } from "../dates.js";
+import { scheduleViewTimeline } from "../schedule/view-timeline.js";
+import { homeworkCalendar, normalizeHomework, readHomework } from "./homework.js";
+import { mediaCounts } from "./homework-media.js";
+import { subjectDisplay } from "./subjects.js";
+import { plannedDay, weekRange } from "./week.js";
+
+const utf8 = new TextEncoder();
+const maxBytes = 64 * 1024;
+const types = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break",
+  information_hour: "break", curator_hour: "break" };
+const short = (value, limit = 180) => typeof value === "string" ? value.slice(0, limit) : null;
+
+function dayView(date, calendar, lang) {
+  const isPublished = calendar.published.has(date);
+  const schedule = isPublished ? calendar.published.get(date) : plannedDay(calendar.plan, date);
+  const events = schedule ? scheduleViewTimeline(schedule).flatMap(event => {
+    if (!Object.hasOwn(types, event.type)) return [];
+    const type = types[event.type];
+    if (type !== "lesson") {
+      const subject = event.type === "information_hour" ? (lang === "en" ? "Information period" : "Информационный час")
+        : event.type === "curator_hour" ? (lang === "en" ? "Tutor period" : "Кураторский час") : null;
+      return [{ type, start: event.start, end: event.end, ...(subject && { subject }) }];
+    }
+    const variants = (event.variants ?? []).slice(0, 12).map(variant => ({
+      subject: short(variant.subject), room: short(variant.room, 60), teacher: short(variant.teacher),
+      ...(variant.subgroup != null && { subgroup: short(String(variant.subgroup), 30) }),
+    }));
+    const [first, ...others] = variants;
+    return [{ type, number: event.number, start: event.start, end: event.end, ...first, variants: others }];
+  }) : [];
+  const notes = [...(schedule?.statuses ?? []), ...(schedule?.notes ?? [])]
+    .map(note => short(note.text, 500)).filter(Boolean).slice(0, 8);
+  return { date, source: schedule ? (isPublished ? "pdf" : "plan") : "none",
+    preliminary: !isPublished && Boolean(schedule), events, ...(notes.length && { notes }) };
+}
+
+function boundedJson(result, today) {
+  const encode = () => JSON.stringify(result);
+  const fits = json => utf8.encode(json).byteLength <= maxBytes;
+  let json = encode();
+  if (fits(json)) return json;
+  result.homework = result.homework.filter(item => !item.done);
+  json = encode();
+  if (fits(json)) return json;
+
+  // Keep the near-term items. Binary search avoids serializing the same large
+  // response once for every discarded assignment.
+  const items = result.homework;
+  result.homework = [];
+  json = encode();
+  while (!fits(json)) {
+    const days = result.week.days;
+    const index = days.findLastIndex(day => day.date !== today && day.events.length + (day.notes?.length ?? 0) > 0);
+    if (index >= 0) days[index] = { ...days[index], events: [], notes: undefined };
+    else {
+      const day = days.find(item => item.date === today);
+      if (!day) break;
+      if (day.events.length) day.events.length = Math.floor(day.events.length / 2);
+      else if (day.notes?.length) day.notes = [];
+      else break;
+    }
+    json = encode();
+  }
+  let low = 0, high = items.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    result.homework = items.slice(0, mid);
+    if (fits(encode())) low = mid;
+    else high = mid - 1;
+  }
+  result.homework = items.slice(0, low);
+  return encode();
+}
+
+export async function miniAppView(store, id, now) {
+  const user = await store.first("SELECT group_id,language,blocked FROM users WHERE user_id=?", id);
+  const lang = user?.language === "en" ? "en" : "ru";
+  if (!user || user.blocked || !user.group_id)
+    return JSON.stringify({ ok: true, status: !user ? "no-user" : user.blocked ? "blocked" : "no-group", lang });
+
+  const range = weekRange(now), { today } = range;
+  const state = await readHomework(store, id);
+  const groupState = { ...state, items: state.items.filter(item => item.group === user.group_id) };
+  const oldest = addDays(today, -28);
+  let from = range.start < today ? range.start : today;
+  const nextSearchEnd = addDays(today, 7);
+  let through = range.end > nextSearchEnd ? range.end : nextSearchEnd;
+  if (["done", "delete"].includes(state.afterLesson)) {
+    for (const item of groupState.items) {
+      const anchor = item.relative?.from ?? item.date;
+      if (!item.done && !item.keepOpen && anchor >= oldest && anchor < from) from = anchor;
+    }
+    through = addDays(today, 28);
+  }
+  const data = await store.weekSchedules(user.group_id, from, through);
+  const calendar = homeworkCalendar(data, today, through);
+  const days = Array.from({ length: 6 }, (_, index) => dayView(addDays(range.start, index), calendar, lang));
+  if (today < range.start || today > range.end) days.push(dayView(today, calendar, lang));
+  if (!days.some(day => day.date >= today && day.events.some(event => event.type === "lesson"))) {
+    for (let date = addDays(range.end > today ? range.end : today, 1); date <= through && date <= nextSearchEnd; date = addDays(date, 1)) {
+      const day = dayView(date, calendar, lang);
+      if (day.events.some(event => event.type === "lesson")) { days.push(day); break; }
+    }
+  }
+  days.sort((a, b) => a.date.localeCompare(b.date));
+  const homework = normalizeHomework(groupState, user, calendar, now).items.map(item => ({
+    subject: short(subjectDisplay(item.subject).label), date: item.date ?? null, preliminary: Boolean(item.preliminary),
+    text: short(item.text, 2000) ?? "", done: Boolean(item.done), media: mediaCounts(item.media),
+  })).sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "9999").localeCompare(b.date ?? "9999"));
+  const minsk = new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 19) + "+03:00";
+  return boundedJson({ ok: true, status: "ready", lang, now: minsk,
+    group: { id: user.group_id, label: data.schedules[0]?.displayGroup ?? data.plan?.label ?? user.group_id },
+    week: { from: range.start, to: range.end, days }, homework }, today);
+}

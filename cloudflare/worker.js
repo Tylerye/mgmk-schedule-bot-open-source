@@ -17,6 +17,8 @@ import { readJson, InputError } from "./request-json.js";
 import { collectTeacherUpdate, enqueueTeacherUpdate, teacherMaintenance, storeTeacherResult, TEACHER_ACCOUNTS, writeTeacherStatus } from "./teachers.js";
 import { discoverTeacherFiles } from "../src/source/teacher-drive.js";
 import { relayPersonalUpdate, relayPersonalSource } from "./personal-relay.js";
+import { miniAppIdentity } from "./miniapp-auth.js";
+import { miniAppAllowed, miniAppMode } from "../src/personal/miniapp-access.js";
 
 import { backgroundPolicy } from '../src/background-policy.js';
 
@@ -26,6 +28,23 @@ const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache
 
 function json(value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: JSON_HEADERS });
+}
+
+async function miniAppBootstrap(request, env) {
+  const mode = miniAppMode(env.PERSONAL_MINIAPP);
+  if (mode === "off" || env.PERSONAL_ENABLED !== "true") return json({ ok: false }, 404);
+  if (request.method !== "POST") return json({ ok: false }, 405);
+  const id = await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
+  if (!miniAppAllowed(mode, id, env.ADMIN_USER_ID)) return json({ ok: false }, 403);
+  if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return json({ ok: false }, 503);
+  if (!(await env.MINIAPP_USER.limit({ key: String(id) })).success) return json({ ok: false }, 429);
+  const result = await env.PERSONAL.fetch("https://personal.internal/miniapp/bootstrap", {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}`, "content-type": "application/json" },
+    body: JSON.stringify({ userId: id }),
+  });
+  return result.ok ? new Response(result.body, { headers: JSON_HEADERS })
+    : json({ ok: false }, [403, 404].includes(result.status) ? result.status : 503);
 }
 
 function configFromEnv(env) {
@@ -606,8 +625,12 @@ function nextLiveReconcileAt(state, config, now) {
 
 export default {
   async fetch(request, env, context) {
-    try {
     const url = new URL(request.url);
+    if (url.pathname === "/app/api/bootstrap") {
+      try { return await miniAppBootstrap(request, env); }
+      catch { return json({ ok: false }, 503); }
+    }
+    try {
     const config = configFromEnv(env);
     const logger = createLogger(env.LOG_LEVEL || "info");
     if (url.pathname === "/internal/state/import") return json({ ok: false }, 404);

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>МГМК</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script type="module" src="./app.js"></script>
+  <link rel="stylesheet" href="./app.css">
+</head>
+<body>
+  <header><p>МГМК</p><h1 id="title">Сегодня</h1><p id="subtitle"></p></header>
+  <div id="progress" hidden></div>
+  <p id="status" role="status">Загружаем расписание…</p>
+  <main id="content"></main>
+  <nav id="tabs" aria-label="Разделы" hidden>
+    <button type="button" data-tab="today">Сегодня</button>
+    <button type="button" data-tab="week">Неделя</button>
+    <button type="button" data-tab="homework">ДЗ</button>
+  </nav>
+</body>
+</html>

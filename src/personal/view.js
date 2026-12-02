@@ -62,13 +62,14 @@ export function screenText(key, text, branded) {
   return heading(key, text.slice(3, end), branded) + text.slice(end + 4);
 }
 
-export function menu(user, widgetEnabled = false, branded = false) {
+export function menu(user, widgetEnabled = false, branded = false, miniAppUrl = null) {
   const w = t(user);
   const item = (label, action) => button(label, action, { branded, style: "success" });
   return { inline_keyboard: [
     [item(w.today, "today"), item(w.tomorrow, "tomorrow")],
     [item(w.next, "next"), item(w.week, "week")],
     [button(user.language === "en" ? "My homework" : "Мое ДЗ", "hw", { branded, icon: "homework", style: "success" })],
+    ...(miniAppUrl ? [[{ text: user.language === "en" ? "App" : "Приложение", web_app: { url: miniAppUrl } }]] : []),
     ...(widgetEnabled && user.group_id === widgetGroup ? [[item(widgetLabel(user), "widget")]] : []),
     [item(w.settings, "settings"), item(w.help, "help")],
     [item(w.updates, "updates:0")],
