@@ -186,7 +186,7 @@ export default {
     const now = new Date();
     let started = false;
     try {
-      if (["/miniapp/bootstrap", "/miniapp/directory", "/miniapp/file", "/miniapp/upload"].includes(path)) {
+      if (["/miniapp/bootstrap", "/miniapp/directory", "/miniapp/file", "/miniapp/upload", "/miniapp/upload-rejected"].includes(path)) {
         const mode = miniAppMode(env.PERSONAL_MINIAPP);
         if (mode === "off") return json({ ok: false }, 404);
         const input = await readJson(request, 1024);
@@ -194,6 +194,14 @@ export default {
         if (!miniAppAllowed(mode, userId, env.ADMIN_USER_ID) || !pilotAllowed(env, userId))
           return json({ ok: false }, 403);
         if (path !== "/miniapp/bootstrap" && String(userId) !== String(env.ADMIN_USER_ID)) return json({ ok: false }, 403);
+        if (path === "/miniapp/upload-rejected") {
+          if (!Number.isSafeInteger(input.update_id) || input.update_id >= 0
+            || !itemIdValid(input.itemId) || typeof input.reservationId !== "string") return json({ ok: false }, 400);
+          await store.run("DELETE FROM inbox WHERE update_id=? AND user_id=? AND status='uploading' "
+            + "AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.reservationId')=?",
+          input.update_id, userId, Number(input.itemId), input.reservationId);
+          return json({ ok: true });
+        }
         if (path === "/miniapp/directory") {
           if (!["teacher","group","room"].includes(input.kind)) return json({ ok: false }, 400);
           return json(await directoryView(store, userId, input, now));
@@ -207,7 +215,7 @@ export default {
           if (path === "/miniapp/file") {
             if (!Number.isInteger(input.index) || input.index < 0) return json({ ok: false }, 400);
             const file = item.media?.[input.index];
-            return file ? json({ id: file.id, type: file.t }) : json({ ok: false }, 404);
+            return file ? json({ id: file.id, type: file.t, name: file.n }) : json({ ok: false }, 404);
           }
           if (paused || !Number.isSafeInteger(input.update_id) || input.update_id >= 0) return json({ ok: false }, 409);
           const user = await store.user(userId);
@@ -217,13 +225,14 @@ export default {
           if (!canAttach(state, item, input.type)) return json({ ok: false }, 409);
           const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
           if (budget.mode === "stopped") return json({ ok: false }, 503);
+          const reservationId = crypto.randomUUID();
           const reservation = await store.run("INSERT OR IGNORE INTO inbox(update_id,user_id,status,payload,received_at,completed_at) "
             + "SELECT ?,?,'uploading',?,?,? WHERE (SELECT rows FROM security_storage_counts WHERE name='inbox')<100000 "
             + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>?)",
-            input.update_id, userId, JSON.stringify({ id: Number(item.id) }), now.getTime(), now.getTime(), userId, now.getTime()-120000);
+            input.update_id, userId, JSON.stringify({ id: Number(item.id), reservationId }), now.getTime(), now.getTime(), userId, now.getTime()-120000);
           if (!reservation.meta.changes) return json({ ok: false }, 409);
           const caption = item.media?.length ? "" : homeworkMediaCaption(item, user);
-          return json({ caption });
+          return json({ caption, reservationId });
         }
         return new Response(await miniAppView(store, userId, now, input.v === 1),
           { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });

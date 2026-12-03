@@ -40,7 +40,7 @@ function lessonsMatching(schedule, key, after) {
     .some(name => subjectKey(name) === key);
 }
 
-function earliestHomework(items, group, now) {
+export function earliestHomework(items, group, now) {
   const earliest = addDays(dateInTimezone(now, zone), -28);
   return items.reduce((from, item) => {
     const date = earliestDate(item);
@@ -69,7 +69,7 @@ function resolveHomework(item, timetable) {
   return { ...item, date: null };
 }
 
-function projectHomework(state, user, timetable) {
+export function projectHomework(state, user, timetable) {
   return { ...state, items: state.items.map(item => item.group === user.group_id ? resolveHomework(item, timetable) : item) };
 }
 
@@ -471,8 +471,13 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
       : tr("Добавь текст, чтобы сохранить задание без вложений", "Add text to keep the assignment without attachments"),
     entry.text ? [[itemButton(tr("Да, удалить вложения", "Yes, remove attachments"), "hw:clearmedia:" + entry.id,
       { style: "danger", icon: "homework" })]] : []);
-  if (mediaEnabled && action === "clearmedia" && entry.media?.length && entry.text) {
-    delete entry.media;
+  const dropMedia = app && action === "dropmedia";
+  if (mediaEnabled && (action === "clearmedia" || dropMedia) && entry.media?.length) {
+    const index = Number(value);
+    if (dropMedia && (!entry.media[index] || (entry.media.length === 1 && !entry.text))) return expired();
+    if (!dropMedia && !entry.text) return expired();
+    if (dropMedia && entry.media.length > 1) entry.media = entry.media.filter((_, position) => position !== index);
+    else delete entry.media;
     if (!entry.done) refresh((await resolve(entry)).date);
     await persist(state.draft?.edit === entry.id ? null : state.draft);
     return detail(entry, tr("Вложения удалены", "Attachments removed"));

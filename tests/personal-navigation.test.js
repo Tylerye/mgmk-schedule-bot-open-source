@@ -39,6 +39,28 @@ test('automatic pin defaults on and can be disabled independently of pin announc
  assert.ok(await f.store.first("SELECT 1 FROM jobs WHERE kind='unpin'"));
 });
 
+test('switching groups removes the old automatic pin even before the new group has a card', async t => {
+ const f = await personalFixture(); t.after(() => f.close());
+ await f.store.run("INSERT INTO catalog(id,payload) VALUES('8ТС','{\"id\":\"8ТС\"}')");
+ await f.store.run("INSERT INTO users(user_id,group_id,pin_message_id,pin_date,support_seen) VALUES(100,'8СА',88,'2026-11-12',1)");
+ const now = new Date('2026-11-12T07:00:00+03:00');
+ const update = {update_id:1,userId:100,action:'group:8ТС',source:'miniapp'};
+ await enqueuePersonalUpdate(f.store, update, +now);
+ await processPersonalInbox(f.store, await f.store.first('SELECT * FROM inbox WHERE update_id=1'), now);
+ assert.equal((await f.store.user(100)).group_id, '8ТС');
+ assert.equal((await f.store.user(100)).pin_message_id, null);
+ const pins = new Set([88, 99]);
+ await f.store.run('UPDATE users SET epoch=epoch+1,pin_message_id=99 WHERE user_id=100');
+ const calls = [];
+ await deliverUser(f.store, {async call(method, body) {
+   calls.push(method);
+   if (method === 'unpinChatMessage') pins.delete(body.message_id);
+   return true;
+ }}, 100, {now});
+ assert.deepEqual(calls, ['unpinChatMessage']);
+ assert.deepEqual([...pins], [99]);
+});
+
 test('opening the menu from a timetable sends a separate message and leaves the pin untouched', async t => {
  const f = await personalFixture(); t.after(() => f.close());
  const schedule = await sampleSchedule(); await installSchedules(f.store, [schedule]);

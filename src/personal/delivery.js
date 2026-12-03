@@ -282,7 +282,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     }
     if (miniAppPoll) Object.assign(payload, miniAppNotice(user.language, undefined, { reminder: miniAppReminder }));
     const homeworkNotice = job.kind === "alert" && payload.manual === true && [homeworkCampaign, homeworkThemeJob].includes(job.date);
-    if ((job.epoch !== user.epoch && job.kind !== "rating-response" && !homeworkNotice && !(job.kind === "alert" && [miniAppCampaign, "rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !payload.manual)) { await finishJob(store, job, "cancelled"); return; }
+    const oldGroupUnpin = job.kind === "unpin" && payload.groupChange === true;
+    if ((oldGroupUnpin && user.pin_message_id === payload.messageId)
+      || (job.epoch !== user.epoch && !oldGroupUnpin && job.kind !== "rating-response" && !homeworkNotice && !(job.kind === "alert" && [miniAppCampaign, "rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !payload.manual)) { await finishJob(store, job, "cancelled"); return; }
     if (mode === "stopped" || (mode !== "normal" && !payload.manual)) return;
     const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply' || job.kind === 'rating-response' || job.date === surveyFormatJob, strictTheme: homeworkNotice, checkCardTheme, clock });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,

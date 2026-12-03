@@ -1,6 +1,6 @@
 import { addDays } from "../dates.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
-import { homeworkCalendar, homeworkDates, listSubjects, normalizeHomework, readHomework } from "./homework.js";
+import { earliestHomework, homeworkCalendar, homeworkDates, listSubjects, normalizeHomework, projectHomework, readHomework } from "./homework.js";
 import { homeworkMediaLimits, mediaCounts } from "./homework-media.js";
 import { subjectDisplay, subjectKey } from "./subjects.js";
 import { plannedDay, weekRange } from "./week.js";
@@ -83,18 +83,12 @@ export async function miniAppView(store, id, now, v1 = false) {
   const range = weekRange(now), { today } = range;
   const state = await readHomework(store, id);
   const groupState = { ...state, items: state.items.filter(item => item.group === user.group_id) };
-  const oldest = addDays(today, -28);
   let from = range.start < today ? range.start : today;
   const nextSearchEnd = addDays(today, 7);
   let through = range.end > nextSearchEnd ? range.end : nextSearchEnd;
-  if (v1) through = addDays(today, 28);
-  if (["done", "delete"].includes(state.afterLesson)) {
-    for (const item of groupState.items) {
-      const anchor = item.relative?.from ?? item.date;
-      if (!item.done && !item.keepOpen && anchor >= oldest && anchor < from) from = anchor;
-    }
-    through = addDays(today, 28);
-  }
+  const anchor = earliestHomework(groupState.items, user.group_id, now);
+  if (anchor && anchor < from) from = anchor;
+  if (v1 || anchor) through = addDays(today, 28);
   const data = await store.weekSchedules(user.group_id, from, through);
   const calendar = homeworkCalendar(data, today, through);
   const datesBySubject = new Map();
@@ -111,7 +105,8 @@ export async function miniAppView(store, id, now, v1 = false) {
     }
   }
   days.sort((a, b) => a.date.localeCompare(b.date));
-  const homework = normalizeHomework(groupState, user, calendar, now).items.map(item => ({
+  const normalized = normalizeHomework(groupState, user, calendar, now);
+  const homework = projectHomework(normalized, user, calendar).items.map(item => ({
     subject: short(subjectDisplay(item.subject).label), date: item.date ?? null, preliminary: Boolean(item.preliminary),
     id: item.id, text: short(item.text, 2000) ?? "", done: Boolean(item.done),
     ...(v1 && { dates: datesFor(subjectKey(item.subject)) }),

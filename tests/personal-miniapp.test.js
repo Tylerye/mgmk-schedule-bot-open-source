@@ -8,6 +8,7 @@ import { miniAppIdentity } from "../cloudflare/miniapp-auth.js";
 import { uploadMatchesType, uploadType } from "../cloudflare/miniapp-api.js";
 import { appAction, canAttach } from "../src/personal/miniapp-actions.js";
 import { openUpload } from "../cloudflare/miniapp-upload.js";
+import { makeFileLink, verifyFileLink } from "../cloudflare/miniapp-file-link.js";
 import { miniAppMenuUrl } from "../src/personal/miniapp-access.js";
 import { menu } from "../src/personal/view.js";
 import { sendWithThemeFallback } from "../src/chat-theme.js";
@@ -108,7 +109,7 @@ test("streaming multipart preserves binary bytes at split headers and delimiters
   }
 });
 
-async function exerciseActions({ db, main, personal, group, date, item, storeHomework, meters, traffic }) {
+async function exerciseActions({ db, main, personal, group, date, item, storeHomework, meters, traffic, uploadMode }) {
   let seq = 400;
   const api = (path, body, who = owner) => main.fetch("http://local/app/api/" + path, { method: "POST",
     headers: { authorization: signed(who) }, body: JSON.stringify(body) });
@@ -171,15 +172,15 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.equal(added.homework.length, 2);
   assert.equal((await action("hw:set", { id: 456, text: "wrong" })).status, 422);
   assert.equal((await action("hw:add", { subject: "unknown", date: null, text: "bad" })).status, 422);
-  const form = () => {
+  const form = key => {
     const data = new FormData();
-    data.set("requestId", "request_photo");
+    data.set("requestId", key);
     data.set("itemId", "11");
     data.set("file", new File([new Uint8Array([255,216,255,217])], "test.jpg", { type: "image/jpeg" }));
     return data;
   };
-  const upload = async () => {
-    const encoded = new Response(form());
+  const upload = async (key = "request_photo") => {
+    const encoded = new Response(form(key));
     return main.fetch("http://local/app/api/media", { method: "POST",
       headers: { authorization: signed(), "content-type": encoded.headers.get("content-type") }, body: await encoded.arrayBuffer() });
   };
@@ -200,6 +201,62 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   const after = await meters(personal);
   assert.equal(after.sql - prior.sql, 1);
   assert.equal(after.writes - prior.writes, 0);
+
+  const linkStart = await meters(personal);
+  const { url } = await ok(await api("file-link", { itemId: 11, index: 0 }));
+  assert.doesNotMatch(url, /private_upload|unique_upload|initData|miniapp-fixture/u);
+  const tampered = new URL(url);
+  tampered.searchParams.set("index", "1");
+  assert.equal((await main.fetch(tampered.href)).status, 403);
+  const downloaded = await main.fetch(url);
+  assert.equal(downloaded.status, 200);
+  assert.match(downloaded.headers.get("content-disposition"), /^attachment; filename="photo.jpg"/u);
+  assert.equal(downloaded.headers.get("access-control-allow-origin"), "https://web.telegram.org");
+  assert.equal(downloaded.headers.get("cache-control"), "private, no-store");
+  assert.equal(await downloaded.text(), "mock bytes");
+  const linkEnd = await meters(personal);
+  assert.equal(linkEnd.sql - linkStart.sql, 2);
+  assert.equal(linkEnd.writes - linkStart.writes, 0);
+  console.log("Mini App file-link and GET D1:", JSON.stringify({
+    sql: linkEnd.sql - linkStart.sql, reads: linkEnd.reads - linkStart.reads, writes: linkEnd.writes - linkStart.writes,
+  }));
+  await storeHomework({ items: [{ ...seed, media: [{ t: "p", id: "another_file" }] }] });
+  assert.equal((await main.fetch(url)).status, 404);
+  const signedUrl = new URL(await makeFileLink("https://example.invalid", shared, owner, 11, 0, "another_file", now));
+  assert.ok(await verifyFileLink(signedUrl.searchParams, shared, owner, now + 299000));
+  assert.equal(await verifyFileLink(signedUrl.searchParams, shared, owner, now + 300000), null);
+  assert.equal(await verifyFileLink(signedUrl.searchParams, shared, 200, now), null);
+
+  seed.media = [{ t: "p", id: "one", u: "1" }, { t: "d", id: "two", u: "2", n: "task.pdf" }];
+  const dropped = await pair("hw:dropmedia", () => chat("hw:clearmedia:11"), () => action("hw:dropmedia:11:0"));
+  assert.deepEqual(dropped.homework[0].media, [{ type: "file", name: "task.pdf", index: 0 }]);
+  assert.equal((await action("hw:dropmedia:11:1")).status, 422);
+  await storeHomework({ items: [{ ...seed, text: "", media: seed.media.slice(0, 1) }] });
+  assert.equal((await action("hw:dropmedia:11:0")).status, 422);
+  seed.media = [];
+  await reset();
+  uploadMode.value = "rejected";
+  const rejectStart = await writes();
+  assert.equal((await upload("request_rejected")).status, 502);
+  const rejectWrites = await writes() - rejectStart;
+  assert.equal(await db.prepare("SELECT count(*) n FROM inbox WHERE status='uploading'").first("n"), 0);
+  uploadMode.value = "ambiguous";
+  const ambiguousStart = await writes();
+  assert.equal((await upload("request_rejected")).status, 502);
+  const ambiguousWrites = await writes() - ambiguousStart;
+  assert.equal(await db.prepare("SELECT count(*) n FROM inbox WHERE status='uploading'").first("n"), 1);
+  const beforeRetry = traffic.length;
+  assert.equal((await upload("request_rejected")).status, 409);
+  assert.equal(traffic.length, beforeRetry);
+  console.log("Mini App failed upload D1 writes:", JSON.stringify({ rejected: rejectWrites, ambiguous: ambiguousWrites }));
+
+  await db.prepare("INSERT INTO catalog(id,payload) VALUES('8ТС','{\"id\":\"8ТС\"}')").run();
+  const pin = () => db.prepare("UPDATE users SET group_id=?,pin_message_id=99,pin_date=? WHERE user_id=100").bind(group,date).run();
+  await pin();
+  await pair("group:8ТС", () => chat("group:8ТС"), async () => { await pin(); return action("group:8ТС"); });
+  const pendingUnpin = await db.prepare("SELECT payload FROM jobs WHERE kind='unpin'").first("payload");
+  assert.equal(JSON.parse(pendingUnpin).messageId, 99);
+  assert.equal(await db.prepare("SELECT pin_message_id FROM users WHERE user_id=100").first("pin_message_id"), null);
   console.log("Mini App physical writes, chat/app through inbox and job creation:", JSON.stringify(pairs));
   // Competing requests may return busy; the same request ID resumes the existing row.
   const key = "request_race";
@@ -264,7 +321,7 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
   const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
     PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_MEDIA: "all" };
-  const traffic = [];
+  const traffic = [], uploadMode = { value: "success" };
   async function telegram(request) {
     const method = new URL(request.url).pathname.split("/").at(-1);
     traffic.push(method);
@@ -274,6 +331,8 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
     const form = await request.formData();
     assert.equal(form.get("chat_id"), String(owner));
     assert.equal(form.get("photo").type, "image/jpeg");
+    if (uploadMode.value === "rejected") return Response.json({ ok: false, error_code: 400 }, { status: 400 });
+    if (uploadMode.value === "ambiguous") return Response.json({ ok: false, error_code: 500 }, { status: 500 });
     return Response.json({ ok: true, result: { photo: [{ file_id: "private_upload", file_unique_id: "unique_upload" }] } });
   }
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
@@ -368,7 +427,13 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
     await storeHomework({ items: Array.from({ length: 100 }, () => ({ ...item, text: "я".repeat(1000) })) });
     const large = await (await call()).text();
     assert.ok(Buffer.byteLength(large) <= 65536 && JSON.parse(large).homework.length < 100);
-    await exerciseActions({ db, main, personal, group, date, item, storeHomework, meters, traffic });
+    const displaced = { ...item, id: 33, subject: "PLAN ONLY", date, done: false };
+    await storeHomework({ items: [displaced], afterLesson: "keep" });
+    const projected = await (await call(owner, true)).json();
+    assert.equal(projected.homework[0].date, "2026-12-08");
+    assert.equal(projected.homework[0].preliminary, true);
+    assert.equal(JSON.parse(await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value")).items[0].date, date);
+    await exerciseActions({ db, main, personal, group, date, item, storeHomework, meters, traffic, uploadMode });
     const afterActions = await meters(personal);
     await personal.fetch("http://local/test/mode?mode=off");
     assert.equal((await call()).status, 404);

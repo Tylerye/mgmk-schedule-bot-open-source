@@ -178,7 +178,17 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       if (app && !group) { await reject(); return; }
       if (!group) reply(groupText(), groupsKeyboard(await groups(), user, 0, brandedMenu));
       else {
-        if (user.group_id !== group.id) { user.group_id = group.id; user.epoch++; user.pin_date = null; }
+        if (user.group_id !== group.id) {
+          user.group_id = group.id;
+          user.epoch++;
+          if (user.pin_message_id) {
+            jobs.push(job(user, "unpin", String(user.pin_message_id), { priority: 0, payload: {
+              messageId: user.pin_message_id, manual: true, groupChange: true,
+            } }));
+          }
+          user.pin_message_id = null;
+          user.pin_date = null;
+        }
         user.screen = "menu";
         reply(menuText());
         if (!user.support_seen) { reply(titled("support", t(user).supportText), supportKeyboard(user, brandedMenu)); user.support_seen = 1; }
@@ -195,7 +205,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
           jobs.push(job(user,'unpin',String(user.pin_message_id),{priority:0,payload:{messageId:user.pin_message_id,manual:true}}));
           user.pin_message_id=null;
           user.pin_date=null;
-        } else if(user.auto_pin) { jobs.push(["UPDATE jobs SET status='superseded' WHERE user_id=? AND kind='unpin' AND status='pending'",user.user_id]); jobs.push(job(user,'pin','',{priority:1,payload:{manual:true}})); }
+        } else if(user.auto_pin) { jobs.push(["UPDATE jobs SET status='superseded' WHERE user_id=? AND kind='unpin' AND status='pending' AND json_extract(payload,'$.groupChange') IS NOT 1",user.user_id]); jobs.push(job(user,'pin','',{priority:1,payload:{manual:true}})); }
       }
       if (key === "paused") {
         user.epoch++; user.next_due = null;

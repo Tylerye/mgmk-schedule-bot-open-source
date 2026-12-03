@@ -4,6 +4,7 @@ import { appAction, appUpdateId, itemIdValid } from "../src/personal/miniapp-act
 import { collectHomeworkMedia, mediaKey } from "../src/personal/homework-media.js";
 import { InputError, readJson } from "./request-json.js";
 import { openUpload } from "./miniapp-upload.js";
+import { attachmentFingerprint, attachmentIndexValid, makeFileLink, verifyFileLink } from "./miniapp-file-link.js";
 
 const jsonHeaders = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const fail = status => new Response('{"ok":false}', { status, headers: jsonHeaders });
@@ -38,16 +39,22 @@ export function uploadMatchesType(file, bytes) {
 
 async function telegram(token, method, body, headers) {
   const response = await fetch("https://api.telegram.org/bot" + token + "/" + method, { method: "POST", redirect: "manual", body, headers });
-  if (!response.ok) return null;
-  const data = await response.json();
-  return data.ok ? data.result : null;
+  const data = await response.json().catch(() => null);
+  if (response.ok && data?.ok === true) return { result: data.result };
+  const rejected = [400, 401, 403, 413, 429].includes(response.status)
+    && data?.ok === false && data.error_code === response.status;
+  return { rejected };
 }
 
 export async function miniAppApi(request, env, route) {
   const mode = miniAppMode(env.PERSONAL_MINIAPP);
   if (mode === "off" || env.PERSONAL_ENABLED !== "true") return fail(404);
   if (request.method !== "POST" && !(route === "file" && request.method === "GET")) return fail(405);
-  const id = await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
+  const url = new URL(request.url);
+  const owner = Number(env.ADMIN_USER_ID);
+  const linked = route === "file" && request.method === "GET" && url.searchParams.has("signature");
+  const proof = linked ? await verifyFileLink(url.searchParams, env.PERSONAL_SHARED_SECRET, owner) : null;
+  const id = linked ? (proof ? owner : null) : await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
   if (!miniAppAllowed(mode, id, env.ADMIN_USER_ID) || (route !== "bootstrap" && String(id) !== String(env.ADMIN_USER_ID))) return fail(403);
   if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
   if (!(await env.MINIAPP_USER.limit({ key: String(id) })).success) return fail(429);
@@ -58,7 +65,6 @@ export async function miniAppApi(request, env, route) {
     if (!response.ok) throw new InputError([400,403,404,409,413,422].includes(response.status) ? response.status : 503, "personal");
     return response;
   };
-  const url = new URL(request.url);
   const bootstrap = async v => new Response((await personal("miniapp/bootstrap", { v })).body, { headers: jsonHeaders });
   if (route === "bootstrap") return bootstrap(url.searchParams.get("v") === "1" ? 1 : 0);
   if (route === "media") {
@@ -77,7 +83,11 @@ export async function miniAppApi(request, env, route) {
       if (admission.complete) return bootstrap(1);
       const photo = type === "p";
       const upload = input.body(String(id), photo ? "photo" : "document", admission.caption, (photo ? 10 : 20) * MiB);
-      const message = await telegram(env.BOT_TOKEN, photo ? "sendPhoto" : "sendDocument", upload.body, upload.headers);
+      const { result: message, rejected } = await telegram(env.BOT_TOKEN, photo ? "sendPhoto" : "sendDocument", upload.body, upload.headers);
+      if (rejected) {
+        await personal("miniapp/upload-rejected", { update_id, itemId, reservationId: admission.reservationId });
+        return fail(502);
+      }
       const result = message && collectHomeworkMedia(message);
       if (!result || result.media.t !== type) return fail(502);
       await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media });
@@ -91,19 +101,33 @@ export async function miniAppApi(request, env, route) {
       || (week !== undefined && typeof week !== "boolean")) return fail(400);
     return new Response((await personal("miniapp/directory", { kind, id: target, week })).body, { headers: jsonHeaders });
   }
-  if (route === "file") {
+  if (route === "file" || route === "file-link") {
     const { itemId, index } = input;
-    if (!itemIdValid(itemId) || !/^(?:0|[1-9]\d?)$/u.test(String(index))) return fail(400);
+    if (!itemIdValid(itemId) || !attachmentIndexValid(index)) return fail(400);
     const file = await (await personal("miniapp/file", { itemId, index: Number(index) })).json();
     if (!mediaKey(file.id)) return fail(404);
-    const result = await telegram(env.BOT_TOKEN, "getFile", new URLSearchParams({ file_id: file.id }));
+    if (route === "file-link") return Response.json({
+      url: await makeFileLink(url.origin, env.PERSONAL_SHARED_SECRET, id, itemId, index, file.id),
+    }, { headers: jsonHeaders });
+    if (proof && proof.attachment !== await attachmentFingerprint(file.id)) return fail(404);
+    const { result } = await telegram(env.BOT_TOKEN, "getFile", new URLSearchParams({ file_id: file.id }));
     const path = result?.file_path;
     if (typeof path !== "string" || !/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/u.test(path)) return fail(502);
     const bytes = await fetch("https://api.telegram.org/file/bot" + env.BOT_TOKEN + "/" + path, { redirect: "manual" });
     if (!bytes.ok) return fail(502);
-    return new Response(bytes.body, { headers: { "content-type": file.type === "p" ? "image/jpeg" : "application/octet-stream",
+    const headers = { "content-type": file.type === "p" ? "image/jpeg" : "application/octet-stream",
       "content-disposition": file.type === "p" ? "inline" : "attachment", "vary": "Authorization",
-      "x-content-type-options": "nosniff", "cache-control": "private, max-age=3600" } });
+      "x-content-type-options": "nosniff", "cache-control": "private, max-age=3600" };
+    if (proof) {
+      const name = (file.name || (file.type === "p" ? "photo.jpg" : "file")).replace(/[\x00-\x1f\x7f"\\/]/gu, "_");
+      const ascii = name.replace(/[^\x20-\x7e]/gu, "_");
+      const encoded = encodeURIComponent(name.toWellFormed()).replace(/['()*]/gu, char => "%" + char.charCodeAt(0).toString(16));
+      headers["content-disposition"] = `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+      headers["access-control-allow-origin"] = "https://web.telegram.org";
+      headers["cache-control"] = "private, no-store";
+      headers["referrer-policy"] = "no-referrer";
+    }
+    return new Response(bytes.body, { headers });
   }
   const action = appAction(input), update_id = await appUpdateId(id, input.requestId);
   if (!action || !update_id) return fail(400);
