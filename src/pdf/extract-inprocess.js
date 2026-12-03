@@ -1,6 +1,6 @@
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
-function renderMonospaceRow(items) {
+export function renderMonospaceRow(items) {
   // The college changes font size when fitting more groups onto a page.
   // Measure this row instead of projecting every PDF onto the old 6pt grid.
   const widths = items.map((item) => item.width / item.text.length)
@@ -9,17 +9,25 @@ function renderMonospaceRow(items) {
   const pitch = widths[Math.floor(widths.length / 2)];
   const leftEdge = items[0].x;
   const characters = [];
+  // A cell typed in a smaller font has more characters than grid slots. Never
+  // drop them: on a collision, move the rest of this row right. Cells are read
+  // by their borders, so the row stays parseable; rows without collisions keep
+  // exactly the old projection.
+  let shift = 0;
   for (const item of items) {
-    const start = Math.max(0, Math.round((item.x - leftEdge) / pitch));
-    if (!Number.isSafeInteger(start) || start + item.text.length > 20000) throw new Error("PDF row limit exceeded");
+    let start = Math.max(0, Math.round((item.x - leftEdge) / pitch)) + shift;
     for (let index = 0; index < item.text.length; index += 1) {
-      const position = start + index;
+      let position = start + index;
       const previous = characters[position];
       const next = item.text[index];
       if (previous !== undefined && previous !== " " && next !== " " && previous !== next) {
-        throw new Error("Overlapping PDF text: refusing to discard table characters");
+        const moved = characters.length - position;
+        shift += moved;
+        start += moved;
+        position += moved;
       }
-      if (previous === undefined || previous === " ") characters[position] = next;
+      if (!Number.isSafeInteger(position) || position >= 20000) throw new Error("PDF row limit exceeded");
+      if (characters[position] === undefined || characters[position] === " ") characters[position] = next;
     }
   }
   return Array.from({ length: characters.length }, (_, index) => characters[index] ?? " ").join("").trimEnd();

@@ -30,7 +30,8 @@ export function parseTeacherSchedules(pdf, { expectedDate, bells }) {
     if (matches.length !== 1) throw new Error(`Expected one exact teacher row: ${teacher.name}, got ${matches.length}`);
     const { row, page } = matches[0];
     const cells = teacherRowText(row).split(/[¦|]/).slice(2, -1).map(v => v.trim());
-    const notes = cells.filter(v => v && !/^\d+\s*[А-ЯA-Zа-яa-z]+$/u.test(v));
+    // A lone dash marks an empty lesson slot, not a status note.
+    const notes = cells.filter(v => v && !/^[-–—]+$/u.test(v) && !/^\d+\s*[А-ЯA-Zа-яa-z]+$/u.test(v));
     const lessons = [];
     // Groups occupy fixed four-character cells even when text extraction joins
     // several cells into one item. Derive their coordinates from the header.
