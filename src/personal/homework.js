@@ -6,6 +6,7 @@ import { serviceSubject, subjectChoice, subjectDisplay, subjectKey, subjectName 
 import { lessonHeading } from "../chat-theme.js";
 import { button, personalDateLabel, screenText, t } from "./view.js";
 import { homeworkTextLimit } from "./update.js";
+import { canAttach } from "./miniapp-actions.js";
 import { homeworkMediaLimits, mediaCounts, mediaRequests, mediaSummary } from "./homework-media.js";
 
 const zone = "Europe/Minsk";
@@ -138,10 +139,12 @@ export function homeworkDates({ today, rangeEnd, plan, published }, key, now) {
 
 export const readHomework = (store, id) => store.setting(homeworkKey(id), { items: [], draft: null });
 
-export function homeworkMediaRequests(item, user) {
+export function homeworkMediaCaption(item, user) {
   const subject = subjectDisplay(item.subject).label;
-  const caption = item.date ? subject + " · " + personalDateLabel(item, user, { compact: true }) : subject;
-  return mediaRequests(item.media, caption);
+  return item.date ? subject + " · " + personalDateLabel(item, user, { compact: true }) : subject;
+}
+export function homeworkMediaRequests(item, user) {
+  return mediaRequests(item.media, homeworkMediaCaption(item, user));
 }
 export async function readCardHomework(store, user, now, through) {
   if (!user.has_homework) return null;
@@ -211,7 +214,8 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     text: header + "\n\n" + text, keyboard: { inline_keyboard: [...rows, withMenu ? [back, main] : [back]] },
   });
   const [_, requested = "list", arg, value] = update.action.split(":");
-  const toggleAfterLesson = requested === "after" && arg === "settings";
+  const app = update.source === "miniapp";
+  const toggleAfterLesson = requested === "after" && (arg === "settings" || app);
   let state = savedState ?? await readHomework(store, user.user_id);
   let calendar;
   const mayExpire = item => !item.done && !item.keepOpen && item.date && item.group === user.group_id;
@@ -223,13 +227,15 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     expiresAfterLesson(data.afterLesson) && data.items.some(mayExpire) ? await timetable() : null, now);
   if (toggleAfterLesson) {
     const mode = Object.hasOwn(nextAfterLesson, state.afterLesson) ? state.afterLesson : "keep";
-    state = { ...state, afterLesson: nextAfterLesson[mode] };
+    state = { ...state, afterLesson: app && arg !== "settings" ? arg : nextAfterLesson[mode] };
   }
   state = await normalize(state);
-  const action = requested === "after" ? "list" : requested;
+  const aliases = { remove: "delete", removemedia: "clearmedia", date: "move" };
+  const action = requested === "after" ? "list" : (app && aliases[requested]) || requested;
   const { items } = state;
   const draft = state.draft?.until > now.getTime() && state.draft?.group === user.group_id ? state.draft : null;
-  const entry = items.find(item => String(item.id) === arg);
+  const entry = items.find(item => String(item.id) === String(update.id ?? arg));
+  if (app && !toggleAfterLesson && action !== "add" && (!entry || entry.group !== user.group_id)) return { invalid: true };
   const persist = async nextDraft => {
     const normalized = await normalize({ ...state, draft: nextDraft });
     statements.push(["INSERT INTO settings(key,value) VALUES(?,?) "
@@ -242,7 +248,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   }
   const resolve = async item => item.group === user.group_id && !item.done ? resolveHomework(item, await timetable()) : item;
   const refresh = date => { if (date && date >= dateInTimezone(now, zone)) refreshDates?.add(date); };
-  const expired = () => screen(tr("Этот шаг устарел\nОткрой «Мое ДЗ» и попробуй еще раз", "Open My homework and try again"));
+  const expired = () => app ? { invalid: true } : screen(tr("Этот шаг устарел\nОткрой «Мое ДЗ» и попробуй еще раз", "Open My homework and try again"));
   const dateLabel = date => date ? personalDateLabel({ date }, user) : tr("Дата пока неизвестна", "Date pending");
   const targetLabel = item => dateLabel(item.date) + (item.date && item.preliminary ? tr(" (по плану)", " (planned)") : "");
   const compactDate = date => date.slice(8) + "." + date.slice(5, 7);
@@ -275,6 +281,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
         [main]] }, editId: null } };
   };
   const detail = async (item, notice = "") => {
+    if (app) return { silent: true };
     const target = await resolve(item);
     const due = tr("Срок — ", "Due — ") + targetLabel(target);
     return screen([notice, "<b>" + escapeHtml(subjectDisplay(item.subject).label) + "</b>", item.text && escapeHtml(item.text),
@@ -289,6 +296,28 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     ], true);
   };
 
+  if (app && action === "add") {
+    const calendar = await timetable();
+    const subject = listSubjects(calendar).find(item => item.key === update.subject || item.label === update.subject);
+    if (!subject || items.length >= limit) return { invalid: true };
+    const dates = homeworkDates(calendar, subject.key, now);
+    const selected = dates.find(day => day.date === update.date);
+    if (update.date && !selected) return { invalid: true };
+    items.push({ id: -update.update_id, group: user.group_id, key: subject.key, subject: subject.label,
+      ...(selected ? dueFields(selected, dates) : { date: null, preliminary: false }), text: update.text, done: false });
+    refresh(update.date);
+    await persist(state.draft);
+    return { silent: true };
+  }
+  if (app && (action === "set" || action === "media")) {
+    if (action === "media") {
+      if (!mediaEnabled || !canAttach(state, entry, update.media.t)) return { invalid: true };
+      entry.media = [...(entry.media ?? []), update.media];
+    } else entry.text = update.text;
+    if (!entry.done) refresh((await resolve(entry)).date);
+    await persist(state.draft);
+    return { silent: true };
+  }
   if (action === "day") {
     const source = user.group_id && items.some(item => !item.done && item.group === user.group_id && earliestDate(item) <= arg) ? await timetable() : null;
     const schedule = source && (source.published.has(arg) ? source.published.get(arg) : await store.schedule(user.group_id, arg));

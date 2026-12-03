@@ -44,6 +44,9 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     if (!first) return;
     if (first.update_id !== row.update_id) { earlier = first.update_id; return; }
     let user = await store.user(row.user_id);
+    const app = update.source === "miniapp";
+    const reject = () => store.run("UPDATE inbox SET status='rejected',payload='{}',completed_at=? WHERE update_id=?", now.getTime(), row.update_id);
+    if (app && (!user || user.blocked || !user.group_id)) { await reject(); return; }
     if (!user) {
       await store.run("INSERT OR IGNORE INTO users(user_id) VALUES(?)", row.user_id);
       user = await store.user(row.user_id);
@@ -97,7 +100,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       Number.parseInt(a.id, 10) - Number.parseInt(b.id, 10) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const jobs = [], replies = [];
     const mainMenu = () => menu(user, widgetEnabled, brandedMenu, miniAppUrl);
-    const reply = (text, keyboard = mainMenu(), editId = update.messageId ?? null) => replies.push({ text, keyboard, editId });
+    const reply = (text, keyboard = mainMenu(), editId = update.messageId ?? null) => { if (!app) replies.push({ text, keyboard, editId }); };
     const titled = (icon, text) => screenText(icon, text, brandedMenu);
     const settings = async () => {
       const state = user.has_homework ? await readHomework(store, user.user_id) : null;
@@ -132,12 +135,13 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     const supersedeNavigation = ["UPDATE jobs SET status='superseded',completed_at=COALESCE(completed_at,unixepoch()*1000),"
       + "payload=CASE WHEN json_extract(payload,'$.homework')=1 THEN '{}' ELSE payload END "
       + "WHERE user_id=? AND status='pending' AND kind IN ('reply','callback','commands')", user.user_id];
-    if (!action.startsWith("hw:showmedia:")) jobs.push(supersedeNavigation);
+    if (!app && !action.startsWith("hw:showmedia:")) jobs.push(supersedeNavigation);
     if (action === "start") action = user.group_id ? "menu" : "language";
     if ((action === "menu" || update.action === "start") && user.has_homework) jobs.push(discardHomeworkDraft(user.user_id));
     if (action === "hw" || action.startsWith("hw:")) {
       const refreshDates = new Set();
       const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates, homeworkMedia);
+      if (app && view.invalid) { await reject(); return; }
       if (refreshDates.size) await refreshExistingCards([...refreshDates]);
       if (action === "hw:after:settings")
         reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu, view.afterLesson));
@@ -171,6 +175,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       reply(groupText(), groupsKeyboard(matches, user, action.startsWith("groups:") ? Number(action.split(":")[1]) : 0, brandedMenu));
     } else if (action.startsWith("group:")) {
       const group = await store.first("SELECT id FROM catalog WHERE id=?", action.slice(6));
+      if (app && !group) { await reject(); return; }
       if (!group) reply(groupText(), groupsKeyboard(await groups(), user, 0, brandedMenu));
       else {
         if (user.group_id !== group.id) { user.group_id = group.id; user.epoch++; user.pin_date = null; }
@@ -295,7 +300,8 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       }
     } else reply(menuText());
     // Returning from a block re-enables delivery, but pause remains a choice.
-    user.blocked = 0;
+    if (app) { user.screen = original.screen; user.support_seen = original.support_seen; }
+    else user.blocked = 0;
     if (update.action.startsWith("lang:")) {
       for (const languageCode of ["", "ru", "en"]) {
         if (await store.setting(`commands-v1:${user.user_id}:${languageCode}`) !== user.language)

@@ -5,6 +5,9 @@ import { readdir, readFile } from "node:fs/promises";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { miniAppIdentity } from "../cloudflare/miniapp-auth.js";
+import { uploadMatchesType, uploadType } from "../cloudflare/miniapp-api.js";
+import { appAction, canAttach } from "../src/personal/miniapp-actions.js";
+import { openUpload } from "../cloudflare/miniapp-upload.js";
 import { miniAppMenuUrl } from "../src/personal/miniapp-access.js";
 import { menu } from "../src/personal/view.js";
 import { sendWithThemeFallback } from "../src/chat-theme.js";
@@ -57,6 +60,159 @@ test("owner gets a web_app button and the ordinary menu serializes exactly as be
   assert.deepEqual(fallback.inline_keyboard.find(row => row[0].web_app), [launch]);
 });
 
+
+test("Mini App accepts bounded assignments and attachments", async () => {
+  for (const [mime, ext, type, limit] of [
+    ["image/jpeg","jpg","p",10], ["image/png","png","p",10], ["image/webp","webp","p",10], ["image/heic","heic","p",10],
+    ["application/pdf","pdf","d",20], ["text/plain","txt","d",20],
+    ["application/vnd.openxmlformats-officedocument.wordprocessingml.document","docx","d",20],
+    ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","xlsx","d",20],
+    ["application/vnd.openxmlformats-officedocument.presentationml.presentation","pptx","d",20],
+  ]) {
+    const file = { type: mime, name: "test." + ext, size: limit * 1024 ** 2 };
+    assert.equal(uploadType(file), type);
+    assert.throws(() => uploadType({ ...file, size: file.size + 1 }), { status: 413 });
+  }
+  assert.equal(uploadType({ size: 15, type: "video/mp4", name: "movie.mp4" }), null);
+  const movie = new File(["....ftypmp42"], "fake.jpg", { type: "image/jpeg" });
+  assert.equal(uploadMatchesType(movie, new Uint8Array(await movie.arrayBuffer())), false);
+  for (const [type, count] of [["p",15],["d",5]]) {
+    const item = { media: Array(count).fill({ t: type }) };
+    assert.equal(canAttach({ items: [item] }, item, type), false);
+  }
+  assert.equal(appAction({ action: "hw:media", id: 1 }), null);
+  assert.equal(appAction({ action: "hw:set", id: 1, text: "a".repeat(1001) }), null);
+  assert.match(await readFile("miniapp/_headers","utf8"), /img-src 'self' data: blob:;/u);
+});
+
+test("streaming multipart preserves binary bytes at split headers and delimiters", async () => {
+  const form = new FormData();
+  form.set("itemId","11"); form.set("requestId","request_file");
+  const content = Uint8Array.from({ length: 23017 }, (_,i) => i % 256);
+  form.set("file", new File([content], "лекция.pdf", { type: "application/pdf" }));
+  const encoded = new Response(form), raw = new Uint8Array(await encoded.arrayBuffer());
+  for (const step of [3,719,8192,65536]) {
+    let at = 0;
+    const body = new ReadableStream({ pull(c) {
+      if (at >= raw.length) return c.close();
+      c.enqueue(raw.subarray(at,at+step)); at += step;
+    } });
+    const parsed = await openUpload(new Request("http://fixture", { method:"POST", headers:encoded.headers, body, duplex:"half" }));
+    assert.equal(parsed.file.name,"лекция.pdf");
+    assert.deepEqual(parsed.sample,content.subarray(0,512));
+    const out = parsed.body("100","document","caption",content.length);
+    const sent = await new Response(out.body,{headers:out.headers}).formData();
+    assert.equal(sent.get("chat_id"),"100");
+    assert.equal(sent.get("caption"),"caption");
+    assert.deepEqual(new Uint8Array(await sent.get("document").arrayBuffer()),content);
+  }
+});
+
+async function exerciseActions({ db, main, personal, group, date, item, storeHomework, meters, traffic }) {
+  let seq = 400;
+  const api = (path, body, who = owner) => main.fetch("http://local/app/api/" + path, { method: "POST",
+    headers: { authorization: signed(who) }, body: JSON.stringify(body) });
+  const action = (name, args = {}, key = "request_" + (++seq)) => api("action", { action: name, requestId: key, userId: 200, ...args });
+  const chat = (name, extra = {}) => personal.fetch("http://local/inbox", { method: "POST",
+    headers: { authorization: "Bearer " + shared }, body: JSON.stringify({ update_id: ++seq, userId: owner,
+      action: name, acknowledged: true, messageId: 7, ...extra }) });
+  const seed = { ...item, id: 11, media: [] }, draft = { group, subject: item.subject, text: "Sample", id: 30, until: now + 600000 };
+  const reset = async (overrides = {}) => {
+    await db.prepare("DELETE FROM jobs").run();
+    await storeHomework({ items: [seed], draft: null, ...overrides });
+  };
+  const writes = async () => (await meters(personal)).writes;
+  const ok = async response => { assert.equal(response.status, 200, await response.clone().text()); return response.json(); };
+  await reset();
+  await db.prepare("INSERT INTO cards(user_id,group_id,date,parts) VALUES(100,?,?,'[{\"id\":99}]')").bind(group,date).run();
+  const before = await writes();
+  const v1 = await ok(await api("bootstrap?v=1", {}));
+  assert.equal(v1.homework[0].id, 11);
+  assert.deepEqual(v1.homework[0].media, []);
+  assert.equal(v1.settings.language, "ru");
+  assert.ok(v1.subjects.some(s => s.label === item.subject));
+  assert.equal((await ok(await api("directory", { kind: "teacher" }))).status, "unavailable");
+  assert.equal((await api("file", { itemId: 11, index: 0 }, 200)).status, 403);
+  await db.prepare("INSERT INTO settings(key,value) VALUES('homework:200',?)").bind(JSON.stringify({
+    items: [{ ...seed, id: 99, media: [{ t: "p", id: "another_user_file" }] }],
+  })).run();
+  assert.equal((await api("file", { userId: 200, itemId: 99, index: 0 })).status, 404);
+  assert.equal((await action("diagnostics")).status, 400);
+  assert.equal(await writes(), before);
+
+  const pairs = {};
+  async function pair(name, chatFn, appFn, overrides) {
+    await reset(overrides);
+    const start = await writes();
+    await ok(await chatFn());
+    const chatWrites = await writes() - start;
+    await reset();
+    const appStart = await writes();
+    const result = await ok(await appFn());
+    pairs[name] = [chatWrites, await writes() - appStart];
+    assert.ok(pairs[name][1] <= chatWrites, name + " " + pairs[name]);
+    assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind='reply'").first("n"), 0);
+    return result;
+  }
+  const toggle = await pair("toggle:sound", () => chat("toggle:sound"), () => action("toggle:sound", {}, "request_toggle"));
+  assert.equal(toggle.settings.sound, true);
+  const once = await writes();
+  assert.equal((await ok(await action("toggle:sound", {}, "request_toggle"))).settings.sound, true);
+  assert.equal(await writes(), once);
+  const done = await pair("hw:done", () => chat("hw:done:11"), () => action("hw:done:11"));
+  assert.equal(done.homework[0].done, true);
+  assert.equal(await db.prepare("SELECT count(*) n FROM jobs WHERE kind='card' AND date=?").bind(date).first("n"), 1);
+  seed.date = null;
+  const move = await pair("hw:move", () => chat("hw:move:11:" + date), () => action("hw:move:11:" + date));
+  assert.equal(move.homework[0].date, date);
+  seed.date = date;
+  const added = await pair("hw:add", () => chat("hw:save:30:" + date),
+    () => action("hw:add", { text: "Sample", date, subject: item.subject }), { draft });
+  assert.equal(added.homework.length, 2);
+  assert.equal((await action("hw:set", { id: 456, text: "wrong" })).status, 422);
+  assert.equal((await action("hw:add", { subject: "unknown", date: null, text: "bad" })).status, 422);
+  const form = () => {
+    const data = new FormData();
+    data.set("requestId", "request_photo");
+    data.set("itemId", "11");
+    data.set("file", new File([new Uint8Array([255,216,255,217])], "test.jpg", { type: "image/jpeg" }));
+    return data;
+  };
+  const upload = async () => {
+    const encoded = new Response(form());
+    return main.fetch("http://local/app/api/media", { method: "POST",
+      headers: { authorization: signed(), "content-type": encoded.headers.get("content-type") }, body: await encoded.arrayBuffer() });
+  };
+  const attached = await pair("hw:media", async () => {
+    await ok(await chat("hw:media", { media: { t: "p", id: "fixture_photo", u: "fixture_unique" }, caption: "" }));
+    const current = JSON.parse(await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value"));
+    return chat("hw:save:" + current.draft.id);
+  }, upload, { draft: { group, subject: item.subject, edit: 11, editMode: "media", until: now + 600000, promptUpdate: 1 } });
+  assert.deepEqual(attached.homework[0].media, [{ type: "photo", index: 0 }]);
+  assert.doesNotMatch(JSON.stringify(attached), /private_upload|unique_upload/);
+  await ok(await upload());
+  assert.deepEqual(traffic, ["sendPhoto"]);
+  const prior = await meters(personal);
+  const file = await api("file", { userId: 200, itemId: 11, index: 0 });
+  assert.equal(file.headers.get("cache-control"), "private, max-age=3600");
+  assert.equal(await file.text(), "mock bytes");
+  assert.deepEqual(traffic, ["sendPhoto", "getFile", "test.jpg"]);
+  const after = await meters(personal);
+  assert.equal(after.sql - prior.sql, 1);
+  assert.equal(after.writes - prior.writes, 0);
+  console.log("Mini App physical writes, chat/app through inbox and job creation:", JSON.stringify(pairs));
+  // Competing requests may return busy; the same request ID resumes the existing row.
+  const key = "request_race";
+  const concurrent = await Promise.all([chat("toggle:changes"), action("toggle:changes", {}, key)]);
+  assert.ok([200,409].includes(concurrent[1].status));
+  await ok(await action("toggle:changes", {}, key));
+  for (let i=0; i<10; i++) {
+    await personal.fetch("http://local/tick/inbox", { method: "POST", headers: { authorization: "Bearer " + shared } });
+    if (!await db.prepare("SELECT 1 FROM inbox WHERE status='pending'").first()) break;
+  }
+  assert.equal((await ok(await api("bootstrap?v=1", {}))).settings.changes, true);
+}
+
 async function instrumented(entry) {
   const contents = `
     import worker from './${entry}';
@@ -91,7 +247,10 @@ async function instrumented(entry) {
       if (path === "/test/meters") return Response.json(count);
       if (path === "/test/mode") { mode = new URL(request.url).searchParams.get("mode"); return new Response(); }
       if (path === "/test/limit") { limited = true; return new Response(); }
-      return worker.fetch(request, { ...env, DB: wrap(env.DB), PERSONAL_MINIAPP: mode,
+      // Measure through durable job creation. Delivery has its own workerd suite.
+      const self = { fetch: (url, options) => new URL(url).pathname.startsWith("/delivery/")
+        ? Response.json({ pending: false }) : env.SELF.fetch(url, options) };
+      return worker.fetch(request, { ...env, SELF: self, DB: wrap(env.DB), PERSONAL_MINIAPP: mode,
         MINIAPP_USER: { limit: async ({key}) => ({ success: !limited && Boolean(key) }) } }, ctx);
     } };
   `;
@@ -104,10 +263,22 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
   const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
-    PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, MINIAPP_URL: appUrl };
+    PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_MEDIA: "all" };
+  const traffic = [];
+  async function telegram(request) {
+    const method = new URL(request.url).pathname.split("/").at(-1);
+    traffic.push(method);
+    if (method === "getFile") return Response.json({ ok: true, result: { file_path: "photos/test.jpg" } });
+    if (method === "test.jpg") return new Response("mock bytes");
+    assert.equal(method, "sendPhoto");
+    const form = await request.formData();
+    assert.equal(form.get("chat_id"), String(owner));
+    assert.equal(form.get("photo").type, "image/jpeg");
+    return Response.json({ ok: true, result: { photo: [{ file_id: "private_upload", file_unique_id: "unique_upload" }] } });
+  }
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
-    { ...base, name: "main", script: mainScript, bindings, d1Databases: { DB: "legacy" }, serviceBindings: { PERSONAL: "personal" } },
-    { ...base, name: "personal", script: personalScript, bindings, d1Databases: { DB: "personal" } },
+    { ...base, name: "main", script: mainScript, bindings, outboundService: telegram, d1Databases: { DB: "legacy" }, serviceBindings: { PERSONAL: "personal" } },
+    { ...base, name: "personal", script: personalScript, bindings, d1Databases: { DB: "personal" }, serviceBindings: { SELF: "personal" } },
   ] }));
   try {
     const [main, personal] = await Promise.all([mf.getWorker("main"), mf.getWorker("personal")]);
@@ -182,12 +353,14 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
     await storeHomework({ items: Array.from({ length: 100 }, () => ({ ...item, text: "я".repeat(1000) })) });
     const large = await (await call()).text();
     assert.ok(Buffer.byteLength(large) <= 65536 && JSON.parse(large).homework.length < 100);
+    await exerciseActions({ db, main, personal, group, date, item, storeHomework, meters, traffic });
+    const afterActions = await meters(personal);
     await personal.fetch("http://local/test/mode?mode=off");
     assert.equal((await call()).status, 404);
     await main.fetch("http://local/test/limit");
     assert.equal((await call()).status, 429);
     await main.fetch("http://local/test/mode?mode=off");
     assert.equal((await call()).status, 404);
-    assert.equal((await meters(main)).writes + (await meters(personal)).writes, 0);
+    assert.equal((await meters(main)).writes + (await meters(personal)).writes, afterActions.writes);
   } finally { await mf.dispose(); }
 });

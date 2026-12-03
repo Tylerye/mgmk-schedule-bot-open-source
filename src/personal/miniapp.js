@@ -1,7 +1,7 @@
 import { addDays } from "../dates.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
-import { homeworkCalendar, normalizeHomework, readHomework } from "./homework.js";
-import { mediaCounts } from "./homework-media.js";
+import { homeworkCalendar, listSubjects, normalizeHomework, readHomework } from "./homework.js";
+import { homeworkMediaLimits, mediaCounts } from "./homework-media.js";
 import { subjectDisplay } from "./subjects.js";
 import { plannedDay, weekRange } from "./week.js";
 
@@ -58,6 +58,7 @@ function boundedJson(result, today) {
       if (!day) break;
       if (day.events.length) day.events.length = Math.floor(day.events.length / 2);
       else if (day.notes?.length) day.notes = [];
+      else if (result.subjects?.length) result.subjects.length = Math.floor(result.subjects.length / 2);
       else break;
     }
     json = encode();
@@ -73,8 +74,8 @@ function boundedJson(result, today) {
   return encode();
 }
 
-export async function miniAppView(store, id, now) {
-  const user = await store.first("SELECT group_id,language,blocked FROM users WHERE user_id=?", id);
+export async function miniAppView(store, id, now, v1 = false) {
+  const user = v1 ? await store.user(id) : await store.first("SELECT group_id,language,blocked FROM users WHERE user_id=?", id);
   const lang = user?.language === "en" ? "en" : "ru";
   if (!user || user.blocked || !user.group_id)
     return JSON.stringify({ ok: true, status: !user ? "no-user" : user.blocked ? "blocked" : "no-group", lang });
@@ -106,10 +107,14 @@ export async function miniAppView(store, id, now) {
   days.sort((a, b) => a.date.localeCompare(b.date));
   const homework = normalizeHomework(groupState, user, calendar, now).items.map(item => ({
     subject: short(subjectDisplay(item.subject).label), date: item.date ?? null, preliminary: Boolean(item.preliminary),
-    text: short(item.text, 2000) ?? "", done: Boolean(item.done), media: mediaCounts(item.media),
+    id: item.id, text: short(item.text, 2000) ?? "", done: Boolean(item.done),
+    media: v1 ? (item.media ?? []).map((file, index) => ({ index, type: file.t === "p" ? "photo" : "file", ...(file.n && { name: file.n }) })) : mediaCounts(item.media),
   })).sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "9999").localeCompare(b.date ?? "9999"));
   const minsk = new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 19) + "+03:00";
   return boundedJson({ ok: true, status: "ready", lang, now: minsk,
+    ...(v1 && { settings: { sound: Boolean(user.sound), changes: Boolean(user.changes), paused: Boolean(user.paused),
+      autoPin: Boolean(user.auto_pin), afterLesson: state.afterLesson ?? "keep", language: lang },
+    subjects: listSubjects(calendar).map(({ key, label }) => ({ key, label })), mediaLimits: homeworkMediaLimits }),
     group: { id: user.group_id, label: data.schedules[0]?.displayGroup ?? data.plan?.label ?? user.group_id },
     week: { from: range.start, to: range.end, days }, homework }, today);
 }

@@ -15,6 +15,13 @@ import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
 import { homeworkReleaseCampaign } from "../src/personal/releases.js";
 import { miniAppAllowed, miniAppMenuUrl, miniAppMode } from "../src/personal/miniapp-access.js";
 import { miniAppView } from "../src/personal/miniapp.js";
+import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
+import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
+
+// Stage B supplies the directory implementation at this integration point.
+async function directoryView(store, userId, query, now) {
+  return { ok: true, status: "unavailable", kind: query.kind, items: [] };
+}
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const logger = { info() {}, warn() {}, error() {} }; // Do not log user payloads.
@@ -176,28 +183,69 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const paused = env.PERSONAL_DELIVERY_ENABLED === "false";
-    if (paused && (path.startsWith("/tick") || path.startsWith("/delivery/") || path.startsWith('/due/') || /^\/inbox\/\d+$/u.test(path))) {
+    if (paused && (path.startsWith("/tick") || path.startsWith("/delivery/") || path.startsWith('/due/') || /^\/inbox\/-?\d+$/u.test(path))) {
       return json({ ok: true, paused: true, pending: false });
     }
     const store = new PersonalStore(env.DB, env);
     const now = new Date();
     let started = false;
     try {
-      if (path === "/miniapp/bootstrap") {
+      if (["/miniapp/bootstrap", "/miniapp/directory", "/miniapp/file", "/miniapp/upload"].includes(path)) {
         const mode = miniAppMode(env.PERSONAL_MINIAPP);
         if (mode === "off") return json({ ok: false }, 404);
-        const { userId } = await readJson(request, 128);
+        const input = await readJson(request, 1024);
+        const { userId } = input;
         if (!miniAppAllowed(mode, userId, env.ADMIN_USER_ID) || !pilotAllowed(env, userId))
           return json({ ok: false }, 403);
-        return new Response(await miniAppView(store, userId, now),
+        if (path !== "/miniapp/bootstrap" && String(userId) !== String(env.ADMIN_USER_ID)) return json({ ok: false }, 403);
+        if (path === "/miniapp/directory") {
+          if (!["teacher","group","room"].includes(input.kind)) return json({ ok: false }, 400);
+          return json(await directoryView(store, userId, input, now));
+        }
+        if (path === "/miniapp/file" || path === "/miniapp/upload") {
+          if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, userId, env.ADMIN_USER_ID)
+            || !itemIdValid(input.itemId)) return json({ ok: false }, 403);
+          const state = await readHomework(store, userId);
+          const item = state.items.find(entry => String(entry.id) === String(input.itemId));
+          if (!item) return json({ ok: false }, 404);
+          if (path === "/miniapp/file") {
+            if (!Number.isInteger(input.index) || input.index < 0) return json({ ok: false }, 400);
+            const file = item.media?.[input.index];
+            return file ? json({ id: file.id, type: file.t }) : json({ ok: false }, 404);
+          }
+          if (paused || !Number.isSafeInteger(input.update_id) || input.update_id >= 0) return json({ ok: false }, 409);
+          const user = await store.user(userId);
+          if (!user || user.blocked || item.group !== user.group_id) return json({ ok: false }, 403);
+          const prior = await store.first("SELECT status FROM inbox WHERE update_id=? AND user_id=?", input.update_id, userId);
+          if (prior) return prior.status === "done" ? json({ complete: true }) : json({ ok: false }, 409);
+          if (!canAttach(state, item, input.type)) return json({ ok: false }, 409);
+          const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
+          if (budget.mode === "stopped") return json({ ok: false }, 503);
+          const reservation = await store.run("INSERT OR IGNORE INTO inbox(update_id,user_id,status,payload,received_at,completed_at) "
+            + "SELECT ?,?,'uploading',?,?,? WHERE (SELECT rows FROM security_storage_counts WHERE name='inbox')<100000 "
+            + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>?)",
+            input.update_id, userId, JSON.stringify({ id: Number(item.id) }), now.getTime(), now.getTime(), userId, now.getTime()-120000);
+          if (!reservation.meta.changes) return json({ ok: false }, 409);
+          const caption = item.media?.length ? "" : homeworkMediaCaption(item, user);
+          return json({ caption });
+        }
+        return new Response(await miniAppView(store, userId, now, input.v === 1),
           { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
       }
       const update = path === "/inbox" ? await readJson(request, 8192) : null;
-      if (path === "/inbox" && (!Number.isSafeInteger(update.update_id) || update.update_id < 0
+      const app = update?.source === "miniapp";
+      if (app && (String(update.userId) !== String(env.ADMIN_USER_ID) || !miniAppAllowed(miniAppMode(env.PERSONAL_MINIAPP), update.userId, env.ADMIN_USER_ID)
+        || paused)) return json({ ok: false }, 403);
+      if (path === "/inbox" && (!Number.isSafeInteger(update.update_id) || (app ? update.update_id >= 0 : update.update_id < 0)
         || !Number.isSafeInteger(update.userId) || update.userId <= 0 || !pilotAllowed(env, update.userId)
-        || typeof update.action !== "string" || update.action.length > 100 || !validHomeworkUpdate(update)))
+        || typeof update.action !== "string" || update.action.length > 100 || (app ? !appAction(update, true) : !validHomeworkUpdate(update))))
         return json({ ok: false }, 400);
-      if (update?.action === "hw:media") {
+      if (app) {
+        const prior = await store.first("SELECT status FROM inbox WHERE update_id=? AND user_id=?", update.update_id, update.userId);
+        if (prior?.status === "done") return json({ ok: true });
+        if (prior?.status === "rejected") return json({ ok: false }, 422);
+      }
+      if (!app && update?.action === "hw:media") {
         if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, update.userId, env.ADMIN_USER_ID))
           return json({ ok: true, queued: false });
         const { queued, busy } = await enqueueHomeworkMedia(store, update, now);
@@ -219,14 +267,14 @@ export default {
       const budget = await store.budget(now, path === "/tick" ? 2 : 1, {
         service: path === "/health",
         router: ["/tick", "/tick/inbox", "/tick/delivery", "/tick/due", "/tick/fanout"].includes(path),
-        userWork: /^\/(inbox|delivery|due)\/\d+$/u.test(path),
+        userWork: /^\/(inbox|delivery|due)\/-?\d+$/u.test(path),
         lane: path === '/health' ? 'service' : (['/tick/fanout', '/tick/due', '/fanout'].includes(path) || path.startsWith('/due/')) ? 'background'
           : source ? 'source' : 'interactive',
       }); started = true;
       if (budget.mode === "stopped") {
         // Uploaders must not mistake an uncommitted source for a successful
         // activation. A bounded Actions retry/recovery will resume it later.
-        return json({ok:!source,stopped:true,pending:false}, source ? 503 : 200);
+        return json({ok:!source,stopped:true,pending:false}, source || app ? 503 : 200);
       }
 
       if (path === "/tick") {
@@ -253,6 +301,20 @@ export default {
       }
       if (path === "/inbox") {
         if (budget.mode === "stopped") return json({ ok: true, limited: true });
+        if (app) {
+          if (update.action === "hw:media") {
+            await store.run("UPDATE inbox SET status='pending',payload=?,completed_at=NULL WHERE update_id=? AND user_id=? AND status='uploading' AND json_extract(payload,'$.id')=?",
+              JSON.stringify(update), update.update_id, update.userId, update.id);
+          } else await enqueuePersonalUpdate(store, update);
+          const status = () => store.first("SELECT update_id,user_id,payload,status FROM inbox WHERE update_id=? AND user_id=?", update.update_id, update.userId);
+          let row = await status();
+          if (row?.status === "pending") {
+            const result = await processInboxRow(store, env, row, now);
+            if (result.delivery) context.waitUntil(deliverInteractive(env, update.userId).catch(() => {}));
+            row = await status();
+          }
+          return row?.status === "done" ? json({ ok: true }) : json({ ok: false }, row?.status === "rejected" ? 422 : 409);
+        }
         const admitted = await enqueuePersonalUpdate(store, update);
         if (!admitted) return json({ ok: true, queued: false });
         if (!paused) {
@@ -324,7 +386,7 @@ export default {
         const result = row && await internal(env, `/inbox/${row.update_id}`);
         return json({ ok: true, delivery: Boolean(result?.delivery),
           pending: Boolean(row && await store.first("SELECT 1 FROM inbox WHERE status='pending' LIMIT 1")) });
-      } else if (/^\/inbox\/\d+$/u.test(path)) {
+      } else if (/^\/inbox\/-?\d+$/u.test(path)) {
         const row = await store.first("SELECT * FROM inbox WHERE update_id=? AND status='pending'", Number(path.split("/")[2]));
         if (row && pilotAllowed(env, row.user_id)) {
           const pending = JSON.parse(row.payload);

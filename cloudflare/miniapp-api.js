@@ -1,0 +1,112 @@
+import { miniAppIdentity } from "./miniapp-auth.js";
+import { miniAppAllowed, miniAppMode } from "../src/personal/miniapp-access.js";
+import { appAction, appUpdateId, itemIdValid } from "../src/personal/miniapp-actions.js";
+import { collectHomeworkMedia, mediaKey } from "../src/personal/homework-media.js";
+import { InputError, readJson } from "./request-json.js";
+import { openUpload } from "./miniapp-upload.js";
+
+const jsonHeaders = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
+const fail = status => new Response('{"ok":false}', { status, headers: jsonHeaders });
+const extensions = new Map([
+  ["image/jpeg", ["jpg","jpeg"]], ["image/png", ["png"]], ["image/webp", ["webp"]], ["image/heic", ["heic"]],
+  ["application/pdf", ["pdf"]], ["text/plain", ["txt"]],
+  ...[["wordprocessingml.document","docx"],["spreadsheetml.sheet","xlsx"],["presentationml.presentation","pptx"]]
+    .map(([type, ext]) => ["application/vnd.openxmlformats-officedocument." + type, [ext]]),
+]);
+const MiB = 1024 * 1024;
+export function uploadType(file) {
+  if (!file || typeof file.name !== "string" || !file.size) return null;
+  const type = file.type.toLowerCase(), ext = file.name.split(".").at(-1).toLowerCase();
+  if (!extensions.get(type)?.includes(ext)) return null;
+  const photo = type.startsWith("image/");
+  if (file.size > (photo ? 10 : 20) * MiB) throw new InputError(413, "file size");
+  return photo ? "p" : "d";
+}
+
+export function uploadMatchesType(file, bytes) {
+  const head = String.fromCharCode(...bytes);
+  switch (file.type) {
+    case "image/jpeg": return head.startsWith("\xff\xd8\xff");
+    case "image/png": return head.startsWith("\x89PNG\r\n\x1a\n");
+    case "image/webp": return head.startsWith("RIFF") && head.slice(8, 12) === "WEBP";
+    case "image/heic": return head.slice(4, 8) === "ftyp" && /heic|heix|heim|heis/u.test(head.slice(8, 64));
+    case "application/pdf": return head.startsWith("%PDF-");
+    case "text/plain": return !/[\x00-\x08\x0e-\x1f]/u.test(head);
+    default: return head.startsWith("PK\x03\x04");
+  }
+}
+
+async function telegram(token, method, body, headers) {
+  const response = await fetch("https://api.telegram.org/bot" + token + "/" + method, { method: "POST", redirect: "manual", body, headers });
+  if (!response.ok) return null;
+  const data = await response.json();
+  return data.ok ? data.result : null;
+}
+
+export async function miniAppApi(request, env, route) {
+  const mode = miniAppMode(env.PERSONAL_MINIAPP);
+  if (mode === "off" || env.PERSONAL_ENABLED !== "true") return fail(404);
+  if (request.method !== "POST" && !(route === "file" && request.method === "GET")) return fail(405);
+  const id = await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
+  if (!miniAppAllowed(mode, id, env.ADMIN_USER_ID) || (route !== "bootstrap" && String(id) !== String(env.ADMIN_USER_ID))) return fail(403);
+  if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
+  if (!(await env.MINIAPP_USER.limit({ key: String(id) })).success) return fail(429);
+  const personal = async (path, data) => {
+    const response = await env.PERSONAL.fetch("https://personal.internal/" + path, { method: "POST",
+      headers: { authorization: "Bearer " + env.PERSONAL_SHARED_SECRET, "content-type": "application/json" },
+      body: JSON.stringify({ ...data, userId: id }) });
+    if (!response.ok) throw new InputError([400,403,404,409,413,422].includes(response.status) ? response.status : 503, "personal");
+    return response;
+  };
+  const url = new URL(request.url);
+  const bootstrap = async v => new Response((await personal("miniapp/bootstrap", { v })).body, { headers: jsonHeaders });
+  if (route === "bootstrap") return bootstrap(url.searchParams.get("v") === "1" ? 1 : 0);
+  if (route === "media") {
+    const length = Number(request.headers.get("content-length"));
+    const max = 20 * MiB + 8192;
+    if (length > max) return fail(413);
+    const input = await openUpload(request);
+    try {
+      const { itemId, file } = input;
+      // Either CRLF or EOF can terminate the last multipart boundary. The
+      // streaming encoder verifies the exact byte count before closing it.
+      const type = uploadType({ ...file, size: input.estimated === null ? 1 : Math.max(1,input.estimated-2) });
+      const update_id = await appUpdateId(id, input.requestId);
+      if (!type || !itemIdValid(itemId) || !update_id || !uploadMatchesType(file,input.sample)) return fail(400);
+      const admission = await (await personal("miniapp/upload", { itemId, type, update_id })).json();
+      if (admission.complete) return bootstrap(1);
+      const photo = type === "p";
+      const upload = input.body(String(id), photo ? "photo" : "document", admission.caption, (photo ? 10 : 20) * MiB);
+      const message = await telegram(env.BOT_TOKEN, photo ? "sendPhoto" : "sendDocument", upload.body, upload.headers);
+      const result = message && collectHomeworkMedia(message);
+      if (!result || result.media.t !== type) return fail(502);
+      await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media });
+      return bootstrap(1);
+    } finally { void input.cancel(); }
+  }
+  const input = request.method === "GET" ? Object.fromEntries(url.searchParams) : await readJson(request, 8192);
+  if (route === "directory") {
+    const { kind, id: target, week } = input;
+    if (!["teacher","group","room"].includes(kind) || (target !== undefined && (typeof target !== "string" || target.length > 180))
+      || (week !== undefined && typeof week !== "boolean")) return fail(400);
+    return new Response((await personal("miniapp/directory", { kind, id: target, week })).body, { headers: jsonHeaders });
+  }
+  if (route === "file") {
+    const { itemId, index } = input;
+    if (!itemIdValid(itemId) || !/^(?:0|[1-9]\d?)$/u.test(String(index))) return fail(400);
+    const file = await (await personal("miniapp/file", { itemId, index: Number(index) })).json();
+    if (!mediaKey(file.id)) return fail(404);
+    const result = await telegram(env.BOT_TOKEN, "getFile", new URLSearchParams({ file_id: file.id }));
+    const path = result?.file_path;
+    if (typeof path !== "string" || !/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/u.test(path)) return fail(502);
+    const bytes = await fetch("https://api.telegram.org/file/bot" + env.BOT_TOKEN + "/" + path, { redirect: "manual" });
+    if (!bytes.ok) return fail(502);
+    return new Response(bytes.body, { headers: { "content-type": file.type === "p" ? "image/jpeg" : "application/octet-stream",
+      "content-disposition": file.type === "p" ? "inline" : "attachment", "vary": "Authorization",
+      "x-content-type-options": "nosniff", "cache-control": "private, max-age=3600" } });
+  }
+  const action = appAction(input), update_id = await appUpdateId(id, input.requestId);
+  if (!action || !update_id) return fail(400);
+  await personal("inbox", { ...action, update_id, source: "miniapp" });
+  return bootstrap(1);
+}
