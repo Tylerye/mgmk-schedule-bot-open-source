@@ -1,6 +1,6 @@
 import { cutoffReached, dateInTimezone, timeInTimezone } from "./dates.js";
 import { GROUP_SCHEDULE_STYLE, renderSchedule } from "./schedule/format.js";
-import { describeScheduleChanges } from "./schedule/changes.js";
+import { describeScheduleChanges, visibleScheduleKey } from "./schedule/changes.js";
 import { prepareChangeNotification, deliverChangeNotifications } from "./schedule/notifications.js";
 import { isMessageNotModified, isMessageUneditable, isPinPermissionError } from "./telegram.js";
 
@@ -102,22 +102,30 @@ async function ensurePublished({ client, store, config, logger, record, now, act
 
   const scheduleChanged = record.publishedScheduleHash !== currentScheduleHash;
   if (!scheduleChanged && record.renderHash === rendering.hash) return;
-  if (scheduleChanged && record.publishedScheduleHash) {
+  const reflow = scheduleChanged && record.publishedScheduleHash && record.publishedSchedule
+    && visibleScheduleKey(record.publishedSchedule) === visibleScheduleKey(record.schedule);
+  if (scheduleChanged && record.publishedScheduleHash && !reflow) {
     record.corrected = true;
-    record.changeSummary = record.publishedSchedule
-      ? describeScheduleChanges(record.publishedSchedule, record.schedule)
-      : [];
-    await prepareChangeNotification({ record, changes: record.changeSummary, store, now,
+    record.changeSummary = describeScheduleChanges(record.publishedSchedule, record.schedule, { includeDetails: true });
+    // Keep the existing standalone notification audience and write cost.
+    const subjects = record.changeSummary.filter(line => /^\d+ урок(?::| добавлен:| убран:)/u.test(line));
+    await prepareChangeNotification({ record, changes: subjects, store, now,
       timezone: config.timezone, targetHash: currentScheduleHash });
   }
+  const acceptPublication = () => {
+    if (reflow) for (const item of record.changeNotifications ?? []) {
+      if (item.status === "pending" && item.targetHash === record.publishedScheduleHash) item.targetHash = currentScheduleHash;
+    }
+    record.publishedScheduleHash = currentScheduleHash;
+    record.publishedSchedule = structuredClone(record.schedule);
+  };
   const correctedRendering = renderingFor(record, config, now, pinned);
   try {
     await editIfChanged({
       client, store, logger, record, rendering: correctedRendering,
       reason: scheduleChanged ? "telegram_schedule_edited" : "live_message_updated",
     });
-    record.publishedScheduleHash = currentScheduleHash;
-    record.publishedSchedule = structuredClone(record.schedule);
+    acceptPublication();
     await store.save();
   } catch (error) {
     if (!isMessageUneditable(error)) throw error;
@@ -125,8 +133,7 @@ async function ensurePublished({ client, store, config, logger, record, now, act
     const message = await client.sendMessage(chatId, correctedRendering.text, { replyMarkup: correctedRendering.replyMarkup, customEmojiOnly: true });
     record.messageId = message.message_id;
     record.messageChatId = chatId;
-    record.publishedScheduleHash = currentScheduleHash;
-    record.publishedSchedule = structuredClone(record.schedule);
+    acceptPublication();
     record.renderHash = correctedRendering.hash;
     record.renderInputKey = correctedRendering.inputKey;
     record.sentAt = new Date().toISOString();

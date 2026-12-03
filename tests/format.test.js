@@ -53,10 +53,11 @@ test("marks a corrected schedule", () => {
     "1 урок, кабинет: <328> → 329",
     "1 урок, преподаватель: Иванова → Петров",
   ] });
-  assert.match(detail, /^<b>Расписание обновлено\nЧто изменилось:\n• 1 урок: Биология → Математика<\/b>/);
-  assert.doesNotMatch(detail, /кабинет: &lt;328&gt;|преподаватель: Иванова|🔄/);
+  assert.match(detail, /^<b>Расписание обновлено\nЧто изменилось:\n• 1 урок: Биология → Математика\n/u);
+  assert.match(detail, /кабинет: &lt;328&gt; → 329/);
+  assert.doesNotMatch(detail, /преподаватель: Иванова|🔄/);
   const onlyRoom = formatScheduleMessage(schedule, { updated: true, changeSummary: ["1 урок, кабинет: 328 → 329"] });
-  assert.doesNotMatch(onlyRoom, /Что изменилось|кабинет: 328 → 329/);
+  assert.match(onlyRoom, /Что изменилось:\n• 1 урок, кабинет: 328 → 329/);
   const escaped = formatScheduleMessage(schedule, { updated: true, changeSummary: ["1 урок: Биология → <Математика>"] });
   assert.match(escaped, /Биология → &lt;Математика&gt;/);
 });

@@ -11,8 +11,8 @@ const local = (time, day='2026-11-12') => new Date(`${day}T${time}:00+03:00`);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 test('manual verification keeps an eligible future pin when the normal target is older', () => {
-  const today = { date: '2026-11-12', messageId: 1, hasLessons: true };
-  const future = { date: '2026-11-13', messageId: 2, hasLessons: true };
+  const today = { date: '2026-11-12', messageId: 1, hasContent: true };
+  const future = { date: '2026-11-13', messageId: 2, hasContent: true };
   assert.equal(choosePersonalPin([today, future], future, local('08:00')), null);
   assert.equal(choosePersonalPin([today, future], future, local('08:00'), true), future);
 });
@@ -189,7 +189,7 @@ test('multipart persists each part, resumes with stable IDs and finalizes in the
 
 test('pin deadline is independent, switches once at 16:30, remains monotonic at midnight and handles late PDF',async t=>{
   const f=await fixture(t);
-  const eligible=[{date:f.s.date,messageId:88,hasLessons:true},{date:f.tomorrow.date,messageId:98,hasLessons:true}];
+  const eligible=[{date:f.s.date,messageId:88,hasContent:true},{date:f.tomorrow.date,messageId:98,hasContent:true}];
   assert.equal(nextPersonalPinAt(eligible,{date:f.s.date,messageId:88},local('16:29')),local('16:30').getTime());
   await f.store.run('UPDATE users SET next_due=? WHERE user_id=100',local('16:30').getTime());
   await enqueueDue(f.store,local('16:30').getTime());
@@ -205,6 +205,24 @@ test('pin deadline is independent, switches once at 16:30, remains monotonic at 
   await f.store.enqueue(await f.store.user(100),'card',f.tomorrow.date,{due:local('18:00').getTime()});
   await drain(f,local('18:00'));
   assert.equal((await f.store.user(100)).pin_message_id,98);
+});
+
+test('a status-only card sets the 16:30 deadline and rotates the pin to the existing message', async t => {
+  const f = await fixture(t);
+  const now = local('16:28'), cutoff = local('16:30');
+  const statusDay = { ...f.tomorrow, hash: 'd'.repeat(64), lessons: [], timeline: [],
+    statuses: [{ text: 'КОНСУЛЬТАЦИЯ — 242' }] };
+  await installSchedules(f.store, [statusDay], { id: 'd'.repeat(64), generation: 2 });
+  await f.store.enqueue(await f.store.user(100), 'card', statusDay.date, { due: +now });
+  await drain(f, now);
+  assert.equal((await f.store.user(100)).next_due, +cutoff);
+  await enqueueDue(f.store, +cutoff);
+  await drain(f, cutoff);
+  const user = await f.store.user(100);
+  assert.equal(user.pin_message_id, 98);
+  assert.equal(user.pin_date, statusDay.date);
+  assert.deepEqual(f.calls.filter(c => /pinChatMessage/i.test(c.method)).map(c => [c.method, c.body.message_id]),
+    [['pinChatMessage', 98], ['unpinChatMessage', 88]]);
 });
 
 test('a confirmed pin persists the message and changed deadline in one user update', async t => {

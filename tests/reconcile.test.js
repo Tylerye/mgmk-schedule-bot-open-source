@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ensureDesiredState } from "../src/reconcile.js";
 import { TelegramApiError } from "../src/telegram.js";
+import { D1StateStore } from "../cloudflare/d1-store.js";
 
 const config = { curatorUserId: "900000002", timezone: "Europe/Minsk", pinSwitchTime: "16:00" };
 const beforeCutoff = new Date("2026-09-15T09:00:00Z");
@@ -166,6 +167,70 @@ test("restart reconciliation catches up after a missed 16:00 boundary", async ()
   assert.ok(context.calls.some(({ method, messageId }) => method === "unpin" && messageId === 51));
 });
 
+test("PDF reflow advances the published hash without a Telegram edit or new notice", async () => {
+  const context = fixture(["2026-09-16"]);
+  let saved = JSON.stringify(context.store.state), writes = 0;
+  context.store = new D1StateStore({ prepare(sql) {
+    if (sql.startsWith("SELECT")) return { first: async () => ({ json: saved }) };
+    assert.match(sql, /INSERT INTO app_state/u);
+    return { bind: json => ({ run: async () => { saved = json; writes++; } }) };
+  } });
+  await context.store.load();
+  const current = context.store.state.schedules["2026-09-16"];
+  current.schedule.timeline[0].page = 4;
+  await ensureDesiredState({ ...context, config, now: beforeCutoff });
+  context.calls.length = 0;
+  const before = writes;
+  current.schedule.timeline[0].page = 5;
+  current.schedule.hash = current.scheduleHash = "reflow";
+  await ensureDesiredState({ ...context, config, now: beforeCutoff });
+  assert.deepEqual(context.calls, []);
+  assert.equal(current.corrected, undefined);
+  assert.equal(current.changeNotifications, undefined);
+  assert.equal(current.publishedScheduleHash, "reflow");
+  assert.equal(current.publishedSchedule.timeline[0].page, 5);
+  assert.equal(writes - before, 1);
+  await ensureDesiredState({ ...context, config, now: beforeCutoff });
+  assert.equal(writes - before, 1);
+});
+
+test("a room or bell time correction explains the edit in the existing card", async () => {
+  const context = fixture(["2026-09-16"]);
+  const current = context.store.state.schedules["2026-09-16"];
+  current.schedule.timeline[0].rooms = ["242"];
+  await ensureDesiredState({ ...context, config, now: beforeCutoff });
+  context.calls.length = 0;
+  Object.assign(current.schedule.timeline[0], { rooms: ["314"], start: "08:20" });
+  current.schedule.hash = current.scheduleHash = "real-correction";
+  await ensureDesiredState({ ...context, config, now: beforeCutoff });
+  assert.equal(current.corrected, true);
+  const expected = ["1 урок, кабинет: 242 → 314", "1 урок, время: 08:15–09:00 → 08:20–09:00"];
+  assert.deepEqual(current.changeSummary, expected);
+  const text = context.calls.find(call => call.method === "edit").text;
+  for (const line of expected) assert.ok(text.includes(line), text);
+  assert.equal(context.calls.some(call => call.method === "send"), false);
+});
+
+test("reflow keeps a retry for an already published correction", async () => {
+  const context = fixture(["2026-09-16"]);
+  const current = context.store.state.schedules["2026-09-16"];
+  await ensureDesiredState({ ...context, config, now: beforeCutoff });
+  const send = context.client.sendMessage;
+  context.client.sendMessage = async () => { throw Object.assign(new Error("rate limit"), { errorCode: 429 }); };
+  current.schedule.timeline[0].subject = "Физика";
+  current.schedule.hash = current.scheduleHash = "corrected";
+  await ensureDesiredState({ ...context, config, now: beforeCutoff });
+  assert.equal(current.changeNotifications[0].status, "pending");
+  context.client.sendMessage = send;
+  context.calls.length = 0;
+  current.schedule.timeline[0].page = 9;
+  current.schedule.hash = current.scheduleHash = "reflow";
+  await ensureDesiredState({ ...context, config, now: new Date(+beforeCutoff + 60000) });
+  assert.equal(current.changeNotifications.length, 1);
+  assert.equal(current.changeNotifications[0].status, "sent");
+  assert.deepEqual(context.calls.map(call => call.method), ["send"]);
+});
+
 test("a corrected schedule edits its existing Telegram message", async () => {
   const context = fixture(["2026-09-15"]);
   const current = context.store.state.schedules["2026-09-15"];
@@ -198,8 +263,7 @@ test("a corrected PDF shows the actual lesson changes in the same message", asyn
   await ensureDesiredState({ ...context, config, now });
   const edit = context.calls.find(({ method }) => method === "edit");
   assert.match(edit.text, /Что изменилось:/);
-  assert.match(edit.text, /<b>Расписание обновлено\nЧто изменилось:\n• 1 урок: Математика → Физика<\/b>/);
-  assert.doesNotMatch(edit.text, /1 урок, кабинет: 328 → 329/);
+  assert.match(edit.text, /<b>Расписание обновлено\nЧто изменилось:\n• 1 урок: Математика → Физика\n• 1 урок, кабинет: 328 → 329<\/b>/);
   const alerts = context.calls.filter(({ method }) => method === "send");
   assert.equal(alerts.length, 1);
   assert.match(alerts[0].text, /^<b>Расписание обновлено — вторник, 15 сентября<\/b>\n1 урок: Математика → Физика$/);

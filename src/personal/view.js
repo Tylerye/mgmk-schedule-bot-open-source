@@ -151,10 +151,10 @@ export function groupsKeyboard(groups, user, page = 0, branded) {
 }
 
 // Pick pins from known OWN publications, keep the current pin if no future
-// lesson is published, and never backtrack at midnight or over missing dates.
+// day is published, and never backtrack at midnight or over missing dates.
 export function choosePersonalPin(cards, current, now = new Date(), verify = false) {
   const today = dateInTimezone(now, "Europe/Minsk"), time = timeInTimezone(now, "Europe/Minsk");
-  const eligible = cards.filter(c => c.hasLessons && c.messageId && c.date >= today).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  const eligible = cards.filter(c => c.hasContent && c.messageId && c.date >= today).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
   const todayCard = eligible.find(c => c.date === today);
   const future = eligible.find(c => c.date > today);
   const scheduled = time >= "16:30" ? future ?? (!current?.messageId ? todayCard : undefined)
@@ -323,7 +323,7 @@ export function nextRenderAt(schedule, now = new Date(), { mode = "compact" } = 
 
 export function nextPersonalPinAt(cards, current, now = new Date()) {
   // Evaluate actual candidates with the same monotonic rule as delivery.
-  const boundaries = cards.filter(c => c.hasLessons && c.messageId).flatMap(c => [
+  const boundaries = cards.filter(c => c.hasContent && c.messageId).flatMap(c => [
     Date.parse(`${c.date}T00:00:00+03:00`), Date.parse(`${c.date}T16:30:00+03:00`),
   ]).filter(ms => ms > now.getTime()).sort((a,b) => a-b);
   return boundaries.find(ms => choosePersonalPin(cards, current, new Date(ms))) ?? null;

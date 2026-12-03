@@ -98,11 +98,11 @@ export function scheduleKeyboard(date, mode, { completed = false, branded = fals
   };
 }
 
-function subjectChangesOnly(lines) {
+function visibleChangeLines(lines) {
   return lines.flatMap((line) => {
     const subject = /^(\d+ урок), предмет: (.+)$/.exec(line);
     if (subject) return [`${subject[1]}: ${subject[2]}`];
-    return /^(\d+ урок)(?::| добавлен:| убран:)/.test(line) ? [line] : [];
+    return /^(\d+ урок)(?::| добавлен:| убран:|, (?:кабинет|время):)/u.test(line) ? [line] : [];
   });
 }
 
@@ -117,9 +117,9 @@ export function formatScheduleMessage(schedule, {
 } = {}) {
   const blocks = [];
   if (updated && !completed) {
-    const subjectChanges = subjectChangesOnly(changeSummary);
-    const details = subjectChanges.length
-      ? `\nЧто изменилось:\n${subjectChanges.map((line) => `• ${escapeHtml(line)}`).join("\n")}`
+    const changes = visibleChangeLines(changeSummary);
+    const details = changes.length
+      ? `\nЧто изменилось:\n${changes.map((line) => `• ${escapeHtml(line)}`).join("\n")}`
       : "";
     blocks.push(`<b>Расписание обновлено${details}</b>`);
   }

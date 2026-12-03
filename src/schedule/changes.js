@@ -1,5 +1,22 @@
+import { scheduleViewTimeline } from "./view-timeline.js";
+
+const present = values => (values ?? []).filter(Boolean).join(" / ");
+const time = lesson => lesson.start && lesson.end ? `${lesson.start}–${lesson.end}` : "";
+
+// Keep the parser hash for source tracking. Compare the fields shown on the card.
+export function visibleScheduleKey(schedule) {
+  return JSON.stringify([schedule.displayGroup ?? "8-Сба", scheduleViewTimeline(schedule).map(event => {
+    const timing = [event.type, event.start ?? null, event.end ?? null];
+    if (event.type === "lesson") return [...timing, Number(event.number), present(subject(event)),
+      present(event.rooms), present(event.teachers)];
+    if (event.type === "curator_hour" || event.type === "information_hour")
+      return [...timing, event.rooms?.length ? present(event.rooms) : event.room ?? null];
+    return timing;
+  })]);
+}
+
 function lessonsByNumber(schedule) {
-  const timedLessons = (schedule?.timeline ?? []).filter((event) => event.type === "lesson");
+  const timedLessons = scheduleViewTimeline(schedule).filter((event) => event.type === "lesson");
   const lessons = timedLessons.length ? timedLessons : (schedule?.lessons ?? []);
   return new Map(lessons.map((lesson) => [Number(lesson.number), lesson]));
 }
@@ -15,7 +32,7 @@ function subject(lesson) {
   return [lesson.subject, ...(lesson.subjectVariants ?? [])].filter(Boolean);
 }
 
-export function describeScheduleChanges(previous, current) {
+export function describeScheduleChanges(previous, current, { includeDetails = false } = {}) {
   if (!previous || !current) return [];
   const before = lessonsByNumber(previous);
   const after = lessonsByNumber(current);
@@ -35,7 +52,15 @@ export function describeScheduleChanges(previous, current) {
     }
     const from = display(subject(oldLesson));
     const to = display(subject(newLesson));
-    if (from !== to) changes.push(`${number} урок: ${from} → ${to}`);
+    if (present(subject(oldLesson)) !== present(subject(newLesson))) changes.push(`${number} урок: ${from} → ${to}`);
+    if (includeDetails) {
+      for (const [label, before, after] of [
+        ["кабинет", present(oldLesson.rooms), present(newLesson.rooms)],
+        ["время", time(oldLesson), time(newLesson)],
+      ]) {
+        if (before !== after) changes.push(`${number} урок, ${label}: ${display(before)} → ${display(after)}`);
+      }
+    }
   }
 
   return changes;

@@ -5,7 +5,7 @@ import { sampleSchedule } from "./helpers/personal-fixture.js";
 import { mergeCatalog } from "../src/personal/catalog.js";
 
 test("personal pins: 16:29, 16:30, midnight, weekend, missing future and late PDF", () => {
-  const cards = [{ date: "2026-11-13", messageId: 10, hasLessons: true }, { date: "2026-11-16", messageId: 20, hasLessons: true }];
+  const cards = [{ date: "2026-11-13", messageId: 10, hasContent: true }, { date: "2026-11-16", messageId: 20, hasContent: true }];
   const current = { date: "2026-11-13", messageId: 10 };
   const local = (date, time) => new Date(`${date}T${time}:00+03:00`);
   assert.equal(choosePersonalPin(cards, current, local("2026-11-13", "16:29")), null);
@@ -13,7 +13,7 @@ test("personal pins: 16:29, 16:30, midnight, weekend, missing future and late PD
   for (const date of ["2026-11-14", "2026-11-15", "2026-11-16"]) assert.equal(choosePersonalPin(cards, cards[1], local(date, "00:00")), null);
   assert.equal(choosePersonalPin(cards.slice(0, 1), current, local("2026-11-13", "18:00")), null);
   assert.equal(choosePersonalPin(cards, current, local("2026-11-13", "18:00")).messageId, 20);
-  assert.equal(choosePersonalPin([{ ...cards[1], hasLessons: false }], current, local("2026-11-13", "18:00")), null);
+  assert.equal(choosePersonalPin([{ ...cards[1], hasContent: false }], current, local("2026-11-13", "18:00")), null);
 });
 
 test("RU/EN labels preserve PDF names, linked subgroups and notes; classes continue past 16:30", async () => {
@@ -77,7 +77,7 @@ test("cold personal rendering and catalog ordering avoid ICU collation on Worker
     const groups = mergeCatalog([], [{ group: "8Са", date: s.date }, { group: "8ТС", date: s.date }, { group: "2ТМ", date: s.date }]);
     assert.deepEqual(groups.map(g => g.id), ["2ТМ", "8СА", "8ТС"]);
     assert.ok(renderPersonal(s, { language: "en" }, { now: new Date("2026-11-12T07:00:00+03:00") }).parts.length);
-    assert.ok(choosePersonalPin([{ date: s.date, messageId: 1, hasLessons: true }], null, new Date("2026-11-12T07:00:00+03:00")));
+    assert.ok(choosePersonalPin([{ date: s.date, messageId: 1, hasContent: true }], null, new Date("2026-11-12T07:00:00+03:00")));
   } finally { String.prototype.localeCompare = original; }
 });
 

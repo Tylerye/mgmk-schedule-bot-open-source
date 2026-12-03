@@ -213,7 +213,8 @@ async function deliverHomeworkMedia(store, client, user, job, requests, now, clo
   }
 }
 
-const pinCards = cards => cards.map(c => ({ date: c.date, messageId: c.parts[0]?.id, hasLessons: Boolean(c.schedule?.lessons.length) }));
+const pinCards = cards => cards.map(c => ({ date: c.date, messageId: c.parts[0]?.id,
+  hasContent: Boolean(c.schedule?.lessons?.length || c.schedule?.statuses?.length) }));
 const currentPin = user => ({ messageId: user.pin_message_id, date: user.pin_date });
 const needsLegacyPinTheme = (user, card, branded) => branded && user.auto_pin && !user.paused && user.pin_message_id
   && card.date === user.pin_date && card.parts[0]?.id === user.pin_message_id && card.parts[0].themeAccepted === undefined;
@@ -419,8 +420,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     } else if (job.kind === "pin") {
       if (user.paused || user.auto_pin === false || user.auto_pin === 0) { await finishJob(store, job, "cancelled"); return; }
       const cards = await store.all("SELECT date,parts,mode,schedule_payload FROM cards WHERE user_id=? AND group_id=? ORDER BY date", id, user.group_id);
-      const eligible = cards.map(c => ({ date: c.date, messageId: JSON.parse(c.parts)[0]?.id, hasLessons: Boolean(c.schedule_payload && JSON.parse(c.schedule_payload).lessons.length) }));
-      const desired = choosePersonalPin(eligible, currentPin(user), now, payload.verify === true);
+      const decoded = cards.map(c => ({ ...c, parts: JSON.parse(c.parts), schedule: c.schedule_payload ? JSON.parse(c.schedule_payload) : null }));
+      const desired = choosePersonalPin(pinCards(decoded), currentPin(user), now, payload.verify === true);
       if (!desired) { await finishJob(store, job); return; }
       const samePin = desired.messageId === user.pin_message_id && desired.date === user.pin_date;
       if (samePin && payload.verify) {
@@ -452,7 +453,6 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       if (await applyOutcome(store, job, result)) {
         // Pin announcements removed: the automatic pin itself is sufficient
         if (samePin) { await finishJob(store, job); return; }
-        const decoded = cards.map(c => ({ ...c, parts: JSON.parse(c.parts), schedule: c.schedule_payload ? JSON.parse(c.schedule_payload) : null }));
         const schedules = await store.schedulesForDates(user.group_id, cards.map(c => c.date));
         const next = nextDue({ ...user, pin_message_id: desired.messageId, pin_date: desired.date }, schedules, decoded, now);
         // Persist the new pin and its deadline in one row update. Leave the
