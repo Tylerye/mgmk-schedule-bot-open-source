@@ -1,0 +1,303 @@
+import { addDays, dateInTimezone, timeInTimezone } from "../dates.js";
+import { scheduleViewTimeline } from "../schedule/view-timeline.js";
+import { groupKey } from "./catalog.js";
+import { splitSubjectTeacher } from "./subjects.js";
+import { plannedDay, weekRange } from "./week.js";
+
+// Mini App "Find": groups, teachers and rooms built on the fly from the
+// active snapshots and weekly plans. Read-only, no index table, 0 D1 writes.
+// Measured on the real 11.11/12.11 PDFs (42 groups): one day of all groups is
+// 1 SQL / 44 rows / ~120 KB, a week ~265 rows / ~730 KB. Teacher and room
+// queries prefilter payloads in D1 with instr() so the Worker parses only the
+// few matching snapshots; row reads stay those of a plain scan.
+
+const ZONE = "Europe/Minsk";
+const MAX_ITEMS = 400;
+const LATIN = { A: "А", B: "В", C: "С", E: "Е", H: "Н", K: "К", M: "М", O: "О", P: "Р", T: "Т", X: "Х", Y: "У",
+  a: "а", c: "с", e: "е", o: "о", p: "р", x: "х", y: "у", k: "к" };
+const short = (value, limit = 180) => typeof value === "string" ? value.slice(0, limit) : "";
+const clean = value => String(value ?? "").normalize("NFKC").replace(/\s+/gu, " ").trim();
+const plain = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break",
+  information_hour: "information_hour", curator_hour: "curator_hour" };
+
+// Case, ё/е and Latin look-alikes never split one person or one room.
+export function fold(value) {
+  return clean(value).replace(/[ABCEHKMOPTXYacexopyk]/gu, ch => LATIN[ch]).toLowerCase().replaceAll("ё", "е");
+}
+
+// PDF cells give "Иванов А.А.", "Иванов АА", "Иванов А" (narrow column) or a
+// bare surname. Keep the surname as printed and the initials as letters.
+export function parseTeacher(raw) {
+  const text = clean(raw);
+  const match = /^(\p{Lu}[\p{L}'’-]*)\s*(.*)$/u.exec(text);
+  if (!match) return null;
+  const initials = match[2].split(/[\s.]+/u).filter(Boolean).flatMap(word =>
+    word.length <= 3 && word === word.toUpperCase() ? Array.from(word) : [word[0]])
+    .filter(ch => /\p{L}/u.test(ch)).slice(0, 3).join("").toUpperCase();
+  const cyrillic = value => /\p{Script=Cyrillic}/u.test(match[1]) ? value.replace(/[ABCEHKMOPTXYacexopyk]/gu, ch => LATIN[ch]) : value;
+  return { surname: cyrillic(match[1]), initials: cyrillic(initials), key: fold(match[1]) + "|" + fold(initials) };
+}
+
+export function teacherLabel({ surname, initials }) {
+  return initials ? surname + " " + Array.from(initials).map(ch => ch + ".").join("") : surname;
+}
+
+// A truncated "Иванов А" joins "Иванов А.Б." only when that is the single
+// longer match. Namesakes ("Чуприс А.В." and "Чуприс А.С.") stay separate.
+export function teacherIndex(names) {
+  const entries = new Map();
+  for (const raw of names) {
+    const teacher = parseTeacher(raw);
+    if (teacher && !entries.has(teacher.key)) entries.set(teacher.key, teacher);
+  }
+  const bySurname = new Map();
+  for (const entry of entries.values()) {
+    const surname = entry.key.split("|")[0];
+    bySurname.set(surname, [...bySurname.get(surname) ?? [], entry]);
+  }
+  const alias = new Map(), result = new Map();
+  for (const group of bySurname.values()) for (const entry of group) {
+    const initials = entry.key.split("|")[1];
+    const longer = group.filter(other => other.key.split("|")[1].startsWith(initials));
+    const longest = Math.max(...longer.map(other => other.key.length));
+    const best = longer.filter(other => other.key.length === longest);
+    const target = best.length === 1 ? best[0] : entry;
+    alias.set(entry.key, target.key);
+    if (!result.has(target.key)) result.set(target.key, { id: target.key, label: teacherLabel(target) });
+  }
+  return { alias, items: [...result.values()].sort((a, b) => a.label.localeCompare(b.label, "ru")) };
+}
+
+function teacherMatches(raw, id) {
+  const teacher = parseTeacher(raw);
+  if (!teacher) return false;
+  const [surname, initials] = id.split("|");
+  const [otherSurname, other] = teacher.key.split("|");
+  return surname === otherSurname && (other.startsWith(initials) || initials.startsWith(other));
+}
+
+// instr() is byte-exact: drop the first letter (Ё/Е, Latin capitals) and cut
+// at any е/ё so spelling variants still pass the prefilter.
+function surnameNeedle(surname) {
+  const part = Array.from(surname).slice(1).join("").split(/[еёЕЁ]/u).sort((a, b) => b.length - a.length)[0] ?? "";
+  return part.length >= 3 ? part : "";
+}
+
+export function roomLabel(room) {
+  return clean(room);
+}
+
+function lessons(schedule) {
+  return scheduleViewTimeline(schedule).filter(event => event.type === "lesson");
+}
+
+function groupEvents(schedule, lang) {
+  return scheduleViewTimeline(schedule).flatMap(event => {
+    const type = plain[event.type];
+    if (!type) return [];
+    if (type !== "lesson") {
+      const subject = type === "information_hour" ? (lang === "en" ? "Information period" : "Информационный час")
+        : type === "curator_hour" ? (lang === "en" ? "Tutor period" : "Кураторский час") : null;
+      return [{ type: subject ? "break" : type, start: event.start, end: event.end, ...(subject && { subject }) }];
+    }
+    const variants = (event.variants ?? []).slice(0, 12).map(variant => ({
+      subject: short(variant.subject), room: short(variant.room, 60), teacher: short(variant.teacher) }));
+    const [first, ...others] = variants;
+    return [{ type, number: event.number, start: event.start, end: event.end, ...first, variants: others }];
+  });
+}
+
+function dayNotes(schedule) {
+  return [...(schedule?.statuses ?? []), ...(schedule?.notes ?? [])].map(note => short(note.text, 500)).filter(Boolean).slice(0, 8);
+}
+
+// Lessons of one teacher or room across groups. A stream lesson (one teacher,
+// one room, several groups) becomes one event listing every group.
+function matchingEvents(entries, match) {
+  const events = new Map();
+  for (const { schedule, label } of entries) for (const lesson of lessons(schedule)) for (const variant of lesson.variants ?? []) {
+    if (!match(variant)) continue;
+    const key = [lesson.number, lesson.start, fold(variant.subject), fold(variant.room), fold(variant.teacher)].join("|");
+    const event = events.get(key) ?? { type: "lesson", number: lesson.number, start: lesson.start, end: lesson.end,
+      subject: short(variant.subject), room: short(variant.room, 60), teacher: short(variant.teacher), groups: [] };
+    if (!event.groups.includes(label)) event.groups.push(label);
+    events.set(key, event);
+  }
+  return [...events.values()].sort((a, b) => a.start.localeCompare(b.start) || a.number - b.number
+    || a.room.localeCompare(b.room, "ru"));
+}
+
+function range(now, week) {
+  const span = weekRange(now);
+  return week ? span : { ...span, start: span.today, end: span.today };
+}
+
+function dates(from, to) {
+  const list = [];
+  for (let date = from; date <= to && list.length < 7; date = addDays(date, 1)) list.push(date);
+  return list;
+}
+
+const minskNow = now => new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 19) + "+03:00";
+
+// Published snapshots for the span (all groups or those containing needle)
+// plus, only when some day has no PDF yet, the weekly plans. Two SQL at most.
+async function sources(store, from, to, needle, planNeedle, { allPlans = false } = {}) {
+  const rows = await store.all("SELECT a.date,s.payload FROM active_versions a LEFT JOIN snapshots s "
+    + "ON s.dataset_id=a.dataset_id AND instr(s.payload,?)>0 WHERE a.date BETWEEN ? AND ? ORDER BY a.date",
+  needle, from, to);
+  const published = new Set(rows.map(row => row.date));
+  const byDate = new Map();
+  for (const row of rows) if (row.payload) {
+    const schedule = JSON.parse(row.payload);
+    byDate.set(row.date, [...byDate.get(row.date) ?? [], { schedule, label: schedule.displayGroup ?? schedule.group }]);
+  }
+  const missing = dates(from, to).filter(date => !published.has(date));
+  const plans = [];
+  if (missing.length || allPlans) {
+    const rows = await store.all("SELECT m.value AS manifest,p.key,p.value FROM settings m LEFT JOIN settings p "
+      + "ON p.key>'weekly:' AND p.key<'weekly;' AND p.key<>'weekly:manifest' AND instr(p.value,?)>0 "
+      + "WHERE m.key='weekly:manifest'", planNeedle);
+    const manifest = rows[0] ? JSON.parse(rows[0].manifest) : null;
+    const groups = new Set(manifest?.groups ?? []);
+    for (const row of rows) if (row.key && groups.has(row.key.slice(7))) {
+      const plan = { ...JSON.parse(row.value), effectiveFrom: manifest.effectiveFrom };
+      plans.push(plan);
+      for (const date of missing) {
+        const schedule = plannedDay(plan, date);
+        if (schedule) byDate.set(date, [...byDate.get(date) ?? [], { schedule, label: plan.label ?? row.key.slice(7), plan: true }]);
+      }
+    }
+  }
+  return { published, byDate, plans };
+}
+
+// Teacher and room of every lesson in the weekly plans, whatever the day.
+function planVariants(plans) {
+  return plans.flatMap(plan => Object.values(plan.days ?? {}).flatMap(day => (day?.lessons ?? []).map(([, entry, room]) => {
+    const text = String(entry ?? ""), separator = text.indexOf("/");
+    const teacher = separator < 0 ? splitSubjectTeacher(text).teacher : text.slice(separator + 1).trim();
+    return { teacher, room: String(room ?? "") };
+  })));
+}
+
+async function language(store, userId) {
+  const user = await store.first("SELECT language FROM users WHERE user_id=?", userId);
+  return user?.language === "en" ? "en" : "ru";
+}
+
+async function groupList(store) {
+  const rows = await store.all("SELECT id,json_extract(payload,'$.displayName') AS name FROM catalog");
+  return rows.map(row => ({ id: row.id, label: short(row.name ?? row.id, 40) }))
+    .sort((a, b) => Number.parseInt(a.id, 10) - Number.parseInt(b.id, 10) || a.id.localeCompare(b.id, "ru")).slice(0, MAX_ITEMS);
+}
+
+// The nearest school day with data: today, else the next published date.
+async function basisDay(store, today) {
+  const row = await store.first("SELECT date FROM active_versions WHERE date>=? ORDER BY date LIMIT 1", today);
+  return row?.date ?? today;
+}
+
+function freeRooms(entries, time) {
+  const rooms = new Map();
+  let first = null, last = null;
+  for (const { schedule } of entries) for (const lesson of lessons(schedule)) for (const variant of lesson.variants ?? []) {
+    const room = roomLabel(variant.room);
+    if (!room) continue;
+    const slots = rooms.get(room) ?? [];
+    slots.push([lesson.start, lesson.end]);
+    rooms.set(room, slots);
+    if (!first || lesson.start < first) first = lesson.start;
+    if (!last || lesson.end > last) last = lesson.end;
+  }
+  if (!first) return { state: "no-classes", time, at: null, rooms: [] };
+  if (time >= last) return { state: "after", time, at: null, rooms: [] };
+  // In a break or before classes, answer for the next lesson that starts.
+  const all = [...rooms.values()].flat();
+  const at = all.some(([start, end]) => start <= time && time < end) ? time
+    : all.map(([start]) => start).filter(start => start > time).sort()[0];
+  const free = [];
+  for (const [room, slots] of rooms) {
+    if (slots.some(([start, end]) => start <= at && at < end)) continue;
+    const next = slots.map(([start]) => start).filter(start => start > at).sort()[0] ?? null;
+    free.push({ id: room, label: room, until: next });
+  }
+  free.sort((a, b) => (Number.parseInt(a.id, 10) || 9999) - (Number.parseInt(b.id, 10) || 9999) || a.id.localeCompare(b.id, "ru"));
+  return { state: time < first ? "before" : at === time ? "lessons" : "break", time, at, rooms: free.slice(0, MAX_ITEMS) };
+}
+
+async function listView(store, kind, now) {
+  const today = dateInTimezone(now, ZONE);
+  if (kind === "group") return { ok: true, status: "ready", kind, items: await groupList(store) };
+  const date = await basisDay(store, today);
+  const { byDate, plans } = await sources(store, date, date, "", "", { allPlans: true });
+  const entries = byDate.get(date) ?? [];
+  const variants = [...entries.flatMap(({ schedule }) => lessons(schedule).flatMap(lesson => lesson.variants ?? [])), ...planVariants(plans)];
+  if (kind === "teacher") {
+    const names = variants.map(variant => variant.teacher);
+    return { ok: true, status: "ready", kind, date, items: teacherIndex(names).items.slice(0, MAX_ITEMS).map(({ id, label }) => ({ id, label })) };
+  }
+  const rooms = new Set(variants.map(variant => roomLabel(variant.room)));
+  rooms.delete("");
+  const items = [...rooms].sort((a, b) => (Number.parseInt(a, 10) || 9999) - (Number.parseInt(b, 10) || 9999) || a.localeCompare(b, "ru"))
+    .slice(0, MAX_ITEMS).map(room => ({ id: room, label: room }));
+  const free = date === today ? { date, preliminary: entries.some(entry => entry.plan), ...freeRooms(entries, timeInTimezone(now, ZONE)) } : null;
+  return { ok: true, status: "ready", kind, date, items, free };
+}
+
+function dayShell(date, entries, published) {
+  const preliminary = !published.has(date) && entries.length > 0;
+  return { date, source: published.has(date) ? "pdf" : entries.length ? "plan" : "none", preliminary };
+}
+
+export async function directoryView(store, userId, query = {}, now = new Date()) {
+  const kind = query?.kind;
+  if (!["group", "teacher", "room"].includes(kind)) return { ok: false, status: "bad-request" };
+  const id = typeof query.id === "string" ? clean(query.id).slice(0, 180) : "";
+  if (!id) return listView(store, kind, now);
+  const span = range(now, query.week === true);
+  const base = { ok: true, kind, id, now: minskNow(now), today: span.today, week: { from: span.start, to: span.end } };
+
+  if (kind === "group") {
+    const group = groupKey(id);
+    const lang = await language(store, userId);
+    const data = await store.weekSchedules(group, span.start, span.end);
+    const published = new Set(data.publishedDates);
+    const byDate = new Map(data.schedules.map(schedule => [schedule.date, schedule]));
+    const label = data.schedules[0]?.displayGroup ?? data.plan?.label ?? id;
+    const days = dates(span.start, span.end).map(date => {
+      const schedule = byDate.get(date) ?? (published.has(date) ? null : plannedDay(data.plan, date));
+      const notes = dayNotes(schedule);
+      return { ...dayShell(date, schedule ? [schedule] : [], published), events: schedule ? groupEvents(schedule, lang) : [],
+        ...(notes.length && { notes }) };
+    });
+    return { ...base, status: "ready", id: group, label, days };
+  }
+
+  if (kind === "teacher") {
+    const key = id.includes("|") ? fold(id) : parseTeacher(id)?.key;
+    if (!key || !/^[^|]+\|[^|]*$/u.test(key)) return { ...base, status: "not-found", label: id, days: [] };
+    const [surname, initials] = key.split("|");
+    const needle = surnameNeedle(surname);
+    const { published, byDate } = await sources(store, span.start, span.end, needle, needle);
+    const days = dates(span.start, span.end).map(date => {
+      const entries = byDate.get(date) ?? [];
+      return { ...dayShell(date, entries, published), events: matchingEvents(entries, variant => teacherMatches(variant.teacher, key)) };
+    });
+    const seen = days.flatMap(day => day.events.map(event => event.teacher));
+    const index = teacherIndex(seen);
+    const label = index.items.find(item => item.id === index.alias.get(key))?.label ?? index.items[0]?.label
+      ?? teacherLabel({ surname: surname.charAt(0).toUpperCase() + surname.slice(1), initials: initials.toUpperCase() });
+    return { ...base, status: "ready", id: key, label, days };
+  }
+
+  const room = roomLabel(id);
+  const roomKey = fold(room);
+  const { published, byDate } = await sources(store, span.start, span.end,
+    '"room":' + JSON.stringify(room), "," + JSON.stringify(room) + "]");
+  const days = dates(span.start, span.end).map(date => {
+    const entries = byDate.get(date) ?? [];
+    return { ...dayShell(date, entries, published), events: matchingEvents(entries, variant => fold(variant.room) === roomKey) };
+  });
+  return { ...base, status: "ready", id: room, label: room, days };
+}

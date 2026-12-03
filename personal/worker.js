@@ -15,13 +15,9 @@ import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
 import { homeworkReleaseCampaign } from "../src/personal/releases.js";
 import { miniAppAllowed, miniAppMenuUrl, miniAppMode } from "../src/personal/miniapp-access.js";
 import { miniAppView } from "../src/personal/miniapp.js";
+import { directoryView } from "../src/personal/miniapp-directory.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
-
-// Stage B supplies the directory implementation at this integration point.
-async function directoryView(store, userId, query, now) {
-  return { ok: true, status: "unavailable", kind: query.kind, items: [] };
-}
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const logger = { info() {}, warn() {}, error() {} }; // Do not log user payloads.

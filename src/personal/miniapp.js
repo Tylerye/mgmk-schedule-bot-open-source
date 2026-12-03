@@ -1,8 +1,8 @@
 import { addDays } from "../dates.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
-import { homeworkCalendar, listSubjects, normalizeHomework, readHomework } from "./homework.js";
+import { homeworkCalendar, homeworkDates, listSubjects, normalizeHomework, readHomework } from "./homework.js";
 import { homeworkMediaLimits, mediaCounts } from "./homework-media.js";
-import { subjectDisplay } from "./subjects.js";
+import { subjectDisplay, subjectKey } from "./subjects.js";
 import { plannedDay, weekRange } from "./week.js";
 
 const utf8 = new TextEncoder();
@@ -87,6 +87,7 @@ export async function miniAppView(store, id, now, v1 = false) {
   let from = range.start < today ? range.start : today;
   const nextSearchEnd = addDays(today, 7);
   let through = range.end > nextSearchEnd ? range.end : nextSearchEnd;
+  if (v1) through = addDays(today, 28);
   if (["done", "delete"].includes(state.afterLesson)) {
     for (const item of groupState.items) {
       const anchor = item.relative?.from ?? item.date;
@@ -96,6 +97,11 @@ export async function miniAppView(store, id, now, v1 = false) {
   }
   const data = await store.weekSchedules(user.group_id, from, through);
   const calendar = homeworkCalendar(data, today, through);
+  const datesBySubject = new Map();
+  const datesFor = key => {
+    if (!datesBySubject.has(key)) datesBySubject.set(key, homeworkDates(calendar, key, now));
+    return datesBySubject.get(key);
+  };
   const days = Array.from({ length: 6 }, (_, index) => dayView(addDays(range.start, index), calendar, lang));
   if (today < range.start || today > range.end) days.push(dayView(today, calendar, lang));
   if (!days.some(day => day.date >= today && day.events.some(event => event.type === "lesson"))) {
@@ -108,13 +114,14 @@ export async function miniAppView(store, id, now, v1 = false) {
   const homework = normalizeHomework(groupState, user, calendar, now).items.map(item => ({
     subject: short(subjectDisplay(item.subject).label), date: item.date ?? null, preliminary: Boolean(item.preliminary),
     id: item.id, text: short(item.text, 2000) ?? "", done: Boolean(item.done),
+    ...(v1 && { dates: datesFor(subjectKey(item.subject)) }),
     media: v1 ? (item.media ?? []).map((file, index) => ({ index, type: file.t === "p" ? "photo" : "file", ...(file.n && { name: file.n }) })) : mediaCounts(item.media),
   })).sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "9999").localeCompare(b.date ?? "9999"));
   const minsk = new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 19) + "+03:00";
   return boundedJson({ ok: true, status: "ready", lang, now: minsk,
     ...(v1 && { settings: { sound: Boolean(user.sound), changes: Boolean(user.changes), paused: Boolean(user.paused),
       autoPin: Boolean(user.auto_pin), afterLesson: state.afterLesson ?? "keep", language: lang },
-    subjects: listSubjects(calendar).map(({ key, label }) => ({ key, label })), mediaLimits: homeworkMediaLimits }),
+    subjects: listSubjects(calendar).map(({ key, label }) => ({ key, label, dates: datesFor(key) })), mediaLimits: homeworkMediaLimits }),
     group: { id: user.group_id, label: data.schedules[0]?.displayGroup ?? data.plan?.label ?? user.group_id },
     week: { from: range.start, to: range.end, days }, homework }, today);
 }

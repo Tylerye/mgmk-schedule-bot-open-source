@@ -131,7 +131,7 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.deepEqual(v1.homework[0].media, []);
   assert.equal(v1.settings.language, "ru");
   assert.ok(v1.subjects.some(s => s.label === item.subject));
-  assert.equal((await ok(await api("directory", { kind: "teacher" }))).status, "unavailable");
+  assert.equal((await ok(await api("directory", { kind: "teacher" }))).status, "ready");
   assert.equal((await api("file", { itemId: 11, index: 0 }, 200)).status, 403);
   await db.prepare("INSERT INTO settings(key,value) VALUES('homework:200',?)").bind(JSON.stringify({
     items: [{ ...seed, id: 99, media: [{ t: "p", id: "another_user_file" }] }],
@@ -302,6 +302,7 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
         label: group, days: {
           monday: { lessons: [[1, "PLAN MUST NOT WIN", "000"]], hours: [] },
           tuesday: { lessons: [[1, "PLAN ONLY", "100"]], hours: [] },
+          wednesday: { lessons: [[1, "Математика", "245"]], hours: [] },
         },
       })).run();
     const state = { afterLesson: "done", items: [item, { ...item, date: saturday.date }, { ...item, group: "OTHER" },
@@ -309,7 +310,7 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
     const storeHomework = state => db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('homework:100',?)").bind(JSON.stringify(state)).run();
     await storeHomework(state);
     const meters = worker => worker.fetch("http://local/test/meters").then(response => response.json());
-    const call = (id = owner) => main.fetch("http://local/app/api/bootstrap?user_id=200", {
+    const call = (id = owner, v1 = false) => main.fetch("http://local/app/api/bootstrap?user_id=200" + (v1 ? "&v=1" : ""), {
       method: "POST", headers: { authorization: signed(id) }, body: JSON.stringify({ user_id: 200 }),
     });
     const personalCall = (id, secret = shared) => personal.fetch("http://local/miniapp/bootstrap", {
@@ -337,6 +338,20 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
     assert.equal(personalCost.sql, 30);
     assert.ok(personalCost.reads <= 2000, JSON.stringify(personalCost));
     console.log("Mini App D1, ten opens:", JSON.stringify({ main: mainCost, personal: personalCost }));
+    for (let i = 0; i !== 10; i++) {
+      const response = await call(owner, true);
+      assert.equal(response.status, 200);
+      const data = await response.json();
+      const dates = [{ date, preliminary: false }, { date: "2026-12-09", preliminary: true }];
+      assert.deepEqual(data.subjects.find(subject => subject.label === item.subject).dates, dates);
+      assert.deepEqual(data.homework[0].dates, dates);
+    }
+    const v1Cost = (after, before) => Object.fromEntries(Object.keys(before).map(key => [key, after[key] - before[key]]));
+    const v1Main = v1Cost(await meters(main), mainCost), v1Personal = v1Cost(await meters(personal), personalCost);
+    assert.deepEqual(v1Main, { sql: 0, reads: 0, writes: 0 });
+    assert.equal(v1Personal.sql, 30);
+    assert.equal(v1Personal.writes, 0);
+    console.log("Mini App v1 D1, ten opens:", JSON.stringify({ main: v1Main, personal: v1Personal }));
     assert.equal(await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value"), JSON.stringify(state));
     assert.equal((await personalCall(owner, "wrong")).status, 403);
     assert.equal((await personalCall(200)).status, 403);
