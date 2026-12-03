@@ -101,20 +101,19 @@ strong { display: block; font-weight: 650; overflow-wrap: anywhere }
   font-size: .7rem; font-weight: 600; color: var(--hint); text-align: center; transition: color .15s }
 #island svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
 #island [aria-current="page"] { color: var(--link) }
-.glider { position: absolute; top: 5px; bottom: 5px; left: 0; border-radius: 21px; background: var(--soft); transition: transform .22s cubic-bezier(.3,.7,.2,1), width .22s }
+.glider { position: absolute; top: 5px; bottom: 5px; left: 0; border-radius: 21px; background: var(--soft); will-change: transform; transition: transform .18s cubic-bezier(.2,.8,.2,1) }
 #island.dragging .glider { transition: none; background: color-mix(in srgb, var(--accent) 24%, transparent) }
-#island.dragging button { transform: scale(.97) }
+body.typing #island { display: none }
 
 .strip { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -14px 6px; padding: 2px 14px 6px; scroll-snap-type: x proximity }
 .strip::-webkit-scrollbar { display: none }
 .strip-day { flex: none; width: 48px; height: 56px; border-radius: 14px; display: grid; place-content: center; text-align: center; background: var(--surface); scroll-snap-align: center; position: relative }
 .strip-day small { font-size: .68rem; font-weight: 650; text-transform: uppercase; color: var(--hint); line-height: 1.1 }
 .strip-day b { font-size: 1.1rem; line-height: 1.15 }
-.strip-day.busy::after { content: ""; position: absolute; bottom: 6px; left: 50%; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--hint); opacity: .6 }
 .strip-day.today { box-shadow: inset 0 0 0 2px var(--accent) }
 .strip-day.selected { background: var(--accent); color: var(--on-accent) }
 .strip-day.selected small { color: inherit; opacity: .85 }
-.strip-day.selected::after { background: currentColor }
+.strip-day.gone:not(.selected) { opacity: .5 }
 .day-title { display: flex; align-items: center; gap: 8px; margin: 10px 4px 8px }
 .day-title h2 { margin: 0; flex: 1; text-transform: none; letter-spacing: 0; font-size: 1rem; color: var(--text) }
 .jump { display: block; width: 100%; margin-top: 6px }
@@ -146,8 +145,6 @@ button.task { display: block; width: 100% }
 .thumb-number { color: var(--hint); font-weight: 650 }
 .file { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 12px; background: color-mix(in srgb, var(--hint) 10%, transparent) }
 .file-name { overflow-wrap: anywhere }
-.viewer { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: rgb(0 0 0 / .88); padding: 12px }
-.viewer img { max-width: 100%; max-height: 100%; object-fit: contain }
 
 .segmented { display: flex; gap: 4px; padding: 4px; border-radius: 14px; background: var(--surface); margin-bottom: 4px }
 .segmented button { flex: 1; padding: 8px 6px; border-radius: 10px; text-align: center; font-size: .88rem; font-weight: 600; color: var(--hint) }
@@ -172,3 +169,25 @@ button.task { display: block; width: 100% }
 #progress { height: 2px; margin-bottom: 8px; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 55% 100%; background-repeat: no-repeat; animation: move 1.2s linear infinite }
 @keyframes move { from { background-position: -65% } to { background-position: 165% } }
 @media (prefers-reduced-motion: reduce) { #progress { animation: none; background-size: 100% 100% } .day-head::after, .fold-head::after, .glider, .switch, .switch::after { transition: none } }
+
+.date-chips, .subject-chips { display: flex; flex-wrap: wrap; gap: 6px }
+.date-chip { display: grid; padding: 7px 12px; border-radius: 12px; background: color-mix(in srgb, var(--hint) 12%, transparent); font-size: .9rem; text-align: center }
+.date-chip small { font-size: .7rem; color: var(--hint) }
+.date-chip.on { background: var(--accent); color: var(--on-accent) }
+.date-chip.on small { color: inherit; opacity: .85 }
+.chip-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; margin-bottom: 6px }
+.grid-chip { padding: 10px 6px; border-radius: 12px; background: var(--surface); text-align: center; font-weight: 600; font-size: .9rem; overflow-wrap: anywhere }
+.grid-chip.on { background: var(--accent); color: var(--on-accent) }
+.letter { padding: 8px 16px 2px; font-size: .75rem; font-weight: 700; color: var(--link) }
+.result + .letter { border-top: 1px solid var(--line) }
+.thumb { position: relative }
+.thumb-x { position: absolute; top: 4px; right: 4px; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: .7rem; background: rgb(0 0 0 / .55); color: #fff }
+.file { justify-content: space-between }
+.file-open { display: flex; gap: 8px; align-items: center; flex: 1; min-width: 0; text-align: left }
+.file-x { flex: none; padding: 2px 8px; color: var(--warn); font-weight: 600 }
+.viewer { position: fixed; inset: 0; z-index: 20; display: grid; grid-template-rows: auto 1fr auto; background: #000; color: #fff;
+  padding: calc(10px + var(--tg-safe-area-inset-top, 0px) + var(--tg-content-safe-area-inset-top, 0px)) 12px calc(12px + var(--tg-safe-area-inset-bottom, 0px) + env(safe-area-inset-bottom, 0px)); touch-action: pan-x pan-y }
+.viewer img { width: 100%; height: 100%; object-fit: contain; min-height: 0 }
+.viewer-top, .viewer-bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 4px }
+.viewer-close, .viewer-step { width: 40px; height: 40px; border-radius: 50%; background: rgb(255 255 255 / .14); color: #fff; text-align: center; font-size: 1.2rem }
+.viewer-bottom .danger { margin-left: auto; background: rgb(255 255 255 / .12); color: #ff9b8a }

@@ -87,6 +87,11 @@ export function roomLabel(room) {
   return clean(room);
 }
 
+// One PDF cell may list several rooms: "208, 312" or "30а / 126".
+export function splitRooms(room) {
+  return clean(room).split(/\s*[,/;]\s*/u).filter(Boolean);
+}
+
 function lessons(schedule) {
   return scheduleViewTimeline(schedule).filter(event => event.type === "lesson");
 }
@@ -202,11 +207,11 @@ function freeRooms(entries, time) {
   const rooms = new Map();
   let first = null, last = null;
   for (const { schedule } of entries) for (const lesson of lessons(schedule)) for (const variant of lesson.variants ?? []) {
-    const room = roomLabel(variant.room);
-    if (!room) continue;
-    const slots = rooms.get(room) ?? [];
-    slots.push([lesson.start, lesson.end]);
-    rooms.set(room, slots);
+    for (const room of splitRooms(variant.room)) {
+      const slots = rooms.get(room) ?? [];
+      slots.push([lesson.start, lesson.end]);
+      rooms.set(room, slots);
+    }
     if (!first || lesson.start < first) first = lesson.start;
     if (!last || lesson.end > last) last = lesson.end;
   }
@@ -237,7 +242,7 @@ async function listView(store, kind, now) {
     const names = variants.map(variant => variant.teacher);
     return { ok: true, status: "ready", kind, date, items: teacherIndex(names).items.slice(0, MAX_ITEMS).map(({ id, label }) => ({ id, label })) };
   }
-  const rooms = new Set(variants.map(variant => roomLabel(variant.room)));
+  const rooms = new Set(variants.flatMap(variant => splitRooms(variant.room)));
   rooms.delete("");
   const items = [...rooms].sort((a, b) => (Number.parseInt(a, 10) || 9999) - (Number.parseInt(b, 10) || 9999) || a.localeCompare(b, "ru"))
     .slice(0, MAX_ITEMS).map(room => ({ id: room, label: room }));
@@ -294,10 +299,10 @@ export async function directoryView(store, userId, query = {}, now = new Date())
   const room = roomLabel(id);
   const roomKey = fold(room);
   const { published, byDate } = await sources(store, span.start, span.end,
-    '"room":' + JSON.stringify(room), "," + JSON.stringify(room) + "]");
+    room.length >= 3 ? room : "", room.length >= 3 ? room : "");
   const days = dates(span.start, span.end).map(date => {
     const entries = byDate.get(date) ?? [];
-    return { ...dayShell(date, entries, published), events: matchingEvents(entries, variant => fold(variant.room) === roomKey) };
+    return { ...dayShell(date, entries, published), events: matchingEvents(entries, variant => splitRooms(variant.room).some(part => fold(part) === roomKey)) };
   });
   return { ...base, status: "ready", id: room, label: room, days };
 }

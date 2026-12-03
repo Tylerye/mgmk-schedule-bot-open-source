@@ -25,16 +25,18 @@ const languages = {
     active: n => n + " " + ruCount(n, "задание", "задания", "заданий"),
     dueToday: "ДЗ на этот день", upcomingEmpty: "Ближайших заданий нет", emptyHomework: "Пока нет заданий",
     past: "Прошедшие", pastHint: "Срок прошел, но они не отмечены выполненными",
-    done: "Выполненные", datePending: "Без даты", tentative: "дата по плану",
+    done: "Выполненные", datePending: "Без даты", tentative: "по плану",
     attachments: "Вложения", photos: n => n + " фото", files: n => n + " " + ruCount(n, "файл", "файла", "файлов"),
-    add: "Добавить", newTask: "Новое задание", task: "Задание", subject: "Предмет", date: "Срок", noDate: "без даты",
+    add: "Добавить", newTask: "Новое задание", task: "Задание", subject: "Предмет", date: "Срок", noDate: "Без даты",
     text: "Что задали", save: "Сохранить", saved: "Сохранено", markDone: "Выполнено", reopenTask: "Вернуть в активные",
-    move: "Перенести", remove: "Удалить", sure: "Точно удалить?", addPhoto: "Фото", addFile: "Файл",
-    clearMedia: "Удалить вложения", sureMedia: "Точно удалить все вложения?", uploading: "Отправляем…",
+    remove: "Удалить", sure: "Точно удалить?", addPhoto: "Фото", addFile: "Файл",
+    clearMedia: "Удалить все вложения", sureMedia: "Точно удалить все?", uploading: (i, n) => "Отправляем " + i + " из " + n + "…",
     tooBig: "Файл слишком большой", badType: "Такой файл не подойдет", limit: "Больше вложений добавить нельзя",
     failed: "Не получилось. Попробуй еще раз", textFirst: "Сначала напиши текст задания", needSubject: "Выбери предмет",
-    viewInChat: "Файл есть в чате с ботом", open: "Открыть",
+    fileInChat: "Этот файл можно открыть в чате с ботом", dropSoon: "Удаление по одному появится после обновления бота",
     uploadBusy: "Проверь фото в чате с ботом и обнови ДЗ. Новую попытку можно через пару минут",
+    cut: n => "Лишние не добавлены: осталось место для " + n,
+    removePhoto: "Удалить фото", sureOne: "Точно удалить это фото?",
     groups: "Группы", teachers: "Преподаватели", rooms: "Кабинеты", search: "Поиск",
     freeNow: "Свободны сейчас", freeAt: time => "Свободны на паре в " + time, freeUntil: time => "до " + time,
     freeAll: "весь день", noClasses: "Сегодня пар нет", classesOver: "Пары закончились",
@@ -43,7 +45,7 @@ const languages = {
     group: "Группа", language: "Язык", notifications: "Уведомления", sound: "Со звуком",
     changes: "Сообщать об изменениях", autoPin: "Закреплять расписание", paused: "Пауза рассылки",
     afterLesson: "ДЗ после урока", keep: "Оставлять", markDoneMode: "Отмечать", deleteMode: "Удалять",
-    change: "Сменить", choose: "Выбери группу", week: "Неделя" },
+    change: "Сменить", choose: "Выбери группу", gym: "Спортзал", floor: n => n + " этаж", other: "Другие" },
   en: { schedule: "Timetable", homework: "Homework", find: "Find", profile: "Profile", loading: "Loading the timetable…",
     offline: "We’ll refresh when you’re back online", busy: "Too many requests. Try again later",
     reopen: "Close the app and reopen it from the bot menu", test: "The app is still in testing",
@@ -58,16 +60,18 @@ const languages = {
     active: n => n + (n === 1 ? " task" : " tasks"),
     dueToday: "Homework for this day", upcomingEmpty: "Nothing due soon", emptyHomework: "No homework yet",
     past: "Overdue", pastHint: "The date has passed, but they aren’t marked done",
-    done: "Completed", datePending: "Date pending", tentative: "tentative date",
+    done: "Completed", datePending: "Date pending", tentative: "planned",
     attachments: "Attachments", photos: n => n + (n === 1 ? " photo" : " photos"), files: n => n + (n === 1 ? " file" : " files"),
-    add: "Add", newTask: "New task", task: "Task", subject: "Subject", date: "Due", noDate: "no date",
+    add: "Add", newTask: "New task", task: "Task", subject: "Subject", date: "Due", noDate: "No date",
     text: "Task", save: "Save", saved: "Saved", markDone: "Done", reopenTask: "Mark as active",
-    move: "Move", remove: "Delete", sure: "Delete for sure?", addPhoto: "Photo", addFile: "File",
-    clearMedia: "Remove attachments", sureMedia: "Remove all attachments?", uploading: "Uploading…",
+    remove: "Delete", sure: "Delete for sure?", addPhoto: "Photo", addFile: "File",
+    clearMedia: "Remove all attachments", sureMedia: "Remove them all?", uploading: (i, n) => "Uploading " + i + " of " + n + "…",
     tooBig: "The file is too large", badType: "This file type isn’t supported", limit: "No more attachments allowed",
     failed: "That didn’t work. Try again", textFirst: "Write the task text first", needSubject: "Choose a subject",
-    viewInChat: "The file is in the bot chat", open: "Open",
+    fileInChat: "You can open this file in the bot chat", dropSoon: "Removing one attachment arrives with the next bot update",
     uploadBusy: "Check the bot chat and refresh homework. You can retry in a couple of minutes",
+    cut: n => "Extra files skipped: room left for " + n,
+    removePhoto: "Delete photo", sureOne: "Delete this photo?",
     groups: "Groups", teachers: "Teachers", rooms: "Rooms", search: "Search",
     freeNow: "Free now", freeAt: time => "Free for the class at " + time, freeUntil: time => "until " + time,
     freeAll: "all day", noClasses: "No classes today", classesOver: "Classes are over",
@@ -76,11 +80,11 @@ const languages = {
     group: "Group", language: "Language", notifications: "Notifications", sound: "With sound",
     changes: "Notify about changes", autoPin: "Pin the timetable", paused: "Pause delivery",
     afterLesson: "Homework after class", keep: "Keep", markDoneMode: "Mark done", deleteMode: "Delete",
-    change: "Change", choose: "Choose a group", week: "Week" },
+    change: "Change", choose: "Choose a group", gym: "Gym", floor: n => "Floor " + n, other: "Other" },
 };
 let lang = webApp?.initDataUnsafe?.user?.language_code?.startsWith("en") ? "en" : "ru";
 let data, tab = "schedule", day = null, open = { past: false, done: false }, inFlight = false, notice = "loading";
-let sheet = null, flash = null, pending = null, confirm = null;
+let sheet = null, flash = null, pending = null, confirm = null, picker = false, viewer = null;
 const find = { kind: "group", query: "", lists: {}, detail: null, day: null, loading: false, error: null };
 const words = () => languages[lang];
 const tabNames = ["schedule", "homework", "find", "profile"];
@@ -103,11 +107,20 @@ const dayDiff = (from, to) => Math.round((noon(to) - noon(from)) / 86400000);
 const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
 const longDate = date => format({ weekday: "long", day: "numeric", month: "long" }).format(noon(date));
+const shortDate = date => format({ weekday: "short", day: "numeric", month: "short" }).format(noon(date)).replaceAll(".", "");
 const today = () => dateKey.format(new Date());
 const lessonsOf = item => item?.events.filter(event => event.type === "lesson") ?? [];
 const haptic = kind => { try { if (atLeast("6.1")) kind === "select" ? webApp.HapticFeedback.selectionChanged()
   : webApp.HapticFeedback.notificationOccurred(kind); } catch { /* Desktop has no haptics. */ } };
 const fold = value => String(value ?? "").normalize("NFKC").toLowerCase().replaceAll("ё", "е").replace(/[\s.]+/gu, " ").trim();
+// PDF cells print "Захарчук ДД", "Захарчук Д Д" or "Захарчук Д.Д."; show one form.
+// Display only: snapshots keep the source text so hashes never change.
+const person = raw => {
+  const match = /^(\p{Lu}[\p{L}'’-]+)\s*(\p{Lu})\.?\s*(\p{Lu})?\.?$/u.exec(String(raw ?? "").trim());
+  return match ? match[1] + " " + match[2] + "." + (match[3] ? match[3] + "." : "") : String(raw ?? "");
+};
+const roomName = raw => /^СЗ\b|^СЗ-?$/iu.test(String(raw ?? "").trim())
+  ? words().gym + String(raw).replace(/^СЗ-?/iu, " ").trimEnd() : String(raw ?? "");
 
 function relativeDate(date) {
   if (!date) return words().datePending;
@@ -123,19 +136,33 @@ function notes(item, parent) {
 function lessonBody(event, parent) {
   for (const variant of [event, ...(event.variants ?? [])]) {
     parent.append(make("strong", [variant.subject, variant.subgroup].filter(Boolean).join(" · ")));
-    const meta = [variant.room, variant.teacher].filter(Boolean).join(" · ");
+    const meta = [roomName(variant.room), person(variant.teacher)].filter(Boolean).join(" · ");
     if (meta) parent.append(make("p", meta, "meta"));
   }
   if (event.groups?.length) parent.append(make("p", event.groups.join(", "), "meta groups"));
 }
 
+// Breaks, the information hour and lunch in a row read as one pause.
+function gaps(events) {
+  const result = [];
+  for (const event of events) {
+    const last = result.at(-1);
+    if (event.type !== "lesson" && last?.type === "gap" && last.end === event.start) {
+      last.end = event.end;
+      last.parts.push(event);
+    } else result.push(event.type === "lesson" ? event : { type: "gap", start: event.start, end: event.end, parts: [event] });
+  }
+  return result;
+}
+
 function timeline(item, parent, time) {
   const list = make("div", null, "timeline");
-  for (const event of item.events) {
-    const span = event.start && event.end ? minutes(event.end) - minutes(event.start) : 0;
-    if (event.type !== "lesson") {
-      const label = event.subject || words()[event.type] || words().break;
-      list.append(make("p", label + (span > 0 ? " · " + span + " " + words().min : ""), "gap " + event.type));
+  for (const event of gaps(item.events)) {
+    if (event.type === "gap") {
+      const labels = [...new Set(event.parts.map(part => part.subject || words()[part.type] || words().break))];
+      const span = event.start && event.end ? minutes(event.end) - minutes(event.start) : 0;
+      const lunch = event.parts.some(part => part.type === "lunch");
+      list.append(make("p", labels.join(" · ") + (span > 0 ? " · " + span + " " + words().min : ""), "gap" + (lunch ? " lunch" : "")));
       continue;
     }
     const past = time && event.end && event.end <= time;
@@ -198,7 +225,7 @@ function strip(days, selected, choose) {
   const row = make("div", null, "strip");
   for (const item of days) {
     const chipButton = button(null, "strip-day" + (item.date === selected ? " selected" : "") + (item.date === today() ? " today" : "")
-      + (lessonsOf(item).length ? " busy" : ""), () => choose(item.date));
+      + (item.date < today() ? " gone" : ""), () => choose(item.date));
     chipButton.append(make("small", format({ weekday: "short" }).format(noon(item.date)).replace(".", "")),
       make("b", format({ day: "numeric" }).format(noon(item.date))));
     if (item.date === selected) chipButton.setAttribute("aria-current", "date");
@@ -232,10 +259,7 @@ function homeworkTeaser(date, parent) {
   parent.append(card);
 }
 
-function scheduleDays() {
-  return [...data.week.days].sort((a, b) => a.date.localeCompare(b.date));
-}
-
+const scheduleDays = () => [...data.week.days].sort((a, b) => a.date.localeCompare(b.date));
 function selectDay(date) {
   day = date;
   haptic("select");
@@ -249,7 +273,8 @@ function renderSchedule() {
 }
 
 // Homework ------------------------------------------------------------------
-const findTask = id => data.homework.find(item => item.id === id);
+const findTask = id => id == null ? null : data?.homework.find(item => item.id === id);
+const photosOf = item => (item?.media ?? []).filter(file => file.type === "photo");
 function homeworkCard(item) {
   const card = v1() && item.id ? button(null, "task", () => openSheet(item.id)) : make("article", null, "task");
   const head = make("div", null, "task-head");
@@ -257,8 +282,7 @@ function homeworkCard(item) {
   if (item.preliminary) head.append(chip(words().tentative, "plan"));
   card.append(head);
   if (item.text) card.append(make("p", item.text, "text"));
-  const media = Array.isArray(item.media) ? { photos: item.media.filter(file => file.type === "photo").length,
-    files: item.media.filter(file => file.type !== "photo").length } : item.media ?? {};
+  const media = Array.isArray(item.media) ? { photos: photosOf(item).length, files: item.media.length - photosOf(item).length } : item.media ?? {};
   if (media.photos || media.files) {
     const counts = [media.photos && words().photos(media.photos), media.files && words().files(media.files)].filter(Boolean);
     card.append(make("p", words().attachments + " · " + counts.join(", "), "meta clip"));
@@ -271,7 +295,7 @@ function homeworkGroups(items, parent) {
   for (const item of items) {
     if (date !== item.date) {
       date = item.date;
-      parent.append(make("h2", relativeDate(date), item.date === today() ? "due" : null));
+      parent.append(make("h2", relativeDate(date)));
     }
     parent.append(homeworkCard(item));
   }
@@ -304,7 +328,7 @@ function renderHomework() {
 }
 
 function openSheet(id) {
-  sheet = { id, draft: null };
+  sheet = { id, draft: null, files: [] };
   confirm = null;
   flash = null;
   render();
@@ -312,63 +336,112 @@ function openSheet(id) {
 }
 
 function field(label, control) {
-  const wrap = make("label", null, "field");
+  const wrap = make("div", null, "field");
   wrap.append(make("span", label, "meta"), control);
   return wrap;
+}
+
+// Own date chips instead of the system picker; only dates the bot accepts.
+function dateChips(options, current, choose, disabled) {
+  const row = make("div", null, "date-chips");
+  for (const option of options) {
+    const item = button(null, "date-chip" + (option.value === current ? " on" : ""), () => choose(option.value));
+    item.append(make("b", option.label));
+    if (option.hint) item.append(make("small", option.hint));
+    item.setAttribute("aria-pressed", String(option.value === current));
+    item.disabled = disabled;
+    row.append(item);
+  }
+  return row;
+}
+
+function dateLabel(date) {
+  const shift = dayDiff(today(), date);
+  return shift === 0 ? words().today : shift === 1 ? words().tomorrow : capital(shortDate(date));
+}
+
+function pickFiles(kind, multiple, onPick) {
+  const input = make("input");
+  input.type = "file";
+  input.multiple = multiple;
+  input.accept = kind === "p" ? "image/jpeg,image/png,image/webp,image/heic" : ".pdf,.docx,.xlsx,.pptx,.txt";
+  input.addEventListener("change", () => onPick([...input.files]));
+  input.click();
+}
+
+function localFiles(files, parent, busy) {
+  if (!files.length) return;
+  const grid = make("div", null, "thumbs");
+  files.forEach((entry, index) => {
+    const tile = button(null, entry.kind === "p" ? "thumb" : "file", () => { files.splice(index, 1); render(); });
+    tile.disabled = busy;
+    if (entry.kind === "p") {
+      const image = make("img");
+      image.alt = entry.file.name;
+      entry.url ??= URL.createObjectURL(entry.file);
+      image.src = entry.url;
+      tile.append(image, make("span", "✕", "thumb-x"));
+    } else tile.append(make("span", "📄", "file-icon"), make("span", entry.file.name, "file-name"), make("span", "✕", "file-x"));
+    grid.append(tile);
+  });
+  parent.append(grid);
 }
 
 function renderSheet() {
   const isNew = sheet.id === "new", item = isNew ? null : findTask(sheet.id);
   if (!isNew && !item) { sheet = null; renderHomework(); return; }
+  const busy = Boolean(pending);
   const form = make("section", null, "sheet");
-  let subject;
   if (isNew) {
-    subject = make("select");
-    subject.append(new Option("—", ""));
-    for (const entry of data.subjects ?? []) subject.append(new Option(entry.label, entry.key));
-    if (sheet.subject) subject.value = sheet.subject;
-    subject.addEventListener("change", () => { sheet.subject = subject.value; sheet.date = undefined; render(); });
-    form.append(field(words().subject, subject));
+    const subjects = make("div", null, "subject-chips");
+    for (const entry of data.subjects ?? []) {
+      const option = button(entry.label, "date-chip" + (entry.key === sheet.subject ? " on" : ""), () => {
+        sheet.subject = entry.key;
+        sheet.date = undefined;
+        haptic("select");
+        render();
+      });
+      option.disabled = busy;
+      subjects.append(option);
+    }
+    form.append(field(words().subject, subjects));
   } else {
     const head = make("div", null, "task-head");
     head.append(make("strong", item.subject));
     if (item.done) head.append(chip(words().done, "done"));
-    form.append(head, make("p", relativeDate(item.date), "meta"));
+    form.append(head, make("p", relativeDate(item.date) + (item.preliminary ? " · " + words().tentative : ""), "meta"));
   }
   const text = make("textarea");
   text.maxLength = 1000;
-  text.rows = 5;
+  text.rows = 4;
   text.value = sheet.draft ?? item?.text ?? "";
+  text.disabled = busy;
   text.addEventListener("input", () => { sheet.draft = text.value; });
   form.append(field(words().text, text));
-  // The bot accepts only the next lesson dates of the subject; offer just those.
-  const date = make("select");
-  const allowed = isNew ? (data.subjects ?? []).find(entry => entry.key === subject.value)?.dates ?? [] : item.dates ?? [];
-  const option = (value, label) => date.append(new Option(label, value));
-  if (isNew) option("", words().noDate);
-  else if (item.date && !allowed.some(entry => entry.date === item.date)) option(item.date, relativeDate(item.date));
-  else if (!item.date) option("", words().datePending);
-  for (const entry of allowed) option(entry.date, relativeDate(entry.date) + (entry.preliminary ? " · " + words().tentative : ""));
-  date.value = sheet.date ?? item?.date ?? "";
-  if (date.selectedIndex < 0) date.selectedIndex = 0;
-  date.disabled = !isNew && (item.done || !allowed.length);
-  date.addEventListener("change", () => { sheet.date = date.value; });
-  if (isNew ? subject.value : !item.done) form.append(field(words().date, date));
+
+  const allowed = isNew ? (data.subjects ?? []).find(entry => entry.key === sheet.subject)?.dates ?? [] : item.dates ?? [];
+  const options = allowed.map(entry => ({ value: entry.date, label: dateLabel(entry.date), hint: entry.preliminary ? words().tentative : null }));
+  if (isNew) options.unshift({ value: "", label: words().noDate });
+  else if (item.date && !allowed.some(entry => entry.date === item.date))
+    options.unshift({ value: item.date, label: dateLabel(item.date), hint: item.preliminary ? words().tentative : null });
+  const current = sheet.date ?? item?.date ?? "";
+  if ((isNew && sheet.subject) || (!isNew && !item.done && options.length > 1))
+    form.append(field(words().date, dateChips(options, current, value => { sheet.date = value; haptic("select"); render(); }, busy)));
+
+  if (isNew) {
+    const box = make("div", null, "media");
+    box.append(make("span", words().attachments, "meta"));
+    localFiles(sheet.files, box, busy);
+    const row = make("div", null, "actions");
+    const add = kind => pickFiles(kind, true, files => { sheet.files.push(...files.map(file => ({ file, kind }))); render(); });
+    row.append(button("+ " + words().addPhoto, "secondary", () => add("p")), button("+ " + words().addFile, "secondary", () => add("d")));
+    for (const control of row.querySelectorAll("button")) control.disabled = busy;
+    box.append(row);
+    form.append(box);
+  }
+
   const actions = make("div", null, "actions");
-  const busy = Boolean(pending);
-  actions.append(button(words().save, "primary", () => {
-    const value = text.value.trim();
-    if (!value) return say(words().textFirst);
-    if (isNew) {
-      if (!subject.value) return say(words().needSubject);
-      return act({ action: "hw:add", subject: subject.value, date: date.value || null, text: value }, () => { sheet = null; });
-    }
-    const steps = [];
-    if (value !== item.text) steps.push({ action: "hw:set", id: item.id, text: value });
-    if (date.value && date.value !== item.date) steps.push({ action: "hw:move:" + item.id + ":" + date.value });
-    if (!steps.length) { sheet = null; return render(); }
-    return actSeries(steps, () => { sheet = { id: item.id, draft: null }; flash = words().saved; });
-  }));
+  actions.append(button(words().save, "primary", () => save(isNew, item, text.value.trim())));
   if (!isNew) {
     actions.append(button(item.done ? words().reopenTask : words().markDone, "secondary",
       () => act({ action: (item.done ? "hw:reopen:" : "hw:done:") + item.id })));
@@ -379,9 +452,29 @@ function renderSheet() {
   }
   for (const control of actions.querySelectorAll("button")) control.disabled = busy;
   form.append(actions);
+  if (pending?.total) form.append(make("p", words().uploading(pending.index, pending.total), "meta"));
   if (flash) form.append(make("p", flash, "flash"));
   if (!isNew) form.append(attachments(item, busy));
   content.append(form);
+}
+
+async function save(isNew, item, value) {
+  if (!value) return say(words().textFirst);
+  if (isNew) {
+    if (!sheet.subject) return say(words().needSubject);
+    const before = new Set(data.homework.map(entry => entry.id));
+    const files = sheet.files;
+    return act({ action: "hw:add", subject: sheet.subject, date: sheet.date || null, text: value }, async () => {
+      const created = data.homework.find(entry => !before.has(entry.id));
+      sheet = created ? { id: created.id, draft: null, files: [] } : null;
+      if (created && files.length) await uploadAll(created, files);
+    });
+  }
+  const steps = [];
+  if (value !== item.text) steps.push({ action: "hw:set", id: item.id, text: value });
+  if (sheet.date && sheet.date !== item.date) steps.push({ action: "hw:move:" + item.id + ":" + sheet.date });
+  if (!steps.length) { sheet = null; return render(); }
+  return actSeries(steps, () => { sheet = { id: item.id, draft: null, files: [] }; flash = words().saved; });
 }
 
 // Attachments: never file_id on the client; bytes come through our Worker.
@@ -402,44 +495,41 @@ function attachments(item, busy) {
   // Every preview is a request against the 20/min Mini App limit: load four,
   // the rest on tap (cached for the session once opened).
   let previews = 0;
-  for (const file of item.media ?? []) {
-    if (file.type === "photo") {
-      const tile = button(null, "thumb", () => viewPhoto(item, file.index));
-      const image = make("img");
-      image.alt = words().addPhoto + " " + (file.index + 1);
-      image.decoding = "async";
-      tile.append(image);
-      if (previews++ < 4 || photoUrls.has(item.id + ":" + file.index))
-        photoUrl(item, file.index).then(url => { image.src = url; }).catch(() => tile.classList.add("broken"));
-      else tile.append(make("span", String(file.index + 1), "thumb-number"));
-      grid.append(tile);
-    } else {
-      const tile = button(null, "file", () => openFile(item, file));
-      tile.append(make("span", "📄", "file-icon"), make("span", file.name ?? words().files(1), "file-name"));
-      grid.append(tile);
-    }
+  for (const [position, file] of photosOf(item).entries()) {
+    const tile = button(null, "thumb", () => openViewer(item.id, position));
+    const image = make("img");
+    image.alt = "";
+    tile.setAttribute("aria-label", words().addPhoto + " " + (position + 1));
+    image.decoding = "async";
+    tile.append(image);
+    if (previews++ < 4 || photoUrls.has(item.id + ":" + file.index))
+      photoUrl(item, file.index).then(url => { image.src = url; }).catch(() => tile.classList.add("broken"));
+    else tile.append(make("span", String(position + 1), "thumb-number"));
+    grid.append(tile);
+  }
+  for (const file of (item.media ?? []).filter(entry => entry.type !== "photo")) {
+    const row = make("div", null, "file");
+    const openButton = button(null, "file-open", () => openFile(item, file));
+    openButton.append(make("span", "📄", "file-icon"), make("span", file.name ?? words().files(1), "file-name"));
+    const drop = button(confirm === "file:" + file.index ? words().sure : "✕", "file-x", () => {
+      if (confirm !== "file:" + file.index) { confirm = "file:" + file.index; return render(); }
+      dropMedia(item, file.index);
+    });
+    drop.disabled = busy;
+    row.append(openButton, drop);
+    grid.append(row);
   }
   if (grid.childElementCount) box.append(grid);
   const limits = data.mediaLimits ?? { p: 15, d: 5 };
-  const photos = (item.media ?? []).filter(file => file.type === "photo").length, files = (item.media ?? []).length - photos;
+  const photos = photosOf(item).length, files = (item.media ?? []).length - photos;
   const row = make("div", null, "actions");
-  const pick = (accept, kind) => {
-    const input = make("input");
-    input.type = "file";
-    input.accept = accept;
-    input.hidden = true;
-    input.addEventListener("change", () => { if (input.files[0]) upload(item, input.files[0], kind); });
-    return input;
+  const add = (label, kind, room) => {
+    const control = button("+ " + label, "secondary", () => pickFiles(kind, true, list => uploadAll(item, list.map(file => ({ file, kind })))));
+    control.disabled = busy || room <= 0;
+    row.append(control);
   };
-  const photoInput = pick("image/jpeg,image/png,image/webp,image/heic", "p");
-  const fileInput = pick(".pdf,.docx,.xlsx,.pptx,.txt", "d");
-  const add = (label, input, allowed) => {
-    const control = button("+ " + label, "secondary", () => input.click());
-    control.disabled = busy || !allowed;
-    row.append(control, input);
-  };
-  add(words().addPhoto, photoInput, photos < limits.p);
-  add(words().addFile, fileInput, files < limits.d);
+  add(words().addPhoto, "p", limits.p - photos);
+  add(words().addFile, "d", limits.d - files);
   if ((item.media ?? []).length && item.text) {
     const clear = button(confirm === "media" ? words().sureMedia : words().clearMedia, "danger", () => {
       if (confirm !== "media") { confirm = "media"; return render(); }
@@ -449,31 +539,22 @@ function attachments(item, busy) {
     row.append(clear);
   }
   box.append(row);
-  if (pending === "upload") box.append(make("p", words().uploading, "meta"));
   return box;
 }
 
-async function viewPhoto(item, index) {
-  const layer = button(null, "viewer", () => layer.remove());
-  const image = make("img");
-  image.alt = "";
-  layer.append(image);
-  document.body.append(layer);
-  try { image.src = await photoUrl(item, index); } catch { layer.remove(); say(words().failed); }
+function dropMedia(item, index) {
+  return act({ action: "hw:dropmedia:" + item.id + ":" + index }, () => {
+    for (const key of [...photoUrls.keys()].filter(key => key.startsWith(item.id + ":"))) photoUrls.delete(key);
+  }, { badRequest: words().dropSoon });
 }
 
+// Documents open through a short-lived link that Telegram downloads itself.
 async function openFile(item, file) {
   try {
-    const response = await api("file", { itemId: String(item.id), index: file.index }, { raw: true });
-    const url = URL.createObjectURL(await response.blob());
-    const link = make("a");
-    link.href = url;
-    link.download = file.name ?? "file";
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  } catch { say(words().viewInChat); }
+    const { url } = await api("file-link", { itemId: String(item.id), index: file.index });
+    if (atLeast("8.0") && webApp.downloadFile) webApp.downloadFile({ url, file_name: file.name ?? "file" });
+    else webApp?.openLink?.(url);
+  } catch { say(words().fileInChat); }
 }
 
 // Long side ~2000 px, JPEG 0.85: phone photos shrink 5-10x before upload.
@@ -492,25 +573,105 @@ async function compress(file) {
   } catch { return file; }
 }
 
-async function upload(item, original, kind) {
-  if (pending) return;
-  pending = "upload";
-  render();
+// Files go one by one: the server admits a single upload per user at a time.
+async function uploadAll(item, entries) {
+  if (pending && !pending.chain) return;
+  const limits = data.mediaLimits ?? { p: 15, d: 5 };
+  const used = { p: photosOf(item).length, d: (item.media ?? []).length - photosOf(item).length };
+  const room = { p: limits.p - used.p, d: limits.d - used.d };
+  const queue = entries.filter(entry => room[entry.kind]-- > 0);
+  const skipped = entries.length - queue.length;
+  flash = null;
   try {
-    const file = kind === "p" ? await compress(original) : original;
-    if (file.size > (kind === "p" ? 10 : 20) * 1024 * 1024) throw Object.assign(new Error("size"), { status: 413 });
-    const form = new FormData();
-    form.set("itemId", String(item.id));
-    form.set("requestId", requestId());
-    form.set("file", file, file.name);
-    accept(await api("media", null, { form }));
+    for (const [index, entry] of queue.entries()) {
+      pending = { index: index + 1, total: queue.length };
+      render();
+      const file = entry.kind === "p" ? await compress(entry.file) : entry.file;
+      if (file.size > (entry.kind === "p" ? 10 : 20) * 1024 * 1024) throw Object.assign(new Error("size"), { status: 413 });
+      const form = new FormData();
+      form.set("itemId", String(item.id));
+      form.set("requestId", requestId());
+      form.set("file", file, file.name);
+      accept(await api("media", null, { form }));
+    }
     haptic("success");
+    if (skipped) flash = words().cut(queue.length);
   } catch (error) {
     fail(error);
-    // 409 here: the previous upload is still being confirmed, or no room left.
     if (error?.status === 409 || error?.status === 502) flash = words().uploadBusy;
-  } finally { pending = null; render(); }
+  } finally {
+    for (const entry of entries) if (entry.url) URL.revokeObjectURL(entry.url);
+    pending = null;
+    render();
+  }
 }
+
+// Photo viewer: full screen, swipe sideways, swipe down or ✕ / Back to close.
+const layer = make("div", null, "viewer");
+layer.hidden = true;
+document.body.append(layer);
+let viewerSwipes = false;
+
+function openViewer(itemId, position) {
+  viewer = { itemId, position };
+  viewerSwipes = atLeast("7.7") && webApp.isVerticalSwipesEnabled;
+  if (viewerSwipes) webApp.disableVerticalSwipes();
+  confirm = null;
+  render();
+}
+
+function closeViewer() {
+  if (!viewer) return;
+  viewer = null;
+  if (viewerSwipes && atLeast("7.7")) webApp.enableVerticalSwipes();
+  viewerSwipes = false;
+  render();
+}
+
+function stepViewer(delta) {
+  const photos = photosOf(findTask(viewer?.itemId));
+  const next = viewer.position + delta;
+  if (next < 0 || next >= photos.length) return;
+  viewer.position = next;
+  confirm = null;
+  haptic("select");
+  render();
+}
+
+function renderViewer() {
+  const item = findTask(viewer?.itemId), photos = photosOf(item);
+  layer.hidden = !viewer || !photos.length;
+  if (layer.hidden) { layer.replaceChildren(); if (viewer) closeViewer(); return; }
+  viewer.position = Math.min(viewer.position, photos.length - 1);
+  const file = photos[viewer.position];
+  const top = make("div", null, "viewer-top");
+  top.append(make("span", viewer.position + 1 + " / " + photos.length), button("✕", "viewer-close", closeViewer));
+  const image = make("img");
+  image.alt = "";
+  photoUrl(item, file.index).then(url => { if (viewer?.itemId === item.id) image.src = url; }).catch(() => say(words().failed));
+  const bottom = make("div", null, "viewer-bottom");
+  if (photos.length > 1) bottom.append(button("‹", "viewer-step", () => stepViewer(-1)), button("›", "viewer-step", () => stepViewer(1)));
+  const drop = button(confirm === "photo" ? words().sureOne : words().removePhoto, "danger", () => {
+    if (confirm !== "photo") { confirm = "photo"; return render(); }
+    closeViewer();
+    dropMedia(item, file.index);
+  });
+  drop.disabled = Boolean(pending);
+  bottom.append(drop);
+  layer.replaceChildren(top, image, bottom);
+}
+
+let viewerTouch = null;
+layer.addEventListener("touchstart", event => {
+  viewerTouch = event.touches.length === 1 ? { x: event.touches[0].clientX, y: event.touches[0].clientY } : null;
+}, { passive: true });
+layer.addEventListener("touchend", event => {
+  if (!viewerTouch) return;
+  const dx = event.changedTouches[0].clientX - viewerTouch.x, dy = event.changedTouches[0].clientY - viewerTouch.y;
+  viewerTouch = null;
+  if (dy > 80 && Math.abs(dy) > Math.abs(dx)) closeViewer();
+  else if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) stepViewer(dx < 0 ? 1 : -1);
+}, { passive: true });
 
 // Profile -------------------------------------------------------------------
 function toggleRow(label, value, action) {
@@ -533,11 +694,26 @@ function segmented(options, current, choose) {
   return row;
 }
 
+function renderPicker() {
+  const list = find.lists.group;
+  if (find.error) { content.append(make("p", words()[find.error], "empty")); return; }
+  if (!list) { content.append(make("p", words().loading, "empty")); void loadList("group"); return; }
+  const grid = make("div", null, "chip-grid");
+  for (const item of list.items) {
+    const option = button(item.label, "grid-chip" + (item.id === data.group.id ? " on" : ""),
+      () => act({ action: "group:" + item.id }, () => { picker = false; }));
+    option.disabled = Boolean(pending);
+    grid.append(option);
+  }
+  content.append(grid);
+}
+
 function renderProfile() {
+  if (picker) return renderPicker();
   const card = make("section", null, "card");
   const group = make("div", null, "row");
   group.append(make("span", words().group), make("b", data.group.label));
-  if (v1()) group.append(button(words().change, "link", () => { find.picking = true; openTab("find", "group"); }));
+  if (v1()) group.append(button(words().change, "link", () => { picker = true; render(); window.scrollTo(0, 0); }));
   card.append(group);
   content.append(card);
   if (!v1()) { content.append(make("p", words().settingsSoon, "empty")); return; }
@@ -567,11 +743,7 @@ async function loadList(kind) {
 }
 
 async function openDetail(kind, item) {
-  if (find.picking && kind === "group") {
-    find.picking = false;
-    return act({ action: "group:" + item.id }, () => openTab("profile"));
-  }
-  find.detail = { kind, id: item.id, label: item.label, result: null };
+  find.detail = { kind, id: item.id, label: kind === "teacher" ? person(item.label) : kind === "room" ? roomName(item.label) : item.label, result: null };
   find.day = null;
   haptic("select");
   render();
@@ -592,11 +764,18 @@ function freeRooms(free, parent) {
   const list = make("div", null, "free-list");
   for (const room of free.rooms) {
     const tile = button(null, "free-room", () => openDetail("room", room));
-    tile.append(make("b", room.label), make("small", room.until ? words().freeUntil(room.until) : words().freeAll));
+    tile.append(make("b", roomName(room.label)), make("small", room.until ? words().freeUntil(room.until) : words().freeAll));
     list.append(tile);
   }
   if (free.rooms.length) box.append(list);
   parent.append(box);
+}
+
+const floorOf = id => /^[1-9]\d{2}/u.test(id) ? id[0] : null;
+function chipGrid(items, kind, parent) {
+  const grid = make("div", null, "chip-grid");
+  for (const item of items) grid.append(button(kind === "room" ? roomName(item.label) : item.label, "grid-chip", () => openDetail(kind, item)));
+  parent.append(grid);
 }
 
 function renderResults(parent) {
@@ -604,18 +783,36 @@ function renderResults(parent) {
   const list = find.lists[find.kind];
   if (!list) return;
   const query = fold(find.query);
-  const items = list.items.filter(item => !query || fold(item.label).includes(query) || fold(item.id).includes(query));
+  const label = item => find.kind === "teacher" ? person(item.label) : find.kind === "room" ? roomName(item.label) : item.label;
+  const items = list.items.filter(item => !query || fold(label(item)).includes(query) || fold(item.id).includes(query));
   if (find.kind === "room" && !query) freeRooms(list.free, parent);
   if (!items.length) { parent.append(make("p", words().nothingFound, "empty")); return; }
+  if (find.kind === "group") return chipGrid(items, "group", parent);
+  if (find.kind === "room") {
+    const floors = new Map();
+    for (const item of items) {
+      const key = floorOf(item.id) ?? "";
+      floors.set(key, [...floors.get(key) ?? [], item]);
+    }
+    for (const [key, rooms] of [...floors].sort(([a], [b]) => (a || "9").localeCompare(b || "9"))) {
+      parent.append(make("h2", key ? words().floor(key) : words().other));
+      chipGrid(rooms, "room", parent);
+    }
+    return;
+  }
   const box = make("div", null, "results");
-  for (const item of items.slice(0, 200)) box.append(button(item.label, "result", () => openDetail(find.kind, item)));
+  let letter = null;
+  for (const item of items.slice(0, 300)) {
+    const name = person(item.label);
+    if (!query && name[0] !== letter) { letter = name[0]; box.append(make("p", letter, "letter")); }
+    box.append(button(name, "result", () => openDetail("teacher", item)));
+  }
   parent.append(box);
 }
 
 function renderFind() {
   if (find.detail) return renderDetail();
-  if (find.picking) content.append(make("p", words().choose, "eyebrow"));
-  else content.append(segmented([["group", words().groups], ["teacher", words().teachers], ["room", words().rooms]], find.kind, kind => {
+  content.append(segmented([["group", words().groups], ["teacher", words().teachers], ["room", words().rooms]], find.kind, kind => {
     find.kind = kind;
     find.query = "";
     haptic("select");
@@ -670,47 +867,44 @@ function say(text) {
   render();
 }
 
-function fail(error) {
+function fail(error, { badRequest = words().failed } = {}) {
   const status = error?.status;
-  flash = status === 413 ? words().tooBig : status === 400 ? words().badType : status === 409 ? words().limit
+  flash = status === 413 ? words().tooBig : status === 400 ? badRequest : status === 409 ? words().limit
     : status === 429 ? words().busy : words().failed;
   haptic("error");
 }
 
 // One request at a time, a stable requestId per attempt; the reply is the
 // fresh bootstrap, so the screen always shows the server state.
-async function act(body, done) {
-  return actSeries([body], done);
-}
+const act = (body, done, options) => actSeries([body], done, options);
 
-async function actSeries(steps, done) {
+async function actSeries(steps, done, options) {
   if (pending) return;
-  pending = "action";
+  pending = { action: true };
   flash = null;
   confirm = null;
   render();
+  let ok = false;
   try {
     for (const step of steps) accept(await api("action", { ...step, requestId: requestId() }));
     haptic("success");
-    done?.();
-  } catch (error) { fail(error); }
-  finally { pending = null; render(); }
+    ok = true;
+  } catch (error) { fail(error, options); }
+  finally { pending = null; }
+  if (ok) await done?.();
+  render();
 }
 
 // Shell ---------------------------------------------------------------------
-function canGoBack() {
-  return Boolean(sheet || find.detail || find.picking || (tab === "schedule" && day && data && day !== defaultDay(scheduleDays()))
-    || tab !== "schedule");
-}
-
+// Back closes only what opened on top of a tab; tabs themselves stay put.
+const canGoBack = () => Boolean(viewer || sheet || find.detail || picker);
 function back() {
   confirm = null;
   flash = null;
+  if (viewer) return closeViewer();
   if (sheet) sheet = null;
   else if (find.detail) find.detail = null;
-  else if (find.picking) { find.picking = false; return openTab("profile"); }
-  else if (tab === "schedule" && day) day = null;
-  else return openTab("schedule");
+  else if (picker) picker = false;
   render();
 }
 
@@ -725,7 +919,8 @@ function heading() {
 
 function render() {
   document.documentElement.lang = lang;
-  title.textContent = tab === "find" && find.detail ? find.detail.result?.label ?? find.detail.label
+  title.textContent = tab === "find" && find.detail ? find.detail.result?.label && find.detail.kind === "group" ? find.detail.result.label : find.detail.label
+    : tab === "profile" && picker ? words().choose
     : sheet ? (sheet.id === "new" ? words().newTask : words().task) : words()[tab];
   subtitle.textContent = heading();
   status.hidden = !notice;
@@ -733,7 +928,7 @@ function render() {
   progress.hidden = !(inFlight || pending || find.loading || (find.detail && !find.detail.result && !find.detail.error));
   const scroll = window.scrollY;
   content.replaceChildren();
-  island.hidden = !data;
+  island.hidden = !data || Boolean(viewer);
   island.setAttribute("aria-label", words().menu);
   for (const item of island.querySelectorAll("button")) {
     item.querySelector("span").textContent = words()[item.dataset.tab];
@@ -747,76 +942,93 @@ function render() {
   } else if (["no-group", "no-user", "blocked", "reopen", "test"].includes(notice) && webApp) {
     content.append(button(words().close, "primary", () => webApp.close()));
   }
+  renderViewer();
   window.scrollTo(0, scroll);
   if (canGoBack()) webApp?.BackButton?.show();
   else webApp?.BackButton?.hide();
 }
 
-function openTab(name, kind, quiet = false) {
+function openTab(name, quiet = false) {
   if (!tabNames.includes(name)) return;
   if (name !== tab && !quiet) haptic("select");
+  if (name === tab && !sheet && !find.detail && !picker) return;
   tab = name;
   day = null;
   sheet = null;
+  picker = false;
   confirm = null;
   flash = null;
+  find.detail = null;
   open = { past: false, done: false };
-  if (name !== "find") find.picking = false;
-  if (kind) { find.kind = kind; find.detail = null; find.query = ""; }
   render();
   window.scrollTo(0, 0);
 }
 
 // Island: tap, or press and slide; the highlight follows the finger and
 // every new section clicks. Vertical swipes are off while the finger is down.
-let gesture = null;
+// Geometry is read once per gesture and the glider moves on animation frames.
+let gesture = null, frame = 0;
 const items = () => [...island.querySelectorAll("button[data-tab]")];
-function placeGlider(name, x) {
-  const target = items().find(item => item.dataset.tab === name);
-  if (!target) return;
-  const box = island.getBoundingClientRect(), rect = target.getBoundingClientRect();
-  const left = x === undefined ? rect.left - box.left
-    : Math.min(box.width - rect.width - 4, Math.max(4, x - box.left - rect.width / 2));
-  glider.style.width = rect.width + "px";
-  glider.style.transform = "translateX(" + left + "px)";
+function geometry() {
+  const box = island.getBoundingClientRect();
+  return { box, slots: items().map(item => {
+    const rect = item.getBoundingClientRect();
+    return { tab: item.dataset.tab, left: rect.left - box.left, width: rect.width, center: rect.left + rect.width / 2 };
+  }) };
 }
-function tabAt(x) {
-  let best = tab, distance = Infinity;
-  for (const item of items()) {
-    const rect = item.getBoundingClientRect(), gap = Math.abs(rect.left + rect.width / 2 - x);
-    if (gap < distance) { distance = gap; best = item.dataset.tab; }
-  }
-  return best;
+function moveGlider(left, width) {
+  glider.style.width = width + "px";
+  glider.style.transform = "translate3d(" + left + "px,0,0)";
+}
+function placeGlider(name) {
+  const slot = geometry().slots.find(item => item.tab === name);
+  if (slot) moveGlider(slot.left, slot.width);
+}
+function slotAt(x) {
+  return gesture.geo.slots.reduce((best, slot) => Math.abs(slot.center - x) < Math.abs(best.center - x) ? slot : best);
+}
+function follow() {
+  frame = 0;
+  if (!gesture) return;
+  const { geo, x } = gesture, width = geo.slots[0].width;
+  moveGlider(Math.min(geo.box.width - width - 4, Math.max(4, x - geo.box.left - width / 2)), width);
 }
 function endGesture(commit) {
   if (!gesture) return;
   const { target, swipes } = gesture;
   gesture = null;
+  if (frame) cancelAnimationFrame(frame);
+  frame = 0;
   island.classList.remove("dragging");
-  if (swipes && atLeast("7.7")) webApp.enableVerticalSwipes();
+  if (swipes && atLeast("7.7") && !viewer) webApp.enableVerticalSwipes();
   // Each section already clicked while sliding; the release stays silent.
-  if (commit) openTab(target, undefined, true);
-  else placeGlider(tab);
+  if (commit) openTab(target, true);
+  placeGlider(tab);
 }
 island.addEventListener("pointerdown", event => {
-  if (event.button > 0 || gesture) return;
-  island.setPointerCapture(event.pointerId);
+  if (event.button > 0) return;
+  endGesture(false);
+  try { island.setPointerCapture(event.pointerId); } catch { /* Old WebViews. */ }
   const swipes = atLeast("7.7") && webApp.isVerticalSwipesEnabled;
   if (swipes) webApp.disableVerticalSwipes();
-  gesture = { id: event.pointerId, target: tabAt(event.clientX), swipes };
+  gesture = { id: event.pointerId, geo: geometry(), x: event.clientX, swipes };
+  gesture.target = slotAt(event.clientX).tab;
   if (gesture.target !== tab) haptic("select");
   island.classList.add("dragging");
-  placeGlider(gesture.target, event.clientX);
+  follow();
 });
 island.addEventListener("pointermove", event => {
   if (gesture?.id !== event.pointerId) return;
-  const target = tabAt(event.clientX);
+  gesture.x = event.clientX;
+  const target = slotAt(event.clientX).tab;
   if (target !== gesture.target) { gesture.target = target; haptic("select"); }
-  placeGlider(target, event.clientX);
+  if (!frame) frame = requestAnimationFrame(follow);
 });
 island.addEventListener("pointerup", event => { if (gesture?.id === event.pointerId) endGesture(true); });
 island.addEventListener("pointercancel", () => endGesture(false));
 island.addEventListener("lostpointercapture", () => endGesture(false));
+window.addEventListener("pointerup", () => endGesture(false));
+window.addEventListener("blur", () => endGesture(false));
 island.addEventListener("click", event => {
   // Keyboard activation has no pointer; pointer taps were handled above.
   const target = event.target.closest("button[data-tab]");
@@ -824,10 +1036,18 @@ island.addEventListener("click", event => {
 });
 island.addEventListener("contextmenu", event => event.preventDefault());
 
+// The keyboard pushes the island up and lags on close: hide it while typing.
+document.addEventListener("focusin", event => {
+  if (event.target.matches?.("input, textarea")) document.body.classList.add("typing");
+});
+document.addEventListener("focusout", () => setTimeout(() => {
+  if (!document.activeElement?.matches?.("input, textarea")) document.body.classList.remove("typing");
+}, 250));
+
 // Horizontal swipe over the content flips days in the timetable and details.
 let touch = null;
 content.addEventListener("touchstart", event => {
-  touch = event.touches.length === 1 && !event.target.closest(".strip, input, textarea, select")
+  touch = event.touches.length === 1 && !event.target.closest(".strip, input, textarea, .date-chips, .subject-chips")
     ? { x: event.touches[0].clientX, y: event.touches[0].clientY } : null;
 }, { passive: true });
 content.addEventListener("touchend", event => {
@@ -910,18 +1130,21 @@ async function refresh() {
 webApp?.BackButton?.onClick(back);
 webApp?.ready();
 webApp?.expand();
-for (const name of ["safeAreaChanged", "contentSafeAreaChanged", "viewportChanged"]) webApp?.onEvent?.(name, () => placeGlider(tab));
-window.addEventListener("resize", () => placeGlider(tab));
+for (const name of ["safeAreaChanged", "contentSafeAreaChanged", "viewportChanged"]) webApp?.onEvent?.(name, () => { if (!gesture) placeGlider(tab); });
+window.addEventListener("resize", () => { if (!gesture) placeGlider(tab); });
 data = await loadCache();
 if (data) lang = data.lang;
 void refresh();
 window.addEventListener("online", refresh);
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && data) void refresh(); });
+document.addEventListener("visibilitychange", () => {
+  endGesture(false);
+  if (document.visibilityState === "visible" && data && !sheet && !viewer) void refresh();
+});
 window.setInterval(() => {
   if (data && !validAge()) {
     data = null;
     discardCache();
     notice = "reopen";
     render();
-  } else if (data && tab === "schedule" && !pending && !document.activeElement?.matches("input, textarea, select")) render();
+  } else if (data && tab === "schedule" && !pending && !viewer && !document.activeElement?.matches("input, textarea")) render();
 }, 30000);
