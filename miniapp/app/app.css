@@ -1,40 +1,102 @@
 :root {
   color-scheme: light dark;
-  font: 16px/1.45 system-ui, sans-serif;
-  --background: var(--tg-theme-bg-color, light-dark(#f5f4ed, #171a19));
-  --surface: var(--tg-theme-secondary-bg-color, light-dark(#fff, #222725));
-  --text: var(--tg-theme-text-color, light-dark(#242925, #ecf1ed));
-  --hint: var(--tg-theme-hint-color, light-dark(#58665e, #a4b2a9));
-  --accent: var(--tg-theme-button-color, light-dark(#27634d, #93d4b8));
-  --on-accent: var(--tg-theme-button-text-color, light-dark(white, #11281d));
-  --line: color-mix(in srgb, var(--hint) 28%, transparent);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --background: var(--tg-theme-secondary-bg-color, light-dark(#f1f2ee, #121514));
+  --surface: var(--tg-theme-section-bg-color, var(--tg-theme-bg-color, light-dark(#fff, #1d2220)));
+  --text: var(--tg-theme-text-color, light-dark(#1f2421, #eef2ef));
+  --hint: var(--tg-theme-hint-color, light-dark(#66736b, #98a69d));
+  --accent: var(--tg-theme-button-color, light-dark(#27634d, #6fc0a0));
+  --on-accent: var(--tg-theme-button-text-color, light-dark(#fff, #0d2219));
+  --link: var(--tg-theme-accent-text-color, var(--accent));
+  --warn: var(--tg-theme-destructive-text-color, light-dark(#c2410c, #f0915f));
+  --line: color-mix(in srgb, var(--hint) 22%, transparent);
+  --soft: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--text);
   background: var(--background);
 }
 * { box-sizing: border-box }
 [hidden] { display: none !important }
-body { max-width: 720px; margin: auto; padding: 18px 16px calc(88px + env(safe-area-inset-bottom)) }
-header { padding: 12px 2px 16px }
-header p { color: var(--hint); margin: 0 }
-h1 { margin: 2px 0; font-size: clamp(1.7rem, 6vw, 2.45rem); letter-spacing: -.035em }
-h2 { font-size: 1.06rem; margin: 20px 0 8px }
-p { margin: 4px 0 }
-button, summary { cursor: pointer }
-button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent }
-button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
-.card, details, .event { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 8px }
-.card p { white-space: pre-wrap; overflow-wrap: anywhere }
-.event { display: grid; grid-template-columns: minmax(88px, auto) 1fr; gap: 12px }
-.event time, .muted, #status { color: var(--hint); font-size: .9rem }
-.event strong { overflow-wrap: anywhere }
-.event.current { border-color: var(--accent) }
-.event.compact { background: transparent; padding-block: 8px }
-summary { font-weight: 650 }
-details[open] > summary { margin-bottom: 10px }
-nav { position: fixed; bottom: 0; left: 50%; width: min(100%, 720px); transform: translateX(-50%); display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; background: var(--surface); border-top: 1px solid var(--line); padding: 8px 14px max(8px, env(safe-area-inset-bottom)) }
-nav button, .close { border: 0; border-radius: 10px; padding: 10px 5px; background: transparent }
-nav [aria-current="page"], .close { background: var(--accent); color: var(--on-accent) }
-.close { padding-inline: 16px }
+body { max-width: 640px; margin: auto; padding: 14px 14px calc(84px + env(safe-area-inset-bottom)); -webkit-font-smoothing: antialiased }
+header { padding: 6px 4px 12px }
+h1 { margin: 0; font-size: 1.75rem; line-height: 1.15; letter-spacing: -.02em }
+h2 { font-size: .82rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--hint); margin: 18px 4px 6px }
+h2.due { color: var(--link) }
+p { margin: 0 }
+#subtitle, .meta, #status, .empty { color: var(--hint); font-size: .9rem }
+#subtitle { margin-top: 3px }
+#status, .empty { padding: 8px 4px }
+.empty { padding-block: 18px }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+strong { display: block; font-weight: 650; overflow-wrap: anywhere }
+.meta { overflow-wrap: anywhere }
+
+.chip { flex: none; display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: .74rem; font-weight: 600; line-height: 1.5; color: var(--hint); background: color-mix(in srgb, var(--hint) 14%, transparent) }
+.chip.pdf { color: var(--link); background: var(--soft) }
+.chip.past { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent) }
+
+.note { background: color-mix(in srgb, var(--warn) 10%, var(--surface)); border-radius: 14px; padding: 10px 14px; margin-bottom: 8px; font-size: .92rem; white-space: pre-wrap; overflow-wrap: anywhere }
+
+.hero { background: var(--surface); border-radius: 18px; padding: 16px; margin-bottom: 10px }
+.hero.live { background: var(--accent); color: var(--on-accent) }
+.hero.live .meta, .hero.live .eyebrow, .hero.live .after { color: inherit; opacity: .82 }
+.hero strong { font-size: 1.3rem; line-height: 1.2; margin: 4px 0 2px }
+.eyebrow { display: block; font-size: .8rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--link) }
+.bar { height: 5px; border-radius: 99px; margin: 12px 0 6px; background: color-mix(in srgb, currentColor 22%, transparent); overflow: hidden }
+.bar span { display: block; height: 100%; border-radius: inherit; background: currentColor }
+.after { margin-top: 10px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); font-size: .92rem }
+
+.teaser { display: block; width: 100%; background: var(--surface); border-radius: 16px; padding: 12px 16px; margin-bottom: 10px }
+.teaser strong { font-weight: 500; margin-top: 4px }
+
+.timeline { background: var(--surface); border-radius: 18px; padding: 4px 0; margin-bottom: 10px }
+.day-body .timeline { background: none; padding: 0; margin: 0 }
+.lesson { display: grid; grid-template-columns: 26px 46px 1fr; gap: 10px; align-items: start; padding: 10px 14px; position: relative }
+.lesson + .lesson { border-top: 1px solid var(--line) }
+.number { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: .82rem; font-weight: 700; color: var(--link); background: var(--soft) }
+.when { display: grid; font-variant-numeric: tabular-nums; font-size: .88rem; line-height: 1.3 }
+.when time:last-child { color: var(--hint) }
+.body strong + .meta { margin-bottom: 4px }
+.body .meta:last-child { margin-bottom: 0 }
+.lesson.past { opacity: .5 }
+.lesson.active::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent) }
+.lesson.active .number { background: var(--accent); color: var(--on-accent) }
+.gap { display: flex; align-items: center; gap: 10px; padding: 2px 14px; font-size: .78rem; color: var(--hint) }
+.gap::before, .gap::after { content: ""; flex: 1; height: 1px; background: var(--line) }
+.gap.lunch { color: var(--link); font-weight: 600 }
+
+.day { background: var(--surface); border-radius: 16px; margin-bottom: 8px; overflow: hidden }
+.day-head { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 14px 10px 10px }
+.tile { flex: none; width: 46px; height: 46px; border-radius: 12px; display: grid; place-content: center; text-align: center; background: color-mix(in srgb, var(--hint) 10%, transparent) }
+.tile small { font-size: .68rem; font-weight: 650; text-transform: uppercase; color: var(--hint); line-height: 1.1 }
+.tile b { font-size: 1.15rem; line-height: 1.1 }
+.day.today .tile { background: var(--accent); color: var(--on-accent) }
+.day.today .tile small { color: inherit; opacity: .85 }
+.info { flex: 1; min-width: 0; display: grid }
+.info span { font-size: .86rem; color: var(--hint); font-variant-numeric: tabular-nums }
+.day.past .tile, .day.past .info { opacity: .55 }
+.day-head::after, .fold-head::after { content: ""; flex: none; width: 8px; height: 8px; margin: 0 2px 0 4px; border: solid var(--hint); border-width: 0 2px 2px 0; transform: rotate(45deg) translateY(-2px); transition: transform .15s }
+[aria-expanded="true"]::after { transform: rotate(-135deg) translate(-2px, 0) }
+.day-body { border-top: 1px solid var(--line); padding: 4px 0 6px }
+.day-body .note { margin: 8px 14px }
+.day-body > .meta { padding: 10px 14px }
+
+.task { background: var(--surface); border-radius: 16px; padding: 12px 16px; margin-bottom: 8px }
+.task-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px }
+.text { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere }
+.clip { margin-top: 8px }
+.fold { margin-top: 18px }
+.fold-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 14px; background: var(--surface); border-radius: 14px; font-weight: 600 }
+.fold-head span:first-child { flex: 1 }
+.fold > .meta { padding: 8px 4px 0 }
+.fold.past .task { border-left: 3px solid color-mix(in srgb, var(--warn) 60%, transparent) }
+.fold.done .task { opacity: .6 }
+
+nav { position: fixed; bottom: 0; left: 50%; width: min(100%, 640px); transform: translateX(-50%); display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; background: color-mix(in srgb, var(--surface) 92%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); border-top: 1px solid var(--line); padding: 6px 12px max(8px, env(safe-area-inset-bottom)) }
+nav button { display: grid; justify-items: center; gap: 2px; padding: 6px 4px; border-radius: 12px; font-size: .76rem; font-weight: 600; color: var(--hint); text-align: center }
+nav svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+nav [aria-current="page"] { color: var(--link); background: var(--soft) }
+.close { display: block; margin: 12px 4px; border-radius: 12px; padding: 10px 18px; background: var(--accent); color: var(--on-accent) }
 #progress { height: 2px; margin-bottom: 8px; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 55% 100%; background-repeat: no-repeat; animation: move 1.2s linear infinite }
 @keyframes move { from { background-position: -65% } to { background-position: 165% } }
-@media (prefers-reduced-motion: reduce) { #progress { animation: none; background-size: 100% 100% } }
+@media (prefers-reduced-motion: reduce) { #progress { animation: none; background-size: 100% 100% } .day-head::after, .fold-head::after { transition: none } }

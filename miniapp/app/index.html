@@ -10,14 +10,14 @@
   <link rel="stylesheet" href="./app.css">
 </head>
 <body>
-  <header><p>МГМК</p><h1 id="title">Сегодня</h1><p id="subtitle"></p></header>
+  <header><h1 id="title">Сегодня</h1><p id="subtitle"></p></header>
   <div id="progress" hidden></div>
   <p id="status" role="status">Загружаем расписание…</p>
   <main id="content"></main>
   <nav id="tabs" aria-label="Разделы" hidden>
-    <button type="button" data-tab="today">Сегодня</button>
-    <button type="button" data-tab="week">Неделя</button>
-    <button type="button" data-tab="homework">ДЗ</button>
+    <button type="button" data-tab="today"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>Сегодня</span></button>
+    <button type="button" data-tab="week"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg><span>Неделя</span></button>
+    <button type="button" data-tab="homework"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M9 11.5h6M9 15.5h6"/></svg><span>ДЗ</span></button>
   </nav>
 </body>
 </html>
