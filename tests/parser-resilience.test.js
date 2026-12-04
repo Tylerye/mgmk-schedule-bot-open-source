@@ -85,7 +85,8 @@ test("a punctuated degraded group stays in the manifest and bootstrap, without a
   await stageSchedules(store, id, [schedule, other]);
   assert.equal(await finishDataset(store, id, now.getTime()), true);
   for (let i = 0; i < 3; i++) await fanoutBatch(store, now.getTime());
-  assert.deepEqual((await store.all("SELECT kind FROM jobs WHERE user_id=100")).map(row => row.kind), ["card"]);
+  const jobs = await store.all("SELECT kind,json_extract(payload,'$.missingNotice') AS missing FROM jobs WHERE user_id=100");
+  assert.deepEqual(jobs.map(job => [job.kind, job.missing]), [["card", null]]);
   const miniApp = JSON.parse(await miniAppView(store, 100, now));
   assert.deepEqual(miniApp.week.days.find(day => day.date === date).degraded, schedule.degraded);
 });
