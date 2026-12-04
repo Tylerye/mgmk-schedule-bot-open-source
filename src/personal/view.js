@@ -4,6 +4,7 @@ import { dateInTimezone, timeInTimezone, addDays } from "../dates.js";
 import { escapeHtml, dateTitle } from "../schedule/format.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { currentLesson, hasLessonSummary, lessonSummary } from "./lesson-summary.js";
+import { degradedNotice } from "./degraded.js";
 
 // Public contact only, never used to grant access to the bot
 export const AUTHOR_USERNAME = "your_username";
@@ -182,10 +183,13 @@ export function subjectChanges(before, after, language = "ru") {
   const subjects = l => [...new Set(l.variants.map(v => v.subject))].sort().join(" / ");
   const a = new Map(before.lessons.map(l => [l.number, subjects(l)]));
   const b = new Map(after.lessons.map(l => [l.number, subjects(l)]));
-  return [...new Set([...a.keys(), ...b.keys()])].sort((x, y) => x - y).flatMap(n => {
+  const changes = [...new Set([...a.keys(), ...b.keys()])].sort((x, y) => x - y).flatMap(n => {
     if (a.get(n) === b.get(n)) return [];
     return [`${n} ${w.lesson}: ${!a.has(n) ? `${w.added} — ${b.get(n)}` : !b.has(n) ? `${w.removed} — ${a.get(n)}` : `${a.get(n)} → ${b.get(n)}`}`];
   });
+  if (before.degraded && !after.degraded)
+    changes.unshift(language === "en" ? "The full timetable was restored" : "Полное расписание восстановлено");
+  return changes;
 }
 
 // Split raw text BEFORE HTML escaping, so neither entities nor formatting tags
@@ -259,6 +263,10 @@ export function renderPersonal(schedule, user, { mode = "compact", now = new Dat
     lines.splice(1, 0, themeIcon("live", branded) + " " + until
       + ' · <tg-time unix="' + end + '" format="r">' + active.end + '</tg-time>');
   }
+  if (schedule.degraded) {
+    const notice = user.language === "en" ? "Part of the timetable could not be read. Check the PDF" : degradedNotice;
+    lines.unshift(`<b>${notice}</b>`, "");
+  }
   if (changes?.length) {
     lines.push("", `<b>${w.changed}</b>`);
     for (const { number, room, time } of changes) {
@@ -283,8 +291,11 @@ export function renderPersonal(schedule, user, { mode = "compact", now = new Dat
     }
     lines.push("", ...personalEventLines(e, user, { branded, completed }));
   }
-  for (const n of [...schedule.statuses, ...schedule.notes]) lines.push("", ...textLines(n.text));
+  const notes = schedule.degraded ? schedule.notes.filter(n => n.text !== degradedNotice) : schedule.notes;
+  for (const n of [...schedule.statuses, ...notes]) lines.push("", ...textLines(n.text));
   if (!visible && schedule.lessons.length) lines.push("", `<i>${w.ended}</i>`);
+  if (schedule.degraded?.rows.length)
+    lines.push("", ...schedule.degraded.rows.map(row => `<code>${escapeHtml(row)}</code>`));
   const bodies = []; let body = "";
   for (const line of lines) {
     if (body.length + line.length + 1 > 3300) { bodies.push(body); body = ""; }
@@ -296,6 +307,8 @@ export function renderPersonal(schedule, user, { mode = "compact", now = new Dat
     [button(mode === "full" ? w.compact : w.full, `view:${schedule.date}:${mode === "full" ? "compact" : "full"}`, { branded, plain: true, style: "primary" })],
     [button(w.main, "menu", { branded, plain: true })],
   ] };
+  if (schedule.degraded && /^https:\/\//u.test(schedule.source?.url ?? ""))
+    keyboard.inline_keyboard.unshift([{ text: user.language === "en" ? "Open PDF" : "Открыть PDF", url: schedule.source.url }]);
   const hashes = parts.map((text, i) => createHash("sha256").update(JSON.stringify([text, i ? null : keyboard])).digest("hex"));
   const result = { parts, keyboard, hashes };
   if (cohortRenders.size >= 64) cohortRenders.delete(cohortRenders.keys().next().value);

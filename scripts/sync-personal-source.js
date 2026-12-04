@@ -4,9 +4,9 @@ import { createHash } from "node:crypto";
 import { loadConfig } from "../src/config.js";
 import { listDriveFiles, inspectNewestDriveFiles, downloadDriveFile } from "../src/source/drive.js";
 import { extractPdf } from "../src/pdf/extract.js";
-import { parseAllGroupSchedules } from "../src/personal/parse.js";
 import { createWorkerRequester } from "./worker-request.js";
-import { personalFingerprint, uploadPersonalResult } from "./personal-upload.js";
+import { personalFingerprint, publishPersonalSource } from "./personal-upload.js";
+import { publishParserAlerts } from "./parser-alert.js";
 import { dateInTimezone, addDays } from "../src/dates.js";
 
 const config = await loadConfig({ dryRun: true });
@@ -16,7 +16,11 @@ const end = addDays(today, 5);
 const listed = (await listDriveFiles(config)).filter(f => f.audience === "students" && f.scheduleDate >= today && f.scheduleDate <= end);
 const { sources, failures } = await inspectNewestDriveFiles(listed, config);
 const deferredDates = new Set(failures.map(({ file }) => file.scheduleDate));
+const reports = failures.map(({ file }) => ({ date: file.scheduleDate, generation: Date.now(), scope: "personal", published: false,
+  groups: 0, events: [{ code: "download" }] }));
 for (const source of sources) {
+  const generation = Date.now();
+  let phase = "upload";
   try {
     const status = await request("/internal/personal/source-status", {
       method: "POST", body: JSON.stringify({ id: source.id, date: source.scheduleDate }),
@@ -25,15 +29,21 @@ for (const source of sources) {
       console.log(JSON.stringify({ event: "personal_source_unchanged", date: source.scheduleDate }));
       continue;
     }
-    const generation = Date.now();
+    phase = "download";
     const raw = await downloadDriveFile(source, config);
-    const result = parseAllGroupSchedules(await extractPdf(raw), { expectedDate: source.scheduleDate, bells: config.bells });
-    const uploaded = await uploadPersonalResult({ result, source, generation, contentHash: createHash("sha256").update(raw.bytes).digest("hex"), request });
-    console.log(JSON.stringify({ event: "personal_source_ready", date: result.date, groups: uploaded.groups }));
+    phase = "extract";
+    const pdf = await extractPdf(raw);
+    phase = null; // publishPersonalSource records its own failure.
+    const uploaded = await publishPersonalSource({ pdf, bells: config.bells, source, generation,
+      contentHash: createHash("sha256").update(raw.bytes).digest("hex"), request, reports });
+    console.log(JSON.stringify({ event: "personal_source_ready", date: source.scheduleDate, groups: uploaded.groups }));
   } catch {
     deferredDates.add(source.scheduleDate);
+    if (phase) reports.push({ date: source.scheduleDate, scope: "personal", generation, published: false,
+      groups: 0, events: [{ code: phase }] });
   }
 }
+await publishParserAlerts(request, reports);
 if (deferredDates.size) {
   await request("/internal/personal/source-error", { method: "POST", body: JSON.stringify({ date: [...deferredDates].sort()[0] }) }).catch(() => {});
   throw new Error(`Personal source recovery incomplete for: ${[...deferredDates].sort().join(", ")}`);

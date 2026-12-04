@@ -18,6 +18,7 @@ import { miniAppView } from "../src/personal/miniapp.js";
 import { directoryView } from "../src/personal/miniapp-directory.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
+import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const logger = { info() {}, warn() {}, error() {} }; // Do not log user payloads.
@@ -266,6 +267,13 @@ export default {
         return json({ ok: true, queued });
       }
       if (path === "/week-source-status") return json(await weeklySourceStatus(store));
+      if (path === "/alert") {
+        const body = await readJson(request, 96_000);
+        if (!validParserAlert(body)) return json({ ok: false }, 400);
+        const result = await enqueueParserAlert(store, env.ADMIN_USER_ID, body, now.getTime());
+        if (result.queued && !paused) context.waitUntil(deliverInteractive(env, Number(env.ADMIN_USER_ID)).catch(() => {}));
+        return json({ ok: true, ...result });
+      }
       const source = ['/source-status', '/catalog', '/begin', '/stage', '/finish', '/source-error', '/week-source', '/tick/recover'].includes(path);
       if (path === "/tick" && await store.accountIdleTick(now))
         return json({ ok: true, inbox: 0, fanout: 0, due: 0, delivery: 0, recover: false });
@@ -365,6 +373,8 @@ export default {
         // interrupted pumps; repeated finish calls never replay a publication.
         if (activated && !paused && budget.mode === 'normal')
           context.waitUntil(kick(env, { inbox: false, delivery: true, fanout: true }).catch(() => {}));
+        const active = activated || Boolean(await store.first("SELECT 1 FROM active_versions WHERE dataset_id=?", body.id));
+        return json({ ok: true, active, activated });
       } else if (path === "/source-error") {
         const body = await readJson(request, 4096);
         const date = typeof body.date === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(body.date) ? body.date : null;

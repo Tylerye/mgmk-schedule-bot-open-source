@@ -1,6 +1,7 @@
 import { mergeCatalog, groupKey } from "./catalog.js";
 import { jobConflictUpdate } from './store.js';
 import { enqueueMissingFanout, missingFanoutPrefix, missingFanoutStatement } from './missing-groups.js';
+import { degradedReasons, degradedRowsLimit, degradedRowLength } from "./degraded.js";
 
 const validDate = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(v) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 export const MAX_STAGE_SCHEDULES = 24;
@@ -21,6 +22,8 @@ export function validSchedule(s, dataset, manifest) {
   if (!s || !validDate(s.date) || s.date !== dataset.date || s.canonicalGroup !== groupKey(s.group) || !manifest[s.canonicalGroup]
     || s.hash !== manifest[s.canonicalGroup] || !validHash(s.hash) || !text(s.displayGroup, 40) || !Array.isArray(s.lessons)
     || s.lessons.length > 24 || !Array.isArray(s.timeline) || s.timeline.length > 60 || !Array.isArray(s.notes) || !Array.isArray(s.statuses)) return false;
+  if (s.degraded !== undefined && (!degradedReasons.includes(s.degraded?.reason) || !Array.isArray(s.degraded.rows)
+    || s.degraded.rows.length > degradedRowsLimit || !s.degraded.rows.every(row => text(row, degradedRowLength)))) return false;
   const note = n => n && text(n.text);
   const validLesson = l => Number.isInteger(l.number) && l.number > 0 && l.number <= 24 && Array.isArray(l.variants)
     && l.variants.length > 0 && l.variants.length <= 12 && l.variants.every(v => text(v.subject) && v.subject.trim() && text(v.room) && text(v.teacher))

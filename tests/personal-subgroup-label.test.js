@@ -17,8 +17,12 @@ test('explicit subgroup labels continue the current group and preserve the label
   for(const l of group.lessons.slice(2)){assert.equal(l.notes[0].text,'п/г');assert.equal(l.variants[0].room,'204');assert.equal(l.variants[0].teacher,'Петров Б.Б.');}
   assert.equal(r.schedules.find(s=>s.canonicalGroup==='12Д').lessons.length,1);
 });
-test('a subgroup without a current group and unknown group labels still block publication',()=>{
-  for(const lines of [['¦ п/г¦3¦ПРОГРАММИРОВАНИЕ¦204¦Петров Б Б¦'],['¦13ТМ¦1¦СТАНКИ¦132¦Иванов А А¦','¦ошибка¦2¦СТАНКИ¦132¦Иванов А А¦']]){
-    const r=parseAllGroupSchedules(pdf(lines),{bells});assert.equal(r.publishable,false);assert.ok(r.structuralErrors.length);
-  }
+test('a subgroup outside a group blocks publication; an unknown label inside a group only degrades that group',()=>{
+  const orphan = parseAllGroupSchedules(pdf(['¦ п/г¦3¦ПРОГРАММИРОВАНИЕ¦204¦Петров Б Б¦']), { bells });
+  assert.equal(orphan.publishable, false);
+  assert.ok(orphan.structuralErrors.length);
+  const invalid = parseAllGroupSchedules(pdf(['¦13ТМ¦1¦СТАНКИ¦132¦Иванов А А¦','¦ошибка¦2¦СТАНКИ¦132¦Иванов А А¦']), { bells });
+  assert.equal(invalid.publishable, true);
+  assert.deepEqual(invalid.structuralErrors, []);
+  assert.equal(invalid.schedules[0].degraded.reason, 'label');
 });

@@ -14,7 +14,7 @@ const pdf = line => ({ source: { name: '12.11.2026.pdf' }, text: '12.11.2026', p
 ].map(line => ({ line })) }] });
 const options = { targetGroup: '8Са', bells };
 
-test('PDF to cards restores an aligned missing border and rejects two glued lessons', async () => {
+test('PDF to cards restores an aligned missing border and isolates two glued lessons in Personal', async () => {
   const row = (group, number, subject, room, teacher) =>
     `¦${group.padEnd(4)}¦${number.padEnd(2)}¦${subject.padEnd(12)}¦${room.padEnd(4)}¦${teacher.padEnd(12)}¦`;
   const first = row('8Са', '1', 'Алгебра', '110', 'Иванов А Б');
@@ -43,7 +43,10 @@ test('PDF to cards restores an aligned missing border and rejects two glued less
   assert.match(preserved.subject, /237$/u);
   const glued = await extract(second + third);
   assert.throws(() => parseGroupSchedule(glued, options), /Malformed table/);
-  assert.equal(parseAllGroupSchedules(glued, options).publishable, false);
+  const degraded = parseAllGroupSchedules(glued, options);
+  assert.equal(degraded.publishable, true);
+  assert.equal(degraded.schedules[0].degraded.reason, 'columns');
+  assert.deepEqual(degraded.schedules[0].lessons.map(l => l.number), [1]);
 });
 
 test('both parsers preserve a merged text continuation without shifting room or teacher columns', () => {
@@ -55,10 +58,13 @@ test('both parsers preserve a merged text continuation without shifting room or 
   assert.equal(parseAllGroupSchedules(input, { bells }).publishable, true);
 });
 
-test('merged-note support still rejects damaged numbered rows, missing borders and shifted columns', () => {
+test('damaged numbered rows, missing borders and shifted columns never enter the Personal timeline', () => {
   for (const line of ['¦¦2¦МАТЕМАТИКА¦', '¦¦2¦МАТЕМАТИКА¦245¦', 'broken¦¦¦Примечание¦', '¦¦¦Примечание¦broken']) {
     assert.throws(() => parseGroupSchedule(pdf(line), options), /Malformed table/);
-    assert.equal(parseAllGroupSchedules(pdf(line), options).publishable, false);
+    const result = parseAllGroupSchedules(pdf(line), options);
+    assert.equal(result.publishable, true);
+    assert.deepEqual(result.schedules[0].degraded, { reason: 'columns', rows: [pdf(line).pages[0].rows[3].line, line] });
+    assert.deepEqual(result.schedules[0].timeline.filter(event => event.type === 'lesson').map(l => l.number), [1]);
   }
 });
 
@@ -71,7 +77,9 @@ test('a numbered row with the room merged into the subject has the same fields i
   const { subject, room, teacher } = personal.schedules[0].lessons[1].variants[0];
   assert.deepEqual([subject, room, teacher], [group.subject, '', group.teachers[0]]);
   for (const endCell of ['126', '126Пример С']) {
-    assert.equal(parseAllGroupSchedules(pdf(`¦¦3¦Физика¦${endCell}¦`), { bells }).publishable, false);
+    const result = parseAllGroupSchedules(pdf(`¦¦3¦Физика¦${endCell}¦`), { bells });
+    assert.equal(result.publishable, true);
+    assert.equal(result.schedules[0].degraded.reason, 'columns');
   }
 });
 

@@ -5,6 +5,8 @@ import { renderPersonal, t, button, subjectChanges, choosePersonalPin, nextRende
 import { buildScheduleWidget } from "./widget.js";
 import { lessonDetailsChanges } from "./lesson-summary.js";
 import { escapeHtml } from "../schedule/format.js";
+import { ownerAlertDailyLimit } from "./parser-alert.js";
+import { dateInTimezone } from "../dates.js";
 import { backgroundPolicy } from '../background-policy.js';
 import { isTimetableMessage, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
@@ -285,12 +287,25 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const homeworkNotice = job.kind === "alert" && payload.manual === true && [homeworkCampaign, homeworkThemeJob].includes(job.date);
     const oldGroupUnpin = job.kind === "unpin" && payload.groupChange === true;
     if ((oldGroupUnpin && user.pin_message_id === payload.messageId)
-      || (job.epoch !== user.epoch && !oldGroupUnpin && job.kind !== "rating-response" && !homeworkNotice && !(job.kind === "alert" && [miniAppCampaign, "rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !payload.manual)) { await finishJob(store, job, "cancelled"); return; }
+      || (job.epoch !== user.epoch && !oldGroupUnpin && !["rating-response", "owner_alert"].includes(job.kind) && !homeworkNotice && !(job.kind === "alert" && [miniAppCampaign, "rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !payload.manual)) { await finishJob(store, job, "cancelled"); return; }
     if (mode === "stopped" || (mode !== "normal" && !payload.manual)) return;
     const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply' || job.kind === 'rating-response' || job.date === surveyFormatJob, strictTheme: homeworkNotice, checkCardTheme, clock });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,
       disable_notification: silent, ...(keyboard ? { reply_markup: keyboard } : {}) });
-    if (job.kind === "hwmedia") {
+    if (job.kind === "owner_alert") {
+      if (String(id) !== String(ownerId) || typeof payload.text !== "string" || !job.id.startsWith("owner:alert:")) {
+        await finishJob(store, job, "cancelled"); return;
+      }
+      const start = Date.parse(now.toISOString().slice(0, 10));
+      const end = start + 86400000;
+      const usage = await store.first("SELECT COUNT(*) n FROM operations WHERE id>=? AND id<? AND started_at>=? AND started_at<? AND id<>?",
+        `${id}:owner:alert:`, `${id}:owner:alert;`, start, end, `${id}:${job.id}`);
+      if (usage.n >= ownerAlertDailyLimit) {
+        await applyOutcome(store, job, { retryAt: end }); return;
+      }
+      const result = await op(job.id, "sendMessage", { chat_id: id, text: payload.text, disable_web_page_preview: true });
+      if (await applyOutcome(store, job, result)) await finishJob(store, job);
+    } else if (job.kind === "hwmedia") {
       const state = homeworkMedia && await readHomework(store, id);
       const item = state && state.items.find(entry => String(entry.id) === job.date);
       if (!item?.media?.length) { await finishJob(store, job, "cancelled"); return; }
@@ -692,8 +707,11 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
   const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))");
   const failed = await store.first("SELECT COUNT(*) count FROM jobs WHERE status='failed'");
   const source = await store.setting("source-error", null);
+  const degraded = showUpdateRating ? await store.all(
+    "SELECT group_id FROM snapshots WHERE dataset_id=(SELECT dataset_id FROM active_versions WHERE date>=? ORDER BY date LIMIT 1) "
+    + "AND json_type(payload,'$.degraded')='object' ORDER BY group_id", dateInTimezone(now, "Europe/Minsk")) : [];
   const budget = await store.first("SELECT * FROM budgets WHERE day=?", now.toISOString().slice(0, 10));
   const policy = backgroundPolicy(now);
   const mode = budget && store.backgroundPaused(budget) ? 'saving' : 'normal';
-  return `Personal timetable\nQueue: ${queue.count}; lag: ${delivery.jobLagSeconds}s\nDue users: ${delivery.dueUsers}; lag: ${delivery.dueLagSeconds}s\nDelivery: ${delivery.late ? 'delayed' : 'on time'}\nBackground: ${policy.night ? 'night (15 min)' : 'day (1 min)'}\nUncertain: ${uncertain.count}\nFailed: ${failed.count}\n429: ${await store.setting("429", 0)}\nParser: ${source ? 'error (last good version retained)' : 'ok'}\nQuota (D1 meta + accounting reserve): ${JSON.stringify(budget)}\nMode: ${mode}${showUpdateRating ? await miniAppStatus(store, page, resolveVoter) : ""}`;
+  return `Personal timetable\nQueue: ${queue.count}; lag: ${delivery.jobLagSeconds}s\nDue users: ${delivery.dueUsers}; lag: ${delivery.dueLagSeconds}s\nDelivery: ${delivery.late ? 'delayed' : 'on time'}\nBackground: ${policy.night ? 'night (15 min)' : 'day (1 min)'}\nUncertain: ${uncertain.count}\nFailed: ${failed.count}\n429: ${await store.setting("429", 0)}\nParser: ${source ? 'error (last good version retained)' : 'ok'}${degraded.length ? ", degraded: " + degraded.map(row => row.group_id).join(", ") : ""}\nQuota (D1 meta + accounting reserve): ${JSON.stringify(budget)}\nMode: ${mode}${showUpdateRating ? await miniAppStatus(store, page, resolveVoter) : ""}`;
 }

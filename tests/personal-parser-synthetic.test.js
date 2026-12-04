@@ -19,12 +19,13 @@ test("text statuses, wrapped cells, and subgroup notes retain all source text", 
   assert.equal(l.notes[0].text, "вся группа");
 });
 
-test("date, missing envelope, orphan rows and malformed columns block the entire publication", () => {
+test("date, missing envelope, orphan rows and repeated group blocks stop publication", () => {
   const valid = ["¦1А¦1¦Физика¦210¦Иванов А А¦"];
   const pdf = synthetic(valid);
   assert.throws(() => parseAllGroupSchedules({ ...pdf, text: "13.11.26" }, { bells }), /mismatch/u);
   assert.throws(() => parseAllGroupSchedules({ ...pdf, source: { ...pdf.source, scheduleDate: "2026-11-13" } }, { bells }), /mismatch/u);
-  for (const lines of [["¦¦1¦Физика¦210¦Иванов А А¦", ...valid], ["¦1А¦1¦Физика¦210¦Иванов А А¦EXTRA¦"]]) {
+  for (const lines of [["¦¦1¦Физика¦210¦Иванов А А¦", ...valid],
+    [...valid, "¦2Б¦1¦Физика¦210¦Иванов А А¦", ...valid]]) {
     const result = parseAllGroupSchedules(synthetic(lines), { bells });
     assert.equal(result.publishable, false);
     assert.ok(result.structuralErrors.length);

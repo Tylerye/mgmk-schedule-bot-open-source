@@ -141,13 +141,16 @@ export function chooseTeacherPin(publications, schedules, pinnedMessageId, today
 
 export async function storeTeacherResult(database, job, payload) {
   const schedules = payload?.teacherSchedules;
-  if (payload?.document?.id !== job.source_id || !Array.isArray(schedules) || schedules.length > TEACHERS.length
+  const skipped = payload?.skippedTeachers ?? [];
+  if (payload?.document?.id !== job.source_id || !Array.isArray(schedules) || !schedules.length || schedules.length > TEACHERS.length
+    || !Array.isArray(skipped) || skipped.length >= TEACHERS.length
+    || skipped.some(s => !["teacher_missing", "teacher_duplicate"].includes(s?.code) || !TEACHERS.some(t => t.id === s.teacherId))
     || schedules.some(s => !TEACHERS.some(t => t.id === s?.teacherId))
     || TEACHERS.some(t => {
-      const count = schedules.filter(s => s.teacherId === t.id).length;
+      const count = schedules.filter(s => s.teacherId === t.id).length + skipped.filter(s => s.teacherId === t.id).length;
       return count > 1 || (!t.optionalSourceRow && count === 0);
     })
-    || schedules.some(s => s.date !== job.schedule_date || !/^[a-f0-9]{64}$/.test(s.hash ?? "") || typeof s.status !== "string" || s.status.length > 500
+    || schedules.some(s => s.date !== job.schedule_date || !/^[a-f0-9]{64}$/.test(s.hash ?? "") || typeof s.status !== "string" || s.status.length > 2000
       || !Array.isArray(s.lessons) || s.lessons.length > 24 || s.lessons.some(l => !Number.isInteger(l.number) || l.number < 1 || l.number > 24
         || typeof l.group !== "string" || l.group.length > 50 || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(l.start) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(l.end) || l.start >= l.end))) return false;
   const statements = schedules.map(s => database.prepare(

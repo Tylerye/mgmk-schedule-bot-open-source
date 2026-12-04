@@ -29,6 +29,14 @@ test("workerd isolates D1 and authenticated service bindings; staged data is inv
     await oldDb.prepare("INSERT INTO app_state VALUES(1,?,?)").bind(snapshot, new Date().toISOString()).run();
     const post = (path, body, secret = "parser-key") => mf.dispatchFetch(`http://localhost/internal/personal/${path}`, { method: "POST", headers: { authorization: `Bearer ${secret}` }, body: JSON.stringify(body) });
     assert.equal((await post("health", {}, "bad")).status, 403);
+    await newDb.prepare("INSERT INTO users(user_id) VALUES(100)").run();
+    const alert = { reports: [{ date: "2026-11-12", scope: "personal", generation: 1, published: false, groups: 1,
+      events: [{ code: "columns", id: "1А" }] }] };
+    assert.equal((await post("alert", alert, "bad")).status, 403);
+    assert.equal((await post("alert", { reports: [] })).status, 400);
+    assert.equal((await (await post("alert", alert)).json()).queued, true);
+    assert.equal((await (await post("alert", alert)).json()).queued, false);
+    assert.equal((await newDb.prepare("SELECT COUNT(*) count FROM jobs WHERE kind='owner_alert' AND user_id=100").first()).count, 1);
     const s = await sampleSchedule();
     assert.equal((await post("catalog", { observations: [{ group: s.group, date: s.date }] })).status, 200);
     const input = { id: "a".repeat(64), date: s.date, generation: Date.now(), observations: [], manifest: { [s.canonicalGroup]: s.hash } };
@@ -37,12 +45,12 @@ test("workerd isolates D1 and authenticated service bindings; staged data is inv
     assert.equal((await newDb.prepare("SELECT COUNT(*) count FROM active_versions").first()).count, 0);
     assert.equal((await post("finish", { id: input.id })).status, 200);
     const health = await (await post("health", {})).json();
-    assert.equal(health.groups, 1); assert.equal(health.days, 1); assert.equal(health.users, 0);
+    assert.equal(health.groups, 1); assert.equal(health.days, 1); assert.equal(health.users, 1);
     const received = await mf.dispatchFetch("http://localhost/telegram/webhook", { method: "POST", headers: { "x-telegram-bot-api-secret-token": "hook" },
       body: JSON.stringify({ update_id: 99, message: { text: "/start", chat: { id: 100, type: "private" }, from: { id: 100 } } }) });
     assert.equal(received.status, 200);
     assert.equal((await newDb.prepare("SELECT COUNT(*) count FROM inbox WHERE status='pending'").first()).count, 1);
-    assert.equal((await newDb.prepare("SELECT COUNT(*) count FROM users").first()).count, 0);
+    assert.equal((await newDb.prepare("SELECT COUNT(*) count FROM users").first()).count, 1);
     assert.equal((await oldDb.prepare("SELECT json FROM app_state").first()).json, snapshot);
     assert.equal((await oldDb.prepare("SELECT COUNT(*) count FROM teacher_users").first()).count, 0);
     assert.ok(!(await oldDb.prepare("SELECT 1 FROM sqlite_master WHERE name='datasets'").first()));

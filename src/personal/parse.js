@@ -3,6 +3,8 @@ import { parseScheduleDate, dayKey } from "../dates.js";
 import { buildScheduleTimeline } from "../schedule/timeline.js";
 import { mergedStudentRoom, studentTableLine } from "../schedule/student-table.js";
 import { groupKey, displayGroup, isGroupLabel, mergeCatalog } from "./catalog.js";
+import { degradedNotice, degradedRowsLimit, degradedRowLength } from "./degraded.js";
+import { compactSchedule, validSchedule } from "./ingest.js";
 
 const clean = value => String(value ?? "").replace(/\s+/gu, " ").trim();
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -10,6 +12,8 @@ const border = line => /^[-+L└─┌┐┘┬┴┼]/u.test(line);
 const heading = line => /^(?:РАСПИСАНИЕ|с уч[её]том|ПОНЕДЕЛЬНИК|ВТОРНИК|СРЕД[АУ]|ЧЕТВЕРГ|ПЯТНИЦ[АУ]|СУББОТ[АУ]|ВОСКРЕСЕНЬЕ)/iu.test(line);
 const footer = line => /^Зам\.\s*директора/iu.test(line);
 const noteText = text => /^(?:вся группа|подгрупп[аы]|примечание|\*|для |сбор |занятия |начало )/iu.test(text);
+// A few isolated typos are safe to publish; above this threshold suspect the whole PDF layout.
+const degradedShare = 0.1;
 
 function dateOf(pdf, expectedDate) {
   const nameDate = parseScheduleDate(pdf.source.name);
@@ -21,6 +25,15 @@ function dateOf(pdf, expectedDate) {
 
 function teacherName(value) {
   return clean(value).replace(/^(.+?)\s+([А-ЯЁA-Z])\s+([А-ЯЁA-Z])$/u, "$1 $2.$3.");
+}
+
+function scheduleHash(schedule) {
+  // Source coordinates do not trigger correction notifications on PDF reflow.
+  const { date, canonicalGroup: group, lessons, statuses, notes, timeline, degraded } = schedule;
+  return hash({ date, group, lessons: lessons.map(l => ({ number: l.number,
+    variants: l.variants.map(v => ({ subject: v.subject, room: v.room, teacher: v.teacher })), notes: l.notes.map(n => n.text) })),
+    statuses: statuses.map(s => s.text), notes: notes.map(n => n.text),
+    times: timeline.map(e => [e.type, e.number, e.start, e.end]), ...(degraded && { degraded }) });
 }
 
 // The extractor runs once per PDF. A single traversal discovers EVERY group,
@@ -36,9 +49,8 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
   let accountedRows = 0;
   const structuralErrors = [];
 
-  function error(message, ref) {
-    if (current) current.errors.push({ message, ...ref });
-    else structuralErrors.push({ message, ...ref });
+  function error(code, message, ref) {
+    current.errors.push({ code, message, ...ref });
   }
   function note(text, ref) {
     const entry = { text, ...ref };
@@ -56,9 +68,9 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     if (!/[¦|]/u.test(line)) {
       if (!line) continue;
       if (current && !footerSeen) {
-        current.rows.push(ref); dataRows++; accountedRows++;
+        current.rawRows.push(ref); dataRows++; accountedRows++;
         // Unruled notes are real content in the September PDF, not decoration.
-        note(line, ref);
+        if (!current.errors.length) note(line, ref);
       } else structuralErrors.push({ message: "Unrecognized text outside table", ...ref });
       continue;
     }
@@ -72,28 +84,32 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
       if (groups.has(id) && current?.id !== id) {
         structuralErrors.push({ message: "Non-contiguous repeated group block", group: label, ...ref });
       }
-      current = groups.get(id) ?? { id, group: label, date, lessons: [], notes: [], statuses: [], rows: [], errors: [] };
+      current = groups.get(id) ?? { id, group: label, date, lessons: [], notes: [], statuses: [], rawRows: [], errors: [] };
       groups.set(id, current);
-    } else if (label && !(current && /^п\/г$/iu.test(label))) {
+    } else if (label && !current) {
       structuralErrors.push({ message: "Unrecognized group column", ...ref });
       continue;
     }
     dataRows++;
     if (!current) { structuralErrors.push({ message: "Orphan table row", ...ref }); continue; }
-    current.rows.push(ref);
+    current.rawRows.push(ref);
+    accountedRows++;
+    if (current.errors.length) continue;
+    if (label && !isGroupLabel(label) && !/^п\/г$/iu.test(label)) {
+      error("label", "Unrecognized group column", ref);
+      continue;
+    }
     // Short text rows are notes/statuses. A numbered lesson needs its columns.
     const merged = mergedStudentRoom(cells);
     const validColumns = cells.length === 7 || (cells.length === 5 && !cells[2]) || merged;
     if (!validColumns || cells[0] || cells.at(-1)) {
-      structuralErrors.push({ message: "Malformed table columns", ...ref });
-      error("Malformed table columns", ref);
+      error("columns", "Malformed table columns", ref);
       continue;
     }
     const numberText = cells[2];
     const subject = cells[3];
     const room = cells.length === 7 ? cells[4] : merged?.room ?? "";
     const teacher = teacherName(cells.length === 7 ? cells[5] : merged?.teacher);
-    accountedRows++;
     if (!numberText) {
       if (!subject && !room && !teacher) continue;
       if (noteText(subject) && !room && !teacher) {
@@ -115,11 +131,11 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
       }
       continue;
     }
-    if (!/^\d{1,2}$/u.test(numberText) || Number(numberText) < 1) { error("Invalid lesson number", ref); continue; }
+    if (!/^\d{1,2}$/u.test(numberText) || Number(numberText) < 1) { error("lesson_number", "Invalid lesson number", ref); continue; }
     const number = Number(numberText);
-    if (!subject) { error("Missing subject", ref); continue; }
+    if (!subject) { error("subject", "Missing subject", ref); continue; }
     let lesson = current.lessons.at(-1);
-    if (lesson && number < lesson.number) { error("Out-of-order lesson number", ref); continue; }
+    if (lesson && number < lesson.number) { error("order", "Out-of-order lesson number", ref); continue; }
     if (!lesson || lesson.number !== number) {
       lesson = { number, variants: [], notes: [] };
       current.lessons.push(lesson);
@@ -132,26 +148,42 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
   const dayEvents = scheduleSet?.[dayKey(date)] ?? [];
   const schedules = [];
   const errors = [];
+  const warnings = [];
   for (const group of groups.values()) {
-    if (!group.lessons.length && !group.statuses.length && !group.notes.length) group.errors.push({ message: "Empty group block" });
-    for (const lesson of group.lessons) if (!dayEvents.some(e => e.type === "lesson" && e.number === lesson.number)) {
-      group.errors.push({ message: `Missing bell time for lesson ${lesson.number}` });
+    if (!group.errors.length && !group.lessons.length && !group.statuses.length && !group.notes.length)
+      group.errors.push({ code: "empty", message: "Empty group block" });
+    const degraded = group.errors.length ? {
+      reason: group.errors[0].code,
+      rows: group.rawRows.slice(0, degradedRowsLimit).map(row => row.raw.slice(0, degradedRowLength)),
+    } : undefined;
+    if (degraded) {
+      errors.push({ group: group.group, id: group.id, errors: group.errors });
+      group.notes.unshift({ text: degradedNotice });
     }
-    if (group.errors.length) { errors.push({ group: group.group, id: group.id, errors: group.errors }); continue; }
+    group.lessons = group.lessons.filter(lesson => {
+      if (dayEvents.some(e => e.type === "lesson" && e.number === lesson.number)) return true;
+      const variants = lesson.variants.map(v => ({
+        text: [v.subject, v.room && `ауд. ${v.room}`, v.teacher].filter(Boolean).join(" · "),
+      }));
+      group.notes.push({ text: `${lesson.number}-й урок: время не указано, уточните в колледже` }, ...variants, ...lesson.notes);
+      warnings.push({ id: group.id, number: lesson.number });
+      return false;
+    });
     const schedule = { date, group: group.group, canonicalGroup: group.id, displayGroup: displayGroup(group.group),
       lessons: group.lessons, notes: group.notes, statuses: group.statuses,
       timeline: group.lessons.length ? buildScheduleTimeline(group.lessons, dayEvents) : [],
-      source: { id: pdf.source.id, name: pdf.source.name, url: pdf.source.downloadUrl, pageCount: pdf.pageCount }, rows: group.rows };
-    // Source coordinates do not trigger correction notifications on PDF reflow.
-    schedule.hash = hash({ date, group: group.id, lessons: group.lessons.map(l => ({ number: l.number,
-      variants: l.variants.map(v => ({ subject: v.subject, room: v.room, teacher: v.teacher })), notes: l.notes.map(n => n.text) })),
-      statuses: group.statuses.map(s => s.text), notes: group.notes.map(n => n.text),
-      times: schedule.timeline.map(e => [e.type, e.number, e.start, e.end]) });
+      source: { id: pdf.source.id, name: pdf.source.name, url: pdf.source.downloadUrl, pageCount: pdf.pageCount }, rows: group.rawRows,
+      ...(degraded && { degraded }) };
+    schedule.hash = scheduleHash(schedule);
+    if (degraded && !validSchedule(compactSchedule(schedule), { date }, { [group.id]: schedule.hash })) {
+      // An unsafe prefix must not make staging reject the entire document.
+      Object.assign(schedule, { lessons: [], timeline: [], statuses: [], notes: [{ text: degradedNotice }] });
+      schedule.hash = scheduleHash(schedule);
+    }
     schedules.push(schedule);
   }
   const observations = [...groups.values()].map(({ group }) => ({ group, date }));
-  return { schemaVersion: 1, date, catalog: mergeCatalog(previousCatalog, observations), observations, schedules, errors, structuralErrors,
+  return { schemaVersion: 1, date, catalog: mergeCatalog(previousCatalog, observations), observations, schedules, errors, structuralErrors, warnings,
     coverage: { discovered: groups.size, parsed: schedules.length, dataRows, accountedRows },
-    // Partial staging is inspectable but MUST NOT fan out to any subscribers.
-    publishable: structuralErrors.length === 0 && errors.length === 0 && dataRows === accountedRows };
+    publishable: structuralErrors.length === 0 && errors.length <= Math.max(2, Math.ceil(degradedShare * groups.size)) };
 }

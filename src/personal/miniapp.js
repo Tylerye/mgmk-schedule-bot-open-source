@@ -32,7 +32,8 @@ function dayView(date, calendar, lang) {
   const notes = [...(schedule?.statuses ?? []), ...(schedule?.notes ?? [])]
     .map(note => short(note.text, 500)).filter(Boolean).slice(0, 8);
   return { date, source: schedule ? (isPublished ? "pdf" : "plan") : "none",
-    preliminary: !isPublished && Boolean(schedule), events, ...(notes.length && { notes }) };
+    preliminary: !isPublished && Boolean(schedule), events, ...(notes.length && { notes }),
+    ...(schedule?.degraded && { degraded: schedule.degraded }) };
 }
 
 function boundedJson(result, today) {
@@ -51,13 +52,17 @@ function boundedJson(result, today) {
   json = encode();
   while (!fits(json)) {
     const days = result.week.days;
-    const index = days.findLastIndex(day => day.date !== today && day.events.length + (day.notes?.length ?? 0) > 0);
-    if (index >= 0) days[index] = { ...days[index], events: [], notes: undefined };
+    const index = days.findLastIndex(day => day.date !== today && (day.events.length || day.notes?.length || day.degraded?.rows.length));
+    if (index >= 0) {
+      const day = days[index];
+      days[index] = { ...day, events: [], notes: undefined, ...(day.degraded && { degraded: { reason: day.degraded.reason, rows: [] } }) };
+    }
     else {
       const day = days.find(item => item.date === today);
       if (!day) break;
       if (day.events.length) day.events.length = Math.floor(day.events.length / 2);
       else if (day.notes?.length) day.notes = [];
+      else if (day.degraded?.rows.length) day.degraded = { reason: day.degraded.reason, rows: [] };
       else if (result.subjects?.length) result.subjects.length = Math.floor(result.subjects.length / 2);
       else break;
     }
