@@ -1,6 +1,9 @@
 const webApp = window.Telegram?.WebApp;
 const initData = webApp?.initData ?? "";
 const atLeast = version => Boolean(webApp?.isVersionAtLeast?.(version));
+const lowAndroid = /\bTelegram-Android\/[^\s]+\s+\([^)]*;\s*LOW\)/i.test(navigator.userAgent);
+if (lowAndroid || navigator.deviceMemory <= 2)
+  document.body.classList.add("lite");
 const island = document.querySelector("#island"), glider = island.querySelector(".glider");
 const content = document.querySelector("#content"), status = document.querySelector("#status");
 const progress = document.querySelector("#progress");
@@ -32,12 +35,12 @@ const languages = {
     remove: "Удалить", sure: "Точно удалить?", addPhoto: "Фото", addFile: "Файл",
     clearMedia: "Удалить все вложения", sureMedia: "Точно удалить все?", uploading: (i, n) => "Отправляем " + i + " из " + n + "…",
     tooBig: "Файл слишком большой", badType: "Такой файл не подойдет", limit: "Больше вложений добавить нельзя",
-    failed: "Не получилось. Попробуй еще раз", textFirst: "Сначала напиши текст задания", needSubject: "Выбери предмет",
+    failed: "Не получилось. Попробуй еще раз", retry: "Подожди секунду и повтори", textFirst: "Сначала напиши текст задания", needSubject: "Выбери предмет",
     fileInChat: "Этот файл можно открыть в чате с ботом", dropSoon: "Удаление по одному появится после обновления бота",
     uploadBusy: "Проверь фото в чате с ботом и обнови ДЗ. Новую попытку можно через пару минут",
     cut: n => "Лишние не добавлены: осталось место для " + n,
     removePhoto: "Удалить фото", sureOne: "Точно удалить это фото?",
-    groups: "Группы", teachers: "Преподаватели", rooms: "Кабинеты", search: "Поиск",
+    groups: "Группы", teachers: "Преподаватели", rooms: "Кабинеты", search: "Поиск", back: "‹ Назад",
     freeNow: "Свободны сейчас", freeAt: time => "Свободны на паре в " + time, freeUntil: time => "до " + time,
     freeAll: "весь день", noClasses: "Сегодня пар нет", classesOver: "Пары закончились",
     nothingFound: "Ничего не нашли", findSoon: "Поиск появится после обновления бота",
@@ -67,12 +70,12 @@ const languages = {
     remove: "Delete", sure: "Delete for sure?", addPhoto: "Photo", addFile: "File",
     clearMedia: "Remove all attachments", sureMedia: "Remove them all?", uploading: (i, n) => "Uploading " + i + " of " + n + "…",
     tooBig: "The file is too large", badType: "This file type isn’t supported", limit: "No more attachments allowed",
-    failed: "That didn’t work. Try again", textFirst: "Write the task text first", needSubject: "Choose a subject",
+    failed: "That didn’t work. Try again", retry: "Wait a second and try again", textFirst: "Write the task text first", needSubject: "Choose a subject",
     fileInChat: "You can open this file in the bot chat", dropSoon: "Removing one attachment arrives with the next bot update",
     uploadBusy: "Check the bot chat and refresh homework. You can retry in a couple of minutes",
     cut: n => "Extra files skipped: room left for " + n,
     removePhoto: "Delete photo", sureOne: "Delete this photo?",
-    groups: "Groups", teachers: "Teachers", rooms: "Rooms", search: "Search",
+    groups: "Groups", teachers: "Teachers", rooms: "Rooms", search: "Search", back: "‹ Back",
     freeNow: "Free now", freeAt: time => "Free for the class at " + time, freeUntil: time => "until " + time,
     freeAll: "all day", noClasses: "No classes today", classesOver: "Classes are over",
     nothingFound: "Nothing found", findSoon: "Search arrives with the next bot update",
@@ -83,7 +86,7 @@ const languages = {
     change: "Change", choose: "Choose a group", gym: "Gym", floor: n => "Floor " + n, other: "Other" },
 };
 let lang = webApp?.initDataUnsafe?.user?.language_code?.startsWith("en") ? "en" : "ru";
-let data, tab = "schedule", day = null, open = { past: false, done: false }, inFlight = false, notice = "loading";
+let data, tab = "schedule", day = null, open = { past: false, done: false }, refreshing = false, foregroundRefresh = false, notice = "loading";
 let sheet = null, flash = null, pending = null, confirm = null, picker = false, viewer = null;
 const find = { kind: "group", query: "", lists: {}, detail: null, day: null, loading: false, error: null };
 const words = () => languages[lang];
@@ -91,6 +94,7 @@ const tabNames = ["schedule", "homework", "find", "profile"];
 const v1 = () => Boolean(data?.settings);
 const make = (tag, text, className) => {
   const element = document.createElement(tag);
+  if (tag === "img") element.draggable = false;
   if (text) element.textContent = text;
   if (className) element.className = className;
   return element;
@@ -142,27 +146,13 @@ function lessonBody(event, parent) {
   if (event.groups?.length) parent.append(make("p", event.groups.join(", "), "meta groups"));
 }
 
-// Breaks, the information hour and lunch in a row read as one pause.
-function gaps(events) {
-  const result = [];
-  for (const event of events) {
-    const last = result.at(-1);
-    if (event.type !== "lesson" && last?.type === "gap" && last.end === event.start) {
-      last.end = event.end;
-      last.parts.push(event);
-    } else result.push(event.type === "lesson" ? event : { type: "gap", start: event.start, end: event.end, parts: [event] });
-  }
-  return result;
-}
-
 function timeline(item, parent, time) {
   const list = make("div", null, "timeline");
-  for (const event of gaps(item.events)) {
-    if (event.type === "gap") {
-      const labels = [...new Set(event.parts.map(part => part.subject || words()[part.type] || words().break))];
+  for (const event of item.events) {
+    if (event.type !== "lesson") {
+      const label = event.subject || words()[event.type] || words().break;
       const span = event.start && event.end ? minutes(event.end) - minutes(event.start) : 0;
-      const lunch = event.parts.some(part => part.type === "lunch");
-      list.append(make("p", labels.join(" · ") + (span > 0 ? " · " + span + " " + words().min : ""), "gap" + (lunch ? " lunch" : "")));
+      list.append(make("p", label + (span > 0 ? " · " + span + " " + words().min : ""), "gap" + (event.type === "lunch" ? " lunch" : "")));
       continue;
     }
     const past = time && event.end && event.end <= time;
@@ -253,9 +243,9 @@ function dayView(item, days, parent, { teaser = false } = {}) {
 function homeworkTeaser(date, parent) {
   const due = data.homework.filter(item => !item.done && item.date === date);
   if (!due.length) return;
-  const card = button(null, "teaser", () => openTab("homework"));
-  card.append(make("span", words().dueToday + " · " + due.length, "eyebrow"));
-  for (const item of due.slice(0, 4)) card.append(make("strong", item.subject));
+  const card = make("section", null, "teaser");
+  card.append(button(words().dueToday + " · " + due.length, "eyebrow", () => openTab("homework")));
+  for (const item of due.slice(0, 4)) card.append(button(item.subject, "teaser-subject", () => openSheet(item.id)));
   parent.append(card);
 }
 
@@ -412,11 +402,18 @@ function renderSheet() {
     form.append(head, make("p", relativeDate(item.date) + (item.preliminary ? " · " + words().tentative : ""), "meta"));
   }
   const text = make("textarea");
+  text.enterKeyHint = "done";
   text.maxLength = 1000;
   text.rows = 4;
   text.value = sheet.draft ?? item?.text ?? "";
   text.disabled = busy;
   text.addEventListener("input", () => { sheet.draft = text.value; });
+  text.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      text.blur();
+    }
+  });
   form.append(field(words().text, text));
 
   const allowed = isNew ? (data.subjects ?? []).find(entry => entry.key === sheet.subject)?.dates ?? [] : item.dates ?? [];
@@ -595,10 +592,10 @@ async function uploadAll(item, entries) {
       accept(await api("media", null, { form }));
     }
     haptic("success");
-    if (skipped) flash = words().cut(queue.length);
+    if (skipped) flash = queue.length ? words().cut(queue.length) : words().limit;
   } catch (error) {
-    fail(error);
-    if (error?.status === 409 || error?.status === 502) flash = words().uploadBusy;
+    fail(error, { conflict: words().uploadBusy });
+    if (error?.status === 502) flash = words().uploadBusy;
   } finally {
     for (const entry of entries) if (entry.url) URL.revokeObjectURL(entry.url);
     pending = null;
@@ -823,6 +820,12 @@ function renderFind() {
   search.placeholder = words().search;
   search.value = find.query;
   search.enterKeyHint = "search";
+  search.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      search.blur();
+    }
+  });
   const results = make("div");
   search.addEventListener("input", () => { find.query = search.value; renderResults(results); });
   content.append(search, results);
@@ -833,6 +836,7 @@ function renderFind() {
 
 function renderDetail() {
   const { result, error } = find.detail;
+  content.append(button(words().back, "link detail-back", back));
   if (error) { content.append(make("p", words()[error], "empty")); return; }
   if (!result) { content.append(make("p", words().loading, "empty")); return; }
   const days = result.days ?? [];
@@ -867,9 +871,9 @@ function say(text) {
   render();
 }
 
-function fail(error, { badRequest = words().failed } = {}) {
+function fail(error, { badRequest = words().failed, conflict = words().retry } = {}) {
   const status = error?.status;
-  flash = status === 413 ? words().tooBig : status === 400 ? badRequest : status === 409 ? words().limit
+  flash = status === 413 ? words().tooBig : status === 400 ? badRequest : status === 409 ? conflict
     : status === 429 ? words().busy : words().failed;
   haptic("error");
 }
@@ -925,7 +929,7 @@ function render() {
   subtitle.textContent = heading();
   status.hidden = !notice;
   status.textContent = words()[notice] ?? "";
-  progress.hidden = !(inFlight || pending || find.loading || (find.detail && !find.detail.result && !find.detail.error));
+  progress.hidden = !(foregroundRefresh || pending || find.loading || (find.detail && !find.detail.result && !find.detail.error));
   const scroll = window.scrollY;
   content.replaceChildren();
   island.hidden = !data || Boolean(viewer);
@@ -937,7 +941,7 @@ function render() {
   }
   if (!gesture) placeGlider(tab);
   if (data) {
-    if (tab === "homework" && sheet) renderSheet();
+    if (sheet) renderSheet();
     else ({ schedule: renderSchedule, homework: renderHomework, find: renderFind, profile: renderProfile })[tab]();
   } else if (["no-group", "no-user", "blocked", "reopen", "test"].includes(notice) && webApp) {
     content.append(button(words().close, "primary", () => webApp.close()));
@@ -1035,6 +1039,9 @@ island.addEventListener("click", event => {
   if (target && event.detail === 0) openTab(target.dataset.tab);
 });
 island.addEventListener("contextmenu", event => event.preventDefault());
+document.addEventListener("contextmenu", event => {
+  if (event.target.matches?.("img")) event.preventDefault();
+});
 
 // The keyboard pushes the island up and lags on close: hide it while typing.
 document.addEventListener("focusin", event => {
@@ -1047,7 +1054,7 @@ document.addEventListener("focusout", () => setTimeout(() => {
 // Horizontal swipe over the content flips days in the timetable and details.
 let touch = null;
 content.addEventListener("touchstart", event => {
-  touch = event.touches.length === 1 && !event.target.closest(".strip, input, textarea, .date-chips, .subject-chips")
+  touch = event.touches.length === 1 && !sheet && !event.target.closest(".strip, input, textarea, .date-chips, .subject-chips")
     ? { x: event.touches[0].clientX, y: event.touches[0].clientY } : null;
 }, { passive: true });
 content.addEventListener("touchend", event => {
@@ -1102,29 +1109,45 @@ function discardCache() {
   try { localStorage.removeItem(cacheName); } catch { /* Storage is optional. */ }
 }
 
-async function refresh() {
-  if (inFlight || pending) return;
+async function refresh({ quiet = false } = {}) {
+  if (refreshing || pending) return;
   if (!initData || !validAge()) {
     data = null;
     notice = initData ? "reopen" : "test";
     render();
     return;
   }
-  inFlight = true;
-  notice = data ? null : "loading";
-  render();
+  refreshing = true;
+  const before = data;
+  let paint = !quiet;
+  if (!quiet) {
+    foregroundRefresh = true;
+    notice = data ? null : "loading";
+    render();
+  }
   try {
-    accept(await api("bootstrap"));
-    notice = null;
+    const result = await api("bootstrap");
+    if (quiet && (data !== before || pending || sheet || viewer || document.activeElement?.matches("input, textarea"))) return;
+    accept(result);
+    if (!quiet) notice = null;
+    paint = true;
   } catch (error) {
     if (error.status === 403 || error.status === 404) {
+      if (quiet && (data !== before || pending)) return;
       data = null;
       discardCache();
       notice = validAge() ? "test" : "reopen";
-    } else if (error.status === 429) notice = "busy";
-    else if (error.message === "status") notice = "loading";
-    else notice = "offline";
-  } finally { inFlight = false; render(); }
+      paint = true;
+    } else if (!quiet) {
+      if (error.status === 429) notice = "busy";
+      else if (error.message === "status") notice = "loading";
+      else notice = "offline";
+    }
+  } finally {
+    refreshing = false;
+    foregroundRefresh = false;
+    if (paint) render();
+  }
 }
 
 webApp?.BackButton?.onClick(back);
@@ -1135,10 +1158,10 @@ window.addEventListener("resize", () => { if (!gesture) placeGlider(tab); });
 data = await loadCache();
 if (data) lang = data.lang;
 void refresh();
-window.addEventListener("online", refresh);
+window.addEventListener("online", () => { void refresh(); });
 document.addEventListener("visibilitychange", () => {
   endGesture(false);
-  if (document.visibilityState === "visible" && data && !sheet && !viewer) void refresh();
+  if (document.visibilityState === "visible" && data && !sheet && !viewer) void refresh({ quiet: true });
 });
 window.setInterval(() => {
   if (data && !validAge()) {
@@ -1146,5 +1169,5 @@ window.setInterval(() => {
     discardCache();
     notice = "reopen";
     render();
-  } else if (data && tab === "schedule" && !pending && !viewer && !document.activeElement?.matches("input, textarea")) render();
+  } else if (data && tab === "schedule" && !sheet && !pending && !viewer && !document.activeElement?.matches("input, textarea")) render();
 }, 30000);

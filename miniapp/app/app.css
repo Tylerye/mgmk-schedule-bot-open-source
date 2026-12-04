@@ -17,7 +17,8 @@
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 body { --island: calc(12px + max(var(--tg-safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px)) + var(--tg-content-safe-area-inset-bottom, 0px)); max-width: 640px; margin: auto;
-  padding: calc(14px + var(--tg-content-safe-area-inset-top, 0px)) 14px calc(96px + var(--island)); -webkit-font-smoothing: antialiased }
+  padding: calc(14px + var(--tg-content-safe-area-inset-top, 0px)) 14px calc(96px + var(--island)); position: relative; touch-action: manipulation; -webkit-font-smoothing: antialiased }
+img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none }
 header { padding: 6px 4px 12px }
 h1 { margin: 0; font-size: 1.75rem; line-height: 1.15; letter-spacing: -.02em }
 h2 { font-size: .82rem; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--hint); margin: 18px 4px 6px }
@@ -48,7 +49,7 @@ strong { display: block; font-weight: 650; overflow-wrap: anywhere }
 .after { margin-top: 10px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); font-size: .92rem }
 
 .teaser { display: block; width: 100%; background: var(--surface); border-radius: 16px; padding: 12px 16px; margin-bottom: 10px }
-.teaser strong { font-weight: 500; margin-top: 4px }
+.teaser-subject { display: block; width: 100%; font-weight: 500; margin-top: 4px; overflow-wrap: anywhere }
 
 .timeline { background: var(--surface); border-radius: 18px; padding: 4px 0; margin-bottom: 10px }
 .day-body .timeline { background: none; padding: 0; margin: 0 }
@@ -103,6 +104,8 @@ strong { display: block; font-weight: 650; overflow-wrap: anywhere }
 #island [aria-current="page"] { color: var(--link) }
 .glider { position: absolute; top: 5px; bottom: 5px; left: 0; border-radius: 21px; background: var(--soft); will-change: transform; transition: transform .18s cubic-bezier(.2,.8,.2,1) }
 #island.dragging .glider { transition: none; background: color-mix(in srgb, var(--accent) 24%, transparent) }
+body.lite #island { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none }
+body.lite .glider { transition: none }
 body.typing #island { display: none }
 
 .strip { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -14px 6px; padding: 2px 14px 6px; scroll-snap-type: x proximity }
@@ -166,7 +169,8 @@ button.task { display: block; width: 100% }
 .free-room { display: grid; padding: 8px; border-radius: 12px; background: var(--soft); text-align: center }
 .free-room small { color: var(--hint); font-size: .72rem }
 .close { display: block; margin: 12px 4px; border-radius: 12px; padding: 10px 18px; background: var(--accent); color: var(--on-accent) }
-#progress { height: 2px; margin-bottom: 8px; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 55% 100%; background-repeat: no-repeat; animation: move 1.2s linear infinite }
+.detail-back { display: block; padding: 6px 4px; margin-bottom: 4px }
+#progress { position: absolute; inset-inline: 14px; height: 2px; pointer-events: none; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 55% 100%; background-repeat: no-repeat; animation: move 1.2s linear infinite }
 @keyframes move { from { background-position: -65% } to { background-position: 165% } }
 @media (prefers-reduced-motion: reduce) { #progress { animation: none; background-size: 100% 100% } .day-head::after, .fold-head::after, .glider, .switch, .switch::after { transition: none } }
 
