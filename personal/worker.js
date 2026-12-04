@@ -12,7 +12,7 @@ import { backgroundPolicy } from '../src/background-policy.js';
 import { deliveryHealth } from '../src/personal/delivery.js';
 import { albumDelay, homeworkMediaAllowed } from "../src/personal/homework-media.js";
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
-import { homeworkReleaseCampaign } from "../src/personal/releases.js";
+import { homeworkReleaseCampaign, miniAppBetaCampaign } from "../src/personal/releases.js";
 import { miniAppAllowed, miniAppMenuUrl, miniAppMode } from "../src/personal/miniapp-access.js";
 import { miniAppView } from "../src/personal/miniapp.js";
 import { directoryView } from "../src/personal/miniapp-directory.js";
@@ -347,7 +347,8 @@ export default {
           // An owner status check can start the queued release immediately,
           // including between the normal 15-minute night passes.
           if (update.action === "diagnostics" && String(update.userId) === String(env.ADMIN_USER_ID)
-            && await store.first("SELECT 1 FROM jobs WHERE kind='alert' AND date=? AND status='pending' LIMIT 1", homeworkReleaseCampaign)) {
+            && await store.first("SELECT 1 FROM jobs WHERE kind='alert' AND date IN (?,?) AND status='pending' LIMIT 1",
+              homeworkReleaseCampaign, miniAppBetaCampaign)) {
             context.waitUntil(kick(env, { inbox: false, deadline: Date.now() + CRON_PUMP_MS }).catch(() => {}));
           }
         }

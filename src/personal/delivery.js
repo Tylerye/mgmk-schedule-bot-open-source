@@ -11,6 +11,7 @@ import { backgroundPolicy } from '../background-policy.js';
 import { isTimetableMessage, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
 import { missingGroupText } from './missing-groups.js';
+import { miniAppBetaCampaign } from "./releases.js";
 
 const updateSurvey = "rating-update-20261123-v1";
 const surveyFormatJob = "format-" + updateSurvey;
@@ -397,8 +398,10 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       const editId = protectedMessage ? null : payload.editId;
       const rich = job.kind === "reply" ? richScreen(payload.richHtml) : null;
       const method = editId ? "editMessageText" : rich ? "sendRichMessage" : "sendMessage";
+      const betaNotice = job.kind === "alert" && job.date === miniAppBetaCampaign;
       const content = rich
         ? { chat_id: id, rich_message: rich, reply_markup: payload.keyboard, ...(editId ? {} : { disable_notification: true }) }
+        : betaNotice ? { chat_id: id, text, reply_markup: payload.keyboard, disable_web_page_preview: true, disable_notification: true }
         : sendBody(text, payload.keyboard, job.kind !== "alert" || miniAppReminder || !user.sound);
       const body = { ...content, ...(editId ? { message_id: editId } : {}) };
       // Only standalone screens are cached: automatic cards and the owner's
