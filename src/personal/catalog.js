@@ -8,7 +8,7 @@ export function groupKey(value) {
 }
 
 export function isGroupLabel(value) {
-  return /^\d{1,3}[\p{L}]{1,6}$/u.test(String(value).replace(/\s+/gu, ""));
+  return /^\d{1,3}[\p{L}]{1,6}$/u.test(groupKey(value));
 }
 
 export function displayGroup(value) {

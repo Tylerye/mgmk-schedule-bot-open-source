@@ -101,3 +101,23 @@ test("an unavailable alert endpoint leaves publication successful and still writ
   assert.ok(!paths.includes("/internal/personal/source-error"));
   assert.match(await readFile(summary, "utf8"), /1А — номер урока/u);
 });
+
+test("an unknown group label stops activation and emits only a document alert", async () => {
+  const reports = [];
+  const calls = [];
+  const request = async (path, { body }) => { calls.push({ path, payload: JSON.parse(body) }); return {}; };
+  const source = { name: "13.11.26.pdf", scheduleDate: "2026-11-13" };
+  const lines = ["¦гр.¦ур¦Предмет¦Ауд¦Преподаватель¦", "¦13ТМ¦1¦Физика¦301¦Учитель А А¦",
+    "¦З4ТМ¦1¦Химия¦301¦Учитель Б Б¦", "Зам. директора"];
+  const pdf = { source, text: "Расписание 13.11.26", pageCount: 1,
+    pages: [{ pageNumber: 1, rows: lines.map(line => ({ line })) }] };
+  await assert.rejects(publishPersonalSource({ pdf, bells: {}, source, contentHash: "fixture", generation: now, request, reports }),
+    /Personal parser coverage failed/u);
+  await publishParserAlerts(request, reports, { summary: null });
+  assert.ok(calls.every(call => !/\/(begin|stage|finish)$/u.test(call.path)));
+  assert.equal(calls.find(call => call.path.endsWith("/source-error")).payload.structuralErrors, 1);
+  const alerts = calls.filter(call => call.path.endsWith("/alert"));
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].payload.reports[0].published, false);
+  assert.deepEqual(alerts[0].payload.reports[0].events, [{ code: "document" }]);
+});

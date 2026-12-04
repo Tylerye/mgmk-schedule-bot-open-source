@@ -28,7 +28,6 @@ test("one broken group retains its safe prefix, escaped raw rows and the PDF; ev
     [lesson("", "4а"), "lesson_number"],
     ["¦¦4¦¦301¦Учитель А А¦", "subject"],
     [lesson("", 4) + "extra¦", "columns"],
-    [lesson("?", 4), "label"],
   ]) {
     const outcome = parse(rows.with(1, invalid));
     const [modified, other] = outcome.schedules;
@@ -70,17 +69,19 @@ test("a missing bell anywhere in the group is a note, and the 10% limit blocks a
   }
 });
 
-test("degraded stays in the active manifest and Mini App bootstrap, without a missing-group notice", async t => {
+test("a punctuated degraded group stays in the manifest and bootstrap, without a missing-group notice", async t => {
   const { store, close } = await personalFixture();
   t.after(close);
-  const [schedule, other] = parse([lesson("1А", 1), lesson("", "4а"), lesson("2Б", 1)]).schedules.map(compactSchedule);
+  const [schedule, other] = parse([lesson("34ТМ.", 1), lesson("", "4а"), lesson("2Б", 1)]).schedules.map(compactSchedule);
   const id = "a".repeat(64), now = new Date("2026-11-11T12:00Z");
-  await store.run("INSERT INTO users(user_id,group_id) VALUES(100,'1А')");
+  await store.run("INSERT INTO users(user_id,group_id) VALUES(100,'34ТМ')");
+  await store.setSetting("weekly:manifest", { effectiveFrom: "2026-11-01", groups: ["34ТМ"] });
+  await store.setSetting("weekly:34ТМ", { days: { thursday: { lessons: [[1, "Физика", "301"]], hours: [] } } });
   await beginDataset(store, { id, date, generation: 1, sourceId: "test-source", observations: [],
-    manifest: { "1А": schedule.hash, "2Б": other.hash } });
+    manifest: { "34ТМ": schedule.hash, "2Б": other.hash } });
   for (const degraded of [null, { reason: "unknown", rows: [] }, { reason: "order", rows: ["x".repeat(201)] },
     { reason: "subject", rows: Array(41).fill("a") }])
-    assert.equal(validSchedule({ ...schedule, degraded }, { date }, { "1А": schedule.hash }), false);
+    assert.equal(validSchedule({ ...schedule, degraded }, { date }, { "34ТМ": schedule.hash }), false);
   await stageSchedules(store, id, [schedule, other]);
   assert.equal(await finishDataset(store, id, now.getTime()), true);
   for (let i = 0; i < 3; i++) await fanoutBatch(store, now.getTime());

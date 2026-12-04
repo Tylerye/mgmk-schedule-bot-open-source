@@ -86,8 +86,9 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
       }
       current = groups.get(id) ?? { id, group: label, date, lessons: [], notes: [], statuses: [], rawRows: [], errors: [] };
       groups.set(id, current);
-    } else if (label && !current) {
+    } else if (label && !/^п\/г$/iu.test(label)) {
       structuralErrors.push({ message: "Unrecognized group column", ...ref });
+      current = null;
       continue;
     }
     dataRows++;
@@ -95,10 +96,6 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     current.rawRows.push(ref);
     accountedRows++;
     if (current.errors.length) continue;
-    if (label && !isGroupLabel(label) && !/^п\/г$/iu.test(label)) {
-      error("label", "Unrecognized group column", ref);
-      continue;
-    }
     // Short text rows are notes/statuses. A numbered lesson needs its columns.
     const merged = mergedStudentRoom(cells);
     const validColumns = cells.length === 7 || (cells.length === 5 && !cells[2]) || merged;
