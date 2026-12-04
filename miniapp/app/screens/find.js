@@ -58,15 +58,20 @@ function openDetail(key, item) {
 }
 function GroupGrid(items, choose, selected) {
   const box = make("div"), groups = new Map();
+  const visual = { A:"А", B:"В", C:"С", E:"Е", H:"Н", K:"К", M:"М", O:"О", P:"Р", T:"Т", X:"Х", Y:"У" };
   for (const item of items) {
-    const course = /^\d/u.exec(item.label)?.[0] ?? "";
-    if (!groups.has(course)) groups.set(course, []);
-    groups.get(course).push(item);
+    const label = item.label.normalize("NFKC").toUpperCase().replace(/[\s._-]+/gu,"").replace(/[ABCEHKMOPTXY]/gu,ch => visual[ch]);
+    const suffix = /^\d+(\p{L}+)$/u.exec(label)?.[1] ?? "";
+    const code = suffix.startsWith("С") ? "С" : suffix;
+    if (!groups.has(code)) groups.set(code, []);
+    groups.get(code).push(item);
   }
-  for (const key of [...groups.keys()].sort()) {
+  for (const key of [...groups.keys()].sort((a,b) => Number(a === "С") - Number(b === "С") || a.localeCompare(b,"ru"))) {
     const grid = make("div",null,"chip-grid");
-    for (const item of groups.get(key)) grid.append(locked(Chip(item.label, item.id === selected, () => choose(item))));
-    box.append(SectionHeader(key ? words().course(key) : words().other),grid);
+    for (const item of groups.get(key).sort((a,b) => a.label.localeCompare(b.label,"ru",{numeric:true})))
+      grid.append(locked(Chip(item.label, item.id === selected, () => choose(item))));
+    const title = key === "С" ? words().trades : key === "МД" ? words().marketing : key || words().other;
+    box.append(SectionHeader(title),grid);
   }
   return box;
 }
