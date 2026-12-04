@@ -33,7 +33,8 @@ function dayView(date, calendar, lang) {
     .map(note => short(note.text, 500)).filter(Boolean).slice(0, 8);
   return { date, source: schedule ? (isPublished ? "pdf" : "plan") : "none",
     preliminary: !isPublished && Boolean(schedule), events, ...(notes.length && { notes }),
-    ...(schedule?.degraded && { degraded: schedule.degraded }) };
+    ...(schedule?.degraded && { degraded: schedule.degraded }),
+    ...(schedule?.degraded && /^https:\/\//iu.test(schedule.source?.url ?? "") && { pdfUrl: schedule.source.url }) };
 }
 
 function boundedJson(result, today) {

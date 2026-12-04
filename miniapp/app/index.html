@@ -10,15 +10,15 @@
   <link rel="stylesheet" href="./app.css">
 </head>
 <body>
-  <header><h1 id="title">Расписание</h1><p id="subtitle"></p></header>
   <div id="progress" hidden></div>
   <p id="status" role="status">Загружаем расписание…</p>
   <main id="content"></main>
   <nav id="island" aria-label="Разделы" hidden>
     <span class="glider" aria-hidden="true"></span>
+    <button type="button" data-tab="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 11 9-8 9 8M5 10v11h5v-6h4v6h5V10"/></svg><span>Главная</span></button>
     <button type="button" data-tab="schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg><span>Расписание</span></button>
-    <button type="button" data-tab="homework"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M9 11.5h6M9 15.5h6"/></svg><span>ДЗ</span></button>
-    <button type="button" data-tab="find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>Найти</span></button>
+    <button type="button" data-tab="study"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M9 11.5h6M9 15.5h6"/></svg><span>Учёба</span></button>
+    <button type="button" data-tab="find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>Поиск</span></button>
     <button type="button" data-tab="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="4"/><path d="M4.5 20.5c1.2-4 4-6 7.5-6s6.3 2 7.5 6"/></svg><span>Профиль</span></button>
   </nav>
 </body>

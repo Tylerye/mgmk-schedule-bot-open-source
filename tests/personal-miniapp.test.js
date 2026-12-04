@@ -350,6 +350,9 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
     await db.prepare("INSERT INTO users(user_id,group_id,blocked,language) VALUES (100,?,0,'ru'),(200,'EMPTY',0,'en'),(300,?,1,'ru'),(400,NULL,0,'ru')").bind(group, group).run();
     const schedule = await sampleSchedule(group, date);
     const saturday = await sampleSchedule(group, "2026-12-05");
+    const pdfUrl = "https://example.invalid/schedule.pdf";
+    saturday.degraded = { reason: "empty", rows: [] };
+    for (const entry of [schedule, saturday]) entry.source = { ...entry.source, url: pdfUrl };
     for (const entry of [schedule, saturday]) {
       await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES(?,?,1,'{}',1,'ready')").bind(entry.date, entry.date).run();
       await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,?,1)").bind(entry.date, entry.date).run();
@@ -383,6 +386,8 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
       assert.equal(data.group.id, group);
       assert.equal(data.week.from, date);
       assert.equal(data.week.days.find(day => day.date === saturday.date).source, "pdf");
+      assert.equal(data.week.days.find(day => day.date === saturday.date).pdfUrl, pdfUrl);
+      assert.equal(Object.hasOwn(data.week.days.find(day => day.date === date), "pdfUrl"), false);
       assert.equal(data.week.days.find(day => day.date === date).source, "pdf");
       assert.equal(data.week.days.find(day => day.date === "2026-12-08").source, "plan");
       assert.doesNotMatch(body, /PLAN MUST NOT WIN/u);
