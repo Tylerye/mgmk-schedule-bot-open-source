@@ -1,6 +1,6 @@
-import { capital, format, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words } from "../model.js";
-import { Banner, button, Chip, EmptyState, LargeTitle, make } from "../ui.js";
-import { invalidateRoot, lowMotion } from "../nav.js";
+import { capital, format, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
+import { Banner, button, EmptyState, icon, make } from "../ui.js";
+import { closeSheet, invalidateRoot, lowMotion, Sheet } from "../nav.js";
 import { subjectId } from "../subjects.js";
 import { openTask } from "./study.js";
 import { lessonView, saveSplit } from "../subgroups.js";
@@ -24,104 +24,147 @@ export function dayBanner(day) {
   if (day.degraded && /^https:\/\//iu.test(day.pdfUrl ?? "")) banner.append(button(words().pdfOpen, "link", () => webApp?.openLink?.(day.pdfUrl)));
   return banner;
 }
-export function SplitOptions(split, choose) {
-  const box = make("div", null, "split-options");
-  const sameSubject = new Set(split.variants.map(v => subjectId(v.subject))).size === 1;
-  for (const variant of split.variants) {
-    const label = [(!sameSubject || !variant.teacher) && variant.subject, person(variant.teacher), variant.subgroup, roomName(variant.room)].filter(Boolean).join(" · ");
-    box.append(button(label, "list-row", () => choose(variant)));
+const roomText = raw => {
+  const room = roomName(raw);
+  return room && (/^\d/u.test(room) ? (state.lang === "en" ? "Rm " : "каб. ") : "") + room;
+};
+const metaOf = variant => [roomText(variant.room), person(variant.teacher)].filter(Boolean).join(" · ");
+const sameSubject = split => new Set(split.variants.map(v => subjectId(v.subject))).size === 1;
+
+// One question per split: which teacher is yours. The answer stays on this device.
+function chooseSplit(split, group, done) {
+  const w = words();
+  Sheet(w.splitTitle, parent => {
+    parent.append(make("p", w.splitQuestion(split.variants.length), "sheet-lead"));
+    const list = make("div", null, "options");
+    for (const variant of split.variants) {
+      const option = button(null, "option", () => pick(variant));
+      option.append(make("strong", [!sameSubject(split) && variant.subject, person(variant.teacher) || variant.subject].filter(Boolean).join(" · ")),
+        make("small", [roomText(variant.room), variant.subgroup && w.subgroupNo(variant.subgroup)].filter(Boolean).join(" · ")));
+      list.append(option);
+    }
+    parent.append(list, button(w.allSplits, "link block", () => pick("all")));
+  });
+  function pick(variant) {
+    saveSplit(group, split.family, variant);
+    closeSheet(true);
+    invalidateRoot("study"); invalidateRoot("schedule");
+    done();
   }
-  box.append(button(words().allSplits, "link", () => choose("all")));
-  return box;
 }
-function LessonRow(event, time, tasks, group, changed) {
-  const active = time && event.start <= time && time < event.end;
+
+function LessonRow(event, time, tasks, group, changed, badged = new Set()) {
+  const w = words(), active = time && event.start <= time && time < event.end;
   const row = make("article", null, "lesson" + (active ? " active" : time && event.end <= time ? " past" : ""));
   const when = make("div", null, "when"), body = make("div", null, "lesson-body");
   when.append(make("time", event.start), make("time", event.end));
   const view = lessonView(event, group);
-  function lineFor(variant, withTasks) {
-    const line = make("div", null, "variant");
-    line.append(make("strong", [variant.subject, variant.subgroup].filter(Boolean).join(" · ")));
-    const room = roomName(variant.room);
-    const meta = [room && (/^\d/u.test(room) ? (state.lang === "en" ? "Rm " : "каб. ") : "") + room, person(variant.teacher)].filter(Boolean);
-    if (meta.length) line.append(make("small", meta.join(" · ")));
-    for (const task of withTasks ? tasks.filter(t => subjectId(t.subject) === subjectId(variant.subject)) : []) {
-      const link = button(null, "task-link", () => openTask(task.id));
-      link.setAttribute("aria-label", words().homework + " · " + task.subject);
-      line.append(link);
+  const several = view.variants.length > 1, uniform = sameSubject({ variants: view.variants });
+  const head = make("div", null, "lesson-head");
+  head.append(make("strong", uniform ? view.variants[0].subject : [...new Set(view.variants.map(v => v.subject))].join(" / "), "subject"));
+  // The badge sits on the first class of the subject that day, not on every pair.
+  const own = tasks.filter(t => !badged.has(t.id) && view.variants.some(v => subjectId(t.subject) === subjectId(v.subject)));
+  own.forEach(t => badged.add(t.id));
+  if (own.length) {
+    const badge = button(w.hwBadge + (own.length > 1 ? " " + own.length : ""), "hw-badge", () => openTask(own[0].id));
+    badge.setAttribute("aria-label", w.homework + " · " + own[0].subject);
+    head.append(badge);
+  }
+  body.append(head);
+  if (!several) {
+    const meta = metaOf(view.variants[0]);
+    if (meta) body.append(make("p", meta, "meta"));
+  } else {
+    const list = make("ul", null, "variants");
+    for (const variant of view.variants) {
+      const item = make("li");
+      item.append(make("span", [!uniform && variant.subject, person(variant.teacher)].filter(Boolean).join(" · ") || variant.subject),
+        make("small", roomText(variant.room)));
+      list.append(item);
     }
-    return line;
+    body.append(list);
   }
-  for (const variant of view.variants) body.append(lineFor(variant, true));
-  if (view.own) {
-    const others = make("details");
-    others.append(make("summary", (state.lang === "en" ? "+ " : "Ещё ") + words().splitCount(view.split.variants.length - 1)));
-    for (const variant of view.split.variants.filter(v => v !== view.own)) others.append(lineFor(variant, false));
-    body.append(others);
-  } else if (view.split && !view.choice) {
-    body.append(make("p", words().splitQuestion(view.split.variants.length)),
-      SplitOptions(view.split, variant => {
-        saveSplit(group, view.split.family, variant);
-        invalidateRoot("study"); invalidateRoot("profile"); invalidateRoot("schedule");
-        changed(event.number);
-      }));
-  } else if (view.split && !view.choice?.all) {
-    body.append(make("small", words().missingSplit));
+  if (view.split) {
+    const label = view.own ? w.splitMine : view.choice?.all ? w.splitAll : view.choice ? w.missingSplit : w.splitPick;
+    const pick = button(null, "split-pick" + (view.choice ? "" : " ask"), () => chooseSplit(view.split, group, () => changed(event.number)));
+    pick.append(make("span", label), icon("chevron"));
+    body.append(pick);
   }
-  if (event.groups?.length) body.append(make("small", event.groups.join(", ")));
+  if (event.groups?.length) body.append(make("p", event.groups.join(", "), "meta"));
   if (active) body.append(progress(event, time));
   row.append(when, body);
   return row;
 }
+
 const offsetDate = (date, offset) => new Date(noon(date).valueOf() + offset * 86400000).toISOString().slice(0,10);
-function WeekStrip(date, select, tasks) {
+function WeekStrip(date, select, map) {
   const row = make("div", null, "week-strip"), weekday = noon(date).getUTCDay(), currentDate = today();
   const monday = offsetDate(date, -(weekday === 0 ? 6 : weekday - 1));
   for (let n = 0; n < 6; n++) {
-    const value = offsetDate(monday, n);
-    const b = Chip(null, value === date, () => select(value));
-    b.append(make("small", format({ weekday: "short" }).format(noon(value))), make("b", String(noon(value).getUTCDate())));
-    if (tasks.some(t => t.date === value)) b.classList.add("has-task");
-    if (value < currentDate) b.classList.add("past");
-    if (value === currentDate) b.setAttribute("aria-current", "date");
-    b.setAttribute("aria-label", longDate(value)); row.append(b);
+    const value = offsetDate(monday, n), known = map.get(value);
+    const cell = button(null, "day-cell", () => select(value));
+    cell.setAttribute("aria-pressed", String(value === date));
+    cell.append(make("small", format({ weekday: "short" }).format(noon(value)).replace(".", "")), make("b", String(noon(value).getUTCDate())));
+    if (value < currentDate) cell.classList.add("past");
+    if (value === currentDate) { cell.classList.add("today"); cell.setAttribute("aria-current", "date"); }
+    if (!known || known.source === "none") cell.classList.add("blank");
+    cell.setAttribute("aria-label", longDate(value));
+    row.append(cell);
   }
   return row;
 }
 function dayList(item, tasks, group, changed) {
-  const box = make("div", null, "day-list"), note = dayBanner(item);
+  const w = words(), box = make("div", null, "day-list"), note = dayBanner(item);
   if (note) box.append(note);
   const time = item.date === today() ? nowTime() : null;
-  if (!item.events.length) box.append(EmptyState(item.source === "none" ? words().none : words().emptyDay));
+  if (!item.events.length) box.append(EmptyState(item.source !== "none" ? w.emptyDay : item.date < today() ? w.nonePast : w.none));
   let previous;
+  const badged = new Set();
   for (const event of item.events) {
     if (event.type === "lesson") {
       if (previous?.type === "lesson" && previous.end < event.start)
-        box.append(make("p", words().break + " " + (minutes(event.start) - minutes(previous.end)) + " " + words().min, "gap"));
-      const row = LessonRow(event, time, tasks.filter(t => t.date === item.date), group, changed);
+        box.append(make("p", w.break + " · " + (minutes(event.start) - minutes(previous.end)) + " " + w.min, "gap"));
+      const row = LessonRow(event, time, tasks.filter(t => t.date === item.date), group, changed, badged);
       row.dataset.lesson = event.number;
       box.append(row);
     } else {
       const duration = event.start && event.end ? minutes(event.end) - minutes(event.start) : 0;
-      box.append(make("p", (event.subject || words()[event.type] || words().break) + (duration > 0 ? " " + duration + " " + words().min : ""), "gap " + event.type));
+      box.append(make("p", (event.subject || w[event.type] || w.break) + (duration > 0 ? " · " + duration + " " + w.min : ""), "gap " + event.type));
     }
     previous = event;
   }
   return box;
 }
-// Only the current day is built on mount. A neighbor is prepared when a horizontal swipe begins.
-function currentLine(day, group, slide) {
-  const time = nowTime(), event = lessonsOf(day).find(lesson => lesson.end > time);
+function NowCard(day, group, slide) {
+  const w = words(), time = nowTime(), event = lessonsOf(day).find(lesson => lesson.end > time);
   if (!event) return null;
-  const view = lessonView(event, group), chosen = view.own ?? event;
-  const prefix = event.start <= time ? words().now : words().inMinutes(minutes(event.start) - minutes(time));
-  const description = view.split && !view.own
-    ? [...new Set(view.split.variants.map(v => v.subject))].join(" / ") + " · " + words().splitCount(view.split.variants.length)
-    : [chosen.subject, event.start <= time && words().until + " " + event.end, roomName(chosen.room), person(chosen.teacher)].filter(Boolean).join(" · ");
-  return button(prefix + ": " + description, "now-line link", () => {
-    slide.querySelector('[data-lesson="' + event.number + '"]')?.scrollIntoView({block:"start",behavior:lowMotion() ? "instant" : "smooth"});
+  const view = lessonView(event, group), chosen = view.own ?? event, running = event.start <= time;
+  const card = button(null, "now", () => {
+    slide.querySelector('[data-lesson="' + event.number + '"]')?.scrollIntoView({block:"center",behavior:lowMotion() ? "instant" : "smooth"});
   });
+  card.append(make("small", running ? w.now + " · " + w.until + " " + event.end : w.inMinutes(minutes(event.start) - minutes(time)) + " · " + event.start, "now-label"));
+  if (view.split && !view.own) {
+    card.append(make("strong", sameSubject(view.split) ? event.subject : [...new Set(view.split.variants.map(v => v.subject))].join(" / ")),
+      make("span", w.splitCount(view.split.variants.length) + " · " + w.splitHint, "meta"));
+  } else {
+    card.append(make("strong", chosen.subject));
+    const meta = metaOf(chosen);
+    if (meta) card.append(make("span", meta, "meta"));
+  }
+  if (running) card.append(progress(event, time));
+  return card;
+}
+function DayHeader(date, heading, preliminary) {
+  const w = words(), box = make("header", null, "title day-title"), text = make("div", null, "title-text");
+  const shift = dayDiff(today(), date);
+  const relative = shift === 0 ? w.today : shift === 1 ? w.tomorrow : shift === -1 ? w.yesterday : null;
+  const dayMonth = format({ day: "numeric", month: "long" }).format(noon(date));
+  text.append(make("h1", heading || capital(format({ weekday: "long" }).format(noon(date)))));
+  const hint = make("p", heading ? capital(longDate(date)) : [dayMonth, relative?.toLowerCase()].filter(Boolean).join(" · "), "title-hint");
+  if (preliminary) hint.append(make("span", w.plan, "tag"));
+  text.append(hint);
+  box.append(text);
+  return box;
 }
 export function DayPager(days, cursor, { own = false, heading } = {}) {
   const shell = make("div", null, "day-view");
@@ -133,17 +176,14 @@ export function DayPager(days, cursor, { own = false, heading } = {}) {
   function draw() {
     const date = cursor.date ?? defaultDay(days), current = fallback(date);
     const keys = [...new Set([...map.keys(), date])].sort(), at = keys.indexOf(date);
-    const label = capital(longDate(date));
-    const head = LargeTitle(heading || label, current.preliminary ? make("small", words().plan, "plan") : null, heading ? label : null);
     const changed = number => {
       draw();
       shell.querySelector('[data-lesson="' + number + '"]')?.scrollIntoView({block:"nearest"});
     };
     const pager = make("div", null, "day-pager"), slide = dayList(current, tasks, group, changed);
-    const strip = WeekStrip(date, select, tasks);
     pager.append(slide);
-    const now = own && date === today() ? currentLine(current, group, slide) : null;
-    shell.replaceChildren(head, strip, ...(now ? [now] : []), pager);
+    const now = own && date === today() ? NowCard(current, group, slide) : null;
+    shell.replaceChildren(DayHeader(date, heading, current.preliminary), WeekStrip(date, select, map), ...(now ? [now] : []), pager);
     let touch, neighbor, target, finishing = false;
     pager.onpointerdown = e => {
       if (!finishing && e.isPrimary && e.clientX > 28) touch = { x: e.clientX, y: e.clientY, dx: 0 };
@@ -160,7 +200,7 @@ export function DayPager(days, cursor, { own = false, heading } = {}) {
       }
       touch.dx = next ? dx : 0;
       if (!next) { slide.style.transform = ""; return; }
-      pager.setPointerCapture(e.pointerId);
+      if (!pager.hasPointerCapture(e.pointerId)) pager.setPointerCapture(e.pointerId);
       slide.style.transform = "translateX(" + dx + "px)";
       neighbor.style.transform = "translateX(calc(" + (dx < 0 ? "100%" : "-100%") + " + " + dx + "px))";
     };
@@ -173,8 +213,8 @@ export function DayPager(days, cursor, { own = false, heading } = {}) {
       if (lowMotion()) { finish(); return; }
       finishing = true;
       const duration = 180, dir = dx < 0 ? 1 : -1;
-      neighbor.animate([{ transform: neighbor.style.transform }, { transform: "translateX(" + (advance ? 0 : dir * 100) + "%)" }], { duration, fill: "forwards" });
-      slide.animate([{ transform: slide.style.transform }, { transform: "translateX(" + (advance ? -dir * 100 : 0) + "%)" }], { duration, fill: "forwards" }).onfinish = finish;
+      neighbor.animate([{ transform: neighbor.style.transform }, { transform: "translateX(" + (advance ? 0 : dir * 100) + "%)" }], { duration, fill: "forwards", easing: "cubic-bezier(.2,.8,.25,1)" });
+      slide.animate([{ transform: slide.style.transform }, { transform: "translateX(" + (advance ? -dir * 100 : 0) + "%)" }], { duration, fill: "forwards", easing: "cubic-bezier(.2,.8,.25,1)" }).onfinish = finish;
     }
     pager.onpointerup = () => release(true);
     pager.onpointercancel = () => release(false);

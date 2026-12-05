@@ -385,6 +385,9 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
       const body = await response.text(), data = JSON.parse(body);
       assert.equal(data.group.id, group);
       assert.equal(data.week.from, date);
+      assert.deepEqual(data.week.days.map(day => day.date).filter(day => day < date),
+        ["2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"]);
+      assert.equal(new Set(data.week.days.map(day => day.date)).size, data.week.days.length);
       assert.equal(data.week.days.find(day => day.date === saturday.date).source, "pdf");
       assert.equal(data.week.days.find(day => day.date === saturday.date).pdfUrl, pdfUrl);
       assert.equal(Object.hasOwn(data.week.days.find(day => day.date === date), "pdfUrl"), false);

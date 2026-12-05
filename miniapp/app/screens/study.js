@@ -1,36 +1,26 @@
 import { state, words, findTask, today, nowTime, fold, dateLabel } from "../model.js";
-import { Banner, button, Card, Chip, confirmAction, EmptyState, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented } from "../ui.js";
+import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
 import { act, actSeries, say } from "../app.js";
 import { attachments, pickFiles, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
 
 let filter = "active";
-let toast, toastTimer;
 function toggle(item, done) {
   const group = state.data.group.id;
   return act({ action: (item.done ? "hw:reopen:" : "hw:done:") + item.id }, () => {
     if (item.done) return;
     done?.();
-    toast?.remove();
-    clearTimeout(toastTimer);
-    toast = make("aside", null, "toast");
-    const message = make("span", words().markDone);
-    message.setAttribute("role", "status");
-    const dismiss = () => { toast?.remove(); clearTimeout(toastTimer); };
-    toast.append(message, button(words().undo, "link", () => {
-      if (state.pending) return;
-      dismiss();
-      if (state.data?.group.id === group && findTask(item.id)?.done) void act({action:"hw:reopen:" + item.id});
-    }));
-    document.body.append(toast);
-    toastTimer = setTimeout(dismiss, 4000);
+    showToast(words().doneToast, words().undo, () => {
+      if (!state.pending && state.data?.group.id === group && findTask(item.id)?.done) void act({action:"hw:reopen:" + item.id});
+    });
   });
 }
 function TaskRow(item) {
   const row = make("div", null, "task-row");
   if (state.data.settings) {
-    const check = locked(button(item.done ? "✓" : "", "check", () => toggle(item)));
+    const check = locked(button(null, "check" + (item.done ? " on" : ""), () => toggle(item)));
+    check.append(icon("check"));
     check.setAttribute("aria-label", words()[item.done ? "reopenTask" : "markDone"] + " · " + item.subject);
     row.append(check);
   }
@@ -46,14 +36,15 @@ function TaskRow(item) {
 }
 export function study(parent) {
   const w = words(), tasks = state.data.homework, date = today();
-  const add = state.data.settings ? button(w.record, "primary add", () => editTask()) : null;
-  parent.append(LargeTitle(w.study, add), Segmented([["hw",w.homework]], "hw", () => {}));
-  const content = make("div"), chips = make("div", null, "filters");
+  const add = state.data.settings ? button(null, "pill-button", () => editTask()) : null;
+  add?.append(icon("plus"), make("span", w.record));
+  parent.append(LargeTitle(w.study, add));
+  const content = make("div", null, "task-groups"), chips = make("div");
   const isLate = item => !item.done && item.date && item.date < date;
   function paint() {
     const late = tasks.filter(isLate).length, done = tasks.filter(item => item.done).length;
-    chips.replaceChildren(Segmented([["active",w.activeTasks + " " + (tasks.length - late - done)],
-      ["late",w.late + " " + late],["done",w.completed + " " + done]], filter, id => { filter = id; paint(); }));
+    chips.replaceChildren(Segmented([["active",w.activeTasks,tasks.length - late - done],
+      ["late",w.late,late],["done",w.completed,done]], filter, id => { filter = id; paint(); }));
     const groups = new Map();
     for (const item of tasks.filter(i => filter === "done" ? i.done : filter === "late" ? isLate(i) : !i.done && !isLate(i))) {
       const key = item.date || ""; if (!groups.has(key)) groups.set(key, []);
@@ -70,7 +61,9 @@ export function study(parent) {
 export function openTask(id) {
   push(parent => {
     const w = words(), item = findTask(id);
-    parent.append(button(w.back, "back", back));
+    const backButton = button(null, "back", back);
+    backButton.append(icon("back"), make("span", w.back));
+    parent.append(backButton);
     if (!item) { parent.append(EmptyState(w.emptyHomework)); return; }
     parent.append(LargeTitle(item.subject, null, item.date ? dateLabel(item.date) + (item.preliminary ? " · " + w.plan : "") : w.noDeadline),
       Card(make("p", item.text, "task-text")));
@@ -99,7 +92,7 @@ function subjectStep(parent, draft, choose) {
   if (near.size) {
     parent.append(SectionHeader(words().soonClasses));
     for (const { subject, hint } of near.values()) {
-      const row = ListRow(subject.label, () => choose(subject)); row.append(make("small", hint)); parent.append(row);
+      parent.append(ListRow(subject.label, () => choose(subject), hint));
     }
   }
   fill(); parent.append(search, list);
@@ -119,7 +112,7 @@ export function editTask(id) {
       }); return;
     }
     const subject = item?.subject || draft.subject.label;
-    parent.append(item ? SectionHeader(subject) : button(subject + " ›", "link", () => { draft.stage = "subject"; repaint(); }));
+    parent.append(item ? SectionHeader(subject) : Card(ListRow(w.subject, () => { draft.stage = "subject"; repaint(); }, subject)));
     const text = make("textarea");
     text.maxLength = 1000; text.rows = 4; text.enterKeyHint = "done"; text.placeholder = w.text;
     text.setAttribute("aria-label",w.text); text.value = draft.text;

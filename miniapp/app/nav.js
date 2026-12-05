@@ -1,12 +1,12 @@
 import { atLeast, haptic, state, webApp, words } from "./model.js";
-import { button, confirmAction, make, Screen } from "./ui.js";
+import { button, confirmAction, icon, make, Screen } from "./ui.js";
 
 const host = document.querySelector("#content"), island = document.querySelector("#island");
 const buttons = [...island.querySelectorAll("button")], glider = island.querySelector(".glider");
 const initialTab = buttons[0].dataset.tab;
 island.style.setProperty("--tabs", buttons.length);
 const tabs = new Map();
-let active = initialTab, requested = active, roots, modal, overlayBack, switchTimer, showRequested;
+let active = initialTab, requested = active, roots, modal, overlayBack;
 let islandLeft = 0, slot = 0;
 const index = name => buttons.findIndex(el => el.dataset.tab === name);
 export const currentTab = () => active;
@@ -54,7 +54,7 @@ export function overlay(handler) { overlayBack = handler; backButton(); }
 export function redraw({ all = false, sheet = false } = {}) {
   if (all) for (const {stack} of tabs.values()) for (const view of stack) view.stale = true;
   else if (top()) top().stale = true;
-  if (state.data && !switchTimer && !drag?.moved) paint(top());
+  if (state.data && !drag?.moved) paint(top());
   if (sheet && modal) modal.paint();
 }
 function selectButton(name) {
@@ -72,51 +72,29 @@ function measure() {
   slot = island.clientWidth / buttons.length;
 }
 function position(value) { glider.style.transform = "translate3d(" + value * 100 + "%,0,0)"; }
-function finishSwitch() {
-  clearTimeout(switchTimer);
-  switchTimer = null;
-  const show = showRequested;
-  showRequested = null;
-  show?.();
-}
-function finishAfterGlider() {
-  if (glider.getAnimations().some(animation => animation.playState === "running")) {
-    clearTimeout(switchTimer);
-    switchTimer = setTimeout(finishAfterGlider, 50);
-  } else finishSwitch();
-}
-glider.addEventListener("transitionend", event => {
-  if (event.propertyName === "transform" && !island.classList.contains("dragging")) finishAfterGlider();
-});
+// Tabs switch at once, like native tab bars. The glider is a compositor-only
+// transform on its own layer, so painting the screen does not stall it.
 export function switchTab(name, { root = false, quiet = false } = {}) {
   if (hasOverlay() || state.pending || !roots[name]) return;
-  const moving = Boolean(switchTimer);
   requested = name;
   const same = active === name;
   position(index(name));
   selectButton(name);
-  if (!same && !quiet) requestAnimationFrame(() => { if (requested === name) haptic("select"); });
+  if (!same && !quiet) requestAnimationFrame(() => haptic("select"));
   if (state.flash) { state.flash = ""; document.querySelector("#status").hidden = true; }
-  clearTimeout(switchTimer);
-  showRequested = () => {
-    const previous = tabs.get(active);
-    if (previous && !same) previous.panel.hidden = true;
-    const direction = index(name) >= index(active) ? 1 : -1;
-    active = name;
-    const next = getTab(name);
-    next.panel.hidden = false;
-    if (root || same) {
-      next.stack.splice(1).forEach(view => view.el.remove());
-      next.stack[0].el.hidden = false;
-      next.stack[0].el.inert = false;
-      next.stack[0].el.scrollTop = 0;
-    }
-    paint(top());
-    if (!same) motion(next.panel, [{ opacity: 0, transform: "translateX(" + direction * 12 + "px)" }, { opacity: 1, transform: "none" }], 180);
-    backButton();
-  };
-  if ((!moving && same && !drag?.moved) || matchMedia("(prefers-reduced-motion: reduce)").matches) finishSwitch();
-  else switchTimer = setTimeout(finishAfterGlider, 400);
+  const previous = tabs.get(active);
+  if (previous && !same) previous.panel.hidden = true;
+  active = name;
+  const next = getTab(name);
+  next.panel.hidden = false;
+  if (root || same) {
+    next.stack.splice(1).forEach(view => view.el.remove());
+    next.stack[0].el.hidden = false;
+    next.stack[0].el.inert = false;
+    if (same) next.stack[0].el.scrollTo({ top: 0, behavior: lowMotion() ? "instant" : "smooth" });
+  }
+  paint(top());
+  backButton();
 }
 export function push(draw) {
   const section = tabs.get(active), previous = top(), view = entry(draw);
@@ -196,7 +174,8 @@ export function Sheet(label, draw, cleanup) {
   const el = make("div", null, "sheet");
   el.setAttribute("aria-label", label);
   const handle = make("div", null, "sheet-head");
-  handle.append(make("h2", label), button("×", "close-sheet", () => closeSheet()));
+  handle.append(make("h2", label), button(null, "close-sheet", () => closeSheet()));
+  handle.lastChild.append(icon("close"));
   handle.lastChild.setAttribute("aria-label", words().close);
   const body = make("div", null, "sheet-body");
   el.append(handle, body);
@@ -216,8 +195,6 @@ export function showShell(available, options) {
     closeSheet(true);
     overlayBack?.();
     tabs.clear(); host.replaceChildren(); active = requested = initialTab;
-    showRequested = null;
-    finishSwitch();
   } else {
     getTab(active);
     selectButton(requested);
@@ -261,7 +238,11 @@ function endDrag(e, commit) {
   drag = null;
 }
 island.onpointerup = e => endDrag(e, true);
-island.onpointercancel = island.onlostpointercapture = e => endDrag(e, false);
+island.onpointercancel = e => endDrag(e, false);
+// A finger implicitly captures the button it touched. Moving the capture to the
+// island makes that button fire lostpointercapture, which bubbles up here; only
+// the island's own capture loss may cancel the drag.
+island.onlostpointercapture = e => { if (e.target === island) endDrag(e, false); };
 island.onpointerleave = e => { if (!drag?.moved) endDrag(e, false); };
 island.onclick = e => { const name = e.target.closest("button")?.dataset.tab; if (name && !suppressClick) switchTab(name); };
 island.oncontextmenu = e => e.preventDefault();

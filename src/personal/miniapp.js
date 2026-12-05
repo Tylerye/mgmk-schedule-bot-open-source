@@ -89,7 +89,10 @@ export async function miniAppView(store, id, now, v1 = false) {
   const range = weekRange(now), { today } = range;
   const state = await readHomework(store, id);
   const groupState = { ...state, items: state.items.filter(item => item.group === user.group_id) };
-  let from = range.start < today ? range.start : today;
+  // After Saturday classes the default week is the next one, but the days that
+  // already passed this week stay reachable by swiping back.
+  const thisMonday = addDays(today, -((new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7));
+  let from = thisMonday < range.start ? thisMonday : range.start;
   const nextSearchEnd = addDays(today, 7);
   let through = range.end > nextSearchEnd ? range.end : nextSearchEnd;
   const anchor = earliestHomework(groupState.items, user.group_id, now);
@@ -103,7 +106,8 @@ export async function miniAppView(store, id, now, v1 = false) {
     return datesBySubject.get(key);
   };
   const days = Array.from({ length: 6 }, (_, index) => dayView(addDays(range.start, index), calendar, lang));
-  if (today < range.start || today > range.end) days.push(dayView(today, calendar, lang));
+  if (thisMonday < range.start) days.push(...Array.from({ length: 6 }, (_, index) => dayView(addDays(thisMonday, index), calendar, lang)));
+  if (!days.some(day => day.date === today)) days.push(dayView(today, calendar, lang));
   if (!days.some(day => day.date >= today && day.events.some(event => event.type === "lesson"))) {
     for (let date = addDays(range.end > today ? range.end : today, 1); date <= through && date <= nextSearchEnd; date = addDays(date, 1)) {
       const day = dayView(date, calendar, lang);

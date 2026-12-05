@@ -1,5 +1,5 @@
-import { state, words, webApp, fold, person, roomName } from "../model.js";
-import { Banner, button, Chip, confirmAction, EmptyState, LargeTitle, locked, make, searchBox, SectionHeader, Segmented } from "../ui.js";
+import { state, words, webApp, fold, person, roomName, today } from "../model.js";
+import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented } from "../ui.js";
 import { back, closeSheet, invalidateRoot, push, Sheet } from "../nav.js";
 import { act, api } from "../app.js";
 import { DayPager } from "./day.js";
@@ -10,10 +10,23 @@ const labels = () => ({ group:words().groups, teacher:words().teachers, room:wor
 const display = (kind,item) => kind === "room" ? roomName(item.label) : kind === "teacher" ? person(item.label) : item.label;
 let lists = new Map(), query = "", kind = "group";
 export function clearDirectory() { lists = new Map(); }
+// Group and teacher lists change at most once a day, so a copy from today is
+// reused across opens. Rooms carry "free now" and always come from the server.
+const storedKey = key => "mgmk.directory.v1." + key;
+function stored(key) {
+  try {
+    const item = JSON.parse(localStorage.getItem(storedKey(key)));
+    return item?.date === today() && item.lang === state.lang && Array.isArray(item.value?.items) ? item.value : null;
+  } catch { return null; }
+}
+function store(key, value) {
+  try { localStorage.setItem(storedKey(key), JSON.stringify({ date: today(), lang: state.lang, value })); } catch { /* Optional cache. */ }
+}
 function directory(key) {
   if (!lists.has(key)) {
-    const cache = lists;
-    cache.set(key, api("directory",{kind:key}).catch(error => { cache.delete(key); throw error; }));
+    const cache = lists, copy = key !== "room" && stored(key);
+    const request = copy ? Promise.resolve(copy) : api("directory",{kind:key}).then(value => { if (key !== "room") store(key, value); return value; });
+    cache.set(key, request.catch(error => { cache.delete(key); throw error; }));
   }
   return lists.get(key);
 }
@@ -37,15 +50,18 @@ function openDetail(key, item) {
   let result, error, painted;
   function paint(parent) {
     const tools = make("div",null,"detail-tools"), favorite = saved("favorites").some(match);
-    const star = button(favorite ? "★" : "☆", "star", () => {
+    const star = button(null, "icon-button star", () => {
       const current = saved("favorites");
       remember("favorites", current.some(match) ? current.filter(i => !match(i)) : [record,...current]);
       const on = saved("favorites").some(match);
-      star.textContent = on ? "★" : "☆"; star.setAttribute("aria-label", words()[on ? "unstar":"star"]);
+      star.setAttribute("aria-label", words()[on ? "unstar":"star"]);
       star.setAttribute("aria-pressed", String(on));
     });
+    star.append(icon("star"));
     star.setAttribute("aria-label", words()[favorite ? "unstar":"star"]); star.setAttribute("aria-pressed", String(favorite));
-    tools.append(button(words().back, "back", back),star);
+    const backButton = button(null, "back", back);
+    backButton.append(icon("back"), make("span", words().back));
+    tools.append(backButton, star);
     parent.append(tools);
     painted = make("div"); parent.append(painted); show();
   }
@@ -73,8 +89,8 @@ function GroupGrid(items, choose, {selected, collapsed = false} = {}) {
     const title = specialtyLabel(key,state.lang) || words().other;
     if (collapsed) {
       const details = make("details");
-      details.append(make("summary", title, "section-title"), grid); box.append(details);
-    } else box.append(SectionHeader(title),grid);
+      details.append(make("summary", title, "spec-title"), grid); box.append(details);
+    } else box.append(make("h2", title, "spec-title"),grid);
   }
   return box;
 }
@@ -84,8 +100,8 @@ function freeRooms(free) {
   const row = make("div",null,"free-list");
   for (const room of free.rooms) {
     if (!isRoomNumber(room.label) && !/^СЗ/iu.test(room.label)) continue;
-    const chip = button(roomName(room.label), "chip", () => openDetail("room",room));
-    chip.append(make("small", room.until ? w.freeUntil(room.until) : w.freeAll)); row.append(chip);
+    const chip = button(null, "chip room-chip", () => openDetail("room",room));
+    chip.append(make("b", roomName(room.label)), make("small", room.until ? w.freeUntil(room.until) : w.freeAll)); row.append(chip);
   }
   if (free.preliminary) box.append(make("small",w.plan));
   box.append(row); return row.childElementCount ? box : null;
@@ -107,8 +123,8 @@ function section(result, key, items, searching) {
   }
   for (const [group, entries] of buckets) {
     section.append(SectionHeader(key === "teacher" ? group : group ? words().floor(group) : words().other));
-    const list = make("div",null,key === "teacher" ? "results" : "chip-grid");
-    for (const i of entries) list.append(button(display(key,i), key === "teacher" ? "list-row" : "chip", () => openDetail(key,i)));
+    const list = key === "teacher" ? Card() : make("div",null,"chip-grid");
+    for (const i of entries) list.append(key === "teacher" ? ListRow(display(key,i), () => openDetail(key,i)) : button(display(key,i), "chip", () => openDetail(key,i)));
     section.append(list);
   }
   return section;
@@ -147,7 +163,7 @@ export function find(parent) {
       if (turn !== version) return;
       for (const [index,value] of values.entries()) if (value.status === "fulfilled") {
         const k = alternatives[index], count = matches(value.value,k).length;
-        if (count) list.append(button(words().inSegment(labels()[k],count), "list-row", () => select(k)));
+        if (count) list.append(Card(ListRow(words().inSegment(labels()[k],count), () => select(k))));
       }
     } catch (error) {
       if (turn !== version) return;
@@ -170,7 +186,7 @@ export function groupPicker() {
           if (state.pending || !await confirmAction(words().changeGroup(item.label),words().go) || !box.isConnected) return;
           await act({action:"group:" + item.id}, () => closeSheet(true));
         };
-        box.replaceChildren(SectionHeader(words().myGroup), make("p",current.label),
+        box.replaceChildren(SectionHeader(words().myGroup), Card(make("p",current.label,"card-value")),
           items.length ? GroupGrid(items, choose, {collapsed:!q}) : EmptyState(words().nothingFound));
       } catch (e) { box.replaceChildren(Banner(words()[e.status === 429 ? "busy" : "offline"])); }
     }

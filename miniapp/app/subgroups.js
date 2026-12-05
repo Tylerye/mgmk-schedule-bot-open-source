@@ -1,4 +1,4 @@
-import { fold, lessonsOf, state, webApp } from "./model.js";
+import { fold, webApp } from "./model.js";
 import { subjectId } from "./subjects.js";
 
 const teacherId = name => fold(name).replace(/\s/gu, "");
@@ -51,11 +51,3 @@ export function lessonView(lesson, group) {
   return { split, choice, own, variants:own ? [own] : allVariants(lesson) };
 }
 
-export function groupSplits(days = state.data.week.days) {
-  const splits = new Map();
-  for (const day of [...days].sort((a,b) => b.date.localeCompare(a.date))) for (const lesson of lessonsOf(day)) {
-    const split = splitOf(lesson);
-    if (split && !splits.has(split.family)) splits.set(split.family, split);
-  }
-  return [...splits.values()];
-}
