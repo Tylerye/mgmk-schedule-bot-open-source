@@ -53,7 +53,20 @@ function chooseSplit(split, group, done) {
   }
 }
 
-function LessonRow(event, time, tasks, group, changed, badged = new Set()) {
+// Each task gets one badge a day: on the next class of its subject that has
+// not ended yet, or on the last one once they all have.
+function badgePlaces(events, tasks, group, time) {
+  const places = new Map();
+  for (const task of tasks) {
+    const matches = events.filter(event => event.type === "lesson"
+      && lessonView(event, group).variants.some(v => subjectId(v.subject) === subjectId(task.subject)));
+    const place = matches.find(event => !time || event.end > time) ?? matches.at(-1);
+    if (place) places.set(task.id, place);
+  }
+  return places;
+}
+
+function LessonRow(event, time, tasks, group, changed, places = new Map()) {
   const w = words(), active = time && event.start <= time && time < event.end;
   const row = make("article", null, "lesson" + (active ? " active" : time && event.end <= time ? " past" : ""));
   const when = make("div", null, "when"), body = make("div", null, "lesson-body");
@@ -62,9 +75,7 @@ function LessonRow(event, time, tasks, group, changed, badged = new Set()) {
   const several = view.variants.length > 1, uniform = sameSubject({ variants: view.variants });
   const head = make("div", null, "lesson-head");
   head.append(make("strong", uniform ? view.variants[0].subject : [...new Set(view.variants.map(v => v.subject))].join(" / "), "subject"));
-  // The badge sits on the first class of the subject that day, not on every pair.
-  const own = tasks.filter(t => !badged.has(t.id) && view.variants.some(v => subjectId(t.subject) === subjectId(v.subject)));
-  own.forEach(t => badged.add(t.id));
+  const own = tasks.filter(t => places.get(t.id) === event);
   if (own.length) {
     const badge = button(w.hwBadge + (own.length > 1 ? " " + own.length : ""), "hw-badge", () => openTask(own[0].id));
     badge.setAttribute("aria-label", w.homework + " · " + own[0].subject);
@@ -96,6 +107,7 @@ function LessonRow(event, time, tasks, group, changed, badged = new Set()) {
   return row;
 }
 
+const sunday = date => noon(date).getUTCDay() === 0;
 const offsetDate = (date, offset) => new Date(noon(date).valueOf() + offset * 86400000).toISOString().slice(0,10);
 function WeekStrip(date, select, map) {
   const row = make("div", null, "week-strip"), weekday = noon(date).getUTCDay(), currentDate = today();
@@ -117,14 +129,15 @@ function dayList(item, tasks, group, changed) {
   const w = words(), box = make("div", null, "day-list"), note = dayBanner(item);
   if (note) box.append(note);
   const time = item.date === today() ? nowTime() : null;
-  if (!item.events.length) box.append(EmptyState(item.source !== "none" ? w.emptyDay : item.date < today() ? w.nonePast : w.none));
+  if (!item.events.length) box.append(EmptyState(item.source !== "none" ? w.emptyDay
+    : sunday(item.date) ? w.dayOff : item.date < today() ? w.nonePast : w.none));
   let previous;
-  const badged = new Set();
+  const places = badgePlaces(item.events, tasks.filter(t => t.date === item.date), group, time);
   for (const event of item.events) {
     if (event.type === "lesson") {
       if (previous?.type === "lesson" && previous.end < event.start)
         box.append(make("p", w.break + " · " + (minutes(event.start) - minutes(previous.end)) + " " + w.min, "gap"));
-      const row = LessonRow(event, time, tasks.filter(t => t.date === item.date), group, changed, badged);
+      const row = LessonRow(event, time, tasks, group, changed, places);
       row.dataset.lesson = event.number;
       box.append(row);
     } else {
@@ -175,7 +188,9 @@ export function DayPager(days, cursor, { own = false, heading } = {}) {
   function select(date) { cursor.date = date; draw(); }
   function draw() {
     const date = cursor.date ?? defaultDay(days), current = fallback(date);
-    const keys = [...new Set([...map.keys(), date])].sort(), at = keys.indexOf(date);
+    // An empty Sunday is not a page to swipe through; it shows only when it is the open day.
+    const keys = [...new Set([...map.keys(), date])]
+      .filter(key => key === date || !sunday(key) || fallback(key).events.length).sort(), at = keys.indexOf(date);
     const changed = number => {
       draw();
       shell.querySelector('[data-lesson="' + number + '"]')?.scrollIntoView({block:"nearest"});

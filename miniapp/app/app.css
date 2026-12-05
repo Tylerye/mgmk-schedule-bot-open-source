@@ -93,8 +93,8 @@ img,nav { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none
 [aria-checked=true] .switch::after { transform:translateX(18px) }
 
 /* Segmented control: equal segments, raised selection, quiet count */
-.seg { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); gap:2px; padding:3px; border-radius:var(--r-m); background:var(--fill) }
-.seg-item { display:flex; align-items:center; justify-content:center; gap:4px; min-height:36px; padding:0 4px; border-radius:11px; color:var(--hint); font-size:13px; font-weight:600; white-space:nowrap }
+.seg { display:flex; gap:2px; padding:3px; border-radius:var(--r-m); background:var(--fill) }
+.seg-item { flex:1 1 auto; min-width:0; display:flex; align-items:center; justify-content:center; gap:4px; min-height:36px; padding:0 6px; border-radius:11px; color:var(--hint); font-size:13px; font-weight:600; white-space:nowrap }
 .seg-item > span:first-child { overflow:hidden; text-overflow:ellipsis }
 .seg-item[aria-pressed="true"] { background:var(--raised); color:var(--ink); box-shadow:0 1px 2px rgb(0 0 0 / .18) }
 .seg-count { min-width:18px; padding:0 5px; border-radius:var(--r-full); background:var(--fill); font-size:12px; line-height:20px; text-align:center; font-variant-numeric:tabular-nums }
