@@ -6,7 +6,7 @@ const buttons = [...island.querySelectorAll("button")], glider = island.querySel
 const initialTab = buttons[0].dataset.tab;
 island.style.setProperty("--tabs", buttons.length);
 const tabs = new Map();
-let active = initialTab, requested = active, roots, modal, overlayBack, switchTimer;
+let active = initialTab, requested = active, roots, modal, overlayBack, switchTimer, showRequested;
 let islandLeft = 0, slot = 0;
 const index = name => buttons.findIndex(el => el.dataset.tab === name);
 export const currentTab = () => active;
@@ -54,7 +54,7 @@ export function overlay(handler) { overlayBack = handler; backButton(); }
 export function redraw({ all = false, sheet = false } = {}) {
   if (all) for (const {stack} of tabs.values()) for (const view of stack) view.stale = true;
   else if (top()) top().stale = true;
-  if (state.data && !switchTimer) paint(top());
+  if (state.data && !switchTimer && !drag?.moved) paint(top());
   if (sheet && modal) modal.paint();
 }
 function selectButton(name) {
@@ -72,6 +72,22 @@ function measure() {
   slot = island.clientWidth / buttons.length;
 }
 function position(value) { glider.style.transform = "translate3d(" + value * 100 + "%,0,0)"; }
+function finishSwitch() {
+  clearTimeout(switchTimer);
+  switchTimer = null;
+  const show = showRequested;
+  showRequested = null;
+  show?.();
+}
+function finishAfterGlider() {
+  if (glider.getAnimations().some(animation => animation.playState === "running")) {
+    clearTimeout(switchTimer);
+    switchTimer = setTimeout(finishAfterGlider, 50);
+  } else finishSwitch();
+}
+glider.addEventListener("transitionend", event => {
+  if (event.propertyName === "transform" && !island.classList.contains("dragging")) finishAfterGlider();
+});
 export function switchTab(name, { root = false, quiet = false } = {}) {
   if (hasOverlay() || state.pending || !roots[name]) return;
   const moving = Boolean(switchTimer);
@@ -82,8 +98,7 @@ export function switchTab(name, { root = false, quiet = false } = {}) {
   if (!same && !quiet) requestAnimationFrame(() => { if (requested === name) haptic("select"); });
   if (state.flash) { state.flash = ""; document.querySelector("#status").hidden = true; }
   clearTimeout(switchTimer);
-  const show = () => {
-    switchTimer = null;
+  showRequested = () => {
     const previous = tabs.get(active);
     if (previous && !same) previous.panel.hidden = true;
     const direction = index(name) >= index(active) ? 1 : -1;
@@ -100,8 +115,8 @@ export function switchTab(name, { root = false, quiet = false } = {}) {
     if (!same) motion(next.panel, [{ opacity: 0, transform: "translateX(" + direction * 12 + "px)" }, { opacity: 1, transform: "none" }], 180);
     backButton();
   };
-  if ((!moving && same) || matchMedia("(prefers-reduced-motion: reduce)").matches) show();
-  else switchTimer = setTimeout(show, document.body.classList.contains("lite") ? 145 : 245);
+  if ((!moving && same && !drag?.moved) || matchMedia("(prefers-reduced-motion: reduce)").matches) finishSwitch();
+  else switchTimer = setTimeout(finishAfterGlider, 400);
 }
 export function push(draw) {
   const section = tabs.get(active), previous = top(), view = entry(draw);
@@ -200,7 +215,9 @@ export function showShell(available, options) {
   if (!available) {
     closeSheet(true);
     overlayBack?.();
-    tabs.clear(); host.replaceChildren(); active = requested = initialTab; clearTimeout(switchTimer); switchTimer = null;
+    tabs.clear(); host.replaceChildren(); active = requested = initialTab;
+    showRequested = null;
+    finishSwitch();
   } else {
     getTab(active);
     selectButton(requested);
