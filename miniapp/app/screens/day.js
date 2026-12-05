@@ -114,27 +114,31 @@ function LessonRow(event, time, tasks, group, changed, places = new Map()) {
   row.append(when, body);
   return row;
 }
+// A compact tag under the class: the word and an arrow, nothing to read.
 function HomeworkLink(own) {
   const w = words(), link = button(null, "hw-link", () => openTask(own[0].id));
-  const text = make("span", null, "hw-text");
-  text.append(make("b", w.hwOpen), make("span", own[0].text, "hw-preview"));
-  link.append(icon("task"), text);
-  if (own.length > 1) link.append(make("small", w.hwMore(own.length - 1), "hw-more"));
-  link.append(icon("chevron", "icon row-chevron"));
+  link.append(icon("task"), make("span", w.hwOpen + (own.length > 1 ? " · " + own.length : "")), icon("chevron", "icon hw-chevron"));
   link.setAttribute("aria-label", w.homework + " · " + own[0].subject);
   return link;
 }
-// Lunch and the curator or information hour read as quiet rows of the day;
-// a short break is a thin centered capsule between classes.
-function SoftRow(event, label, time) {
-  const row = make("div", null, "soft" + (event.type === "lunch" ? " lunch" : "") + (time && event.end <= time ? " past" : ""));
+// The curator and information hours are events of the day with their own time.
+function HourRow(event, label, time) {
+  const row = make("div", null, "soft" + (time && event.end <= time ? " past" : ""));
   const when = make("div", null, "when");
   if (event.start) when.append(make("time", event.start));
   if (event.end) when.append(make("time", event.end));
   row.append(when, make("span", label, "soft-label"));
   return row;
 }
-const Pause = text => { const box = make("div", null, "pause"); box.append(make("span", text)); return box; };
+// Every pause between classes looks the same: a centered capsule with its
+// length. Lunch is the same capsule with a mark; a long gap is a free window.
+function Pause(label, length, kind = "break", past = false) {
+  const box = make("div", null, "pause " + kind + (past ? " past" : ""));
+  box.append(make("span", label + (length > 0 ? " · " + length + " " + words().min : "")));
+  return box;
+}
+const WINDOW = 30;
+const gapLabel = (length, view) => length <= WINDOW ? words().break : view === "room" ? words().roomFree : words().window;
 
 const sunday = date => noon(date).getUTCDay() === 0;
 const offsetDate = (date, offset) => new Date(noon(date).valueOf() + offset * 86400000).toISOString().slice(0,10);
@@ -154,7 +158,7 @@ function WeekStrip(date, select, map) {
   }
   return row;
 }
-function dayList(item, tasks, group, changed) {
+function dayList(item, tasks, group, changed, view) {
   const w = words(), box = make("div", null, "day-list"), note = dayBanner(item);
   if (note) box.append(note);
   const time = item.date === today() ? nowTime() : null;
@@ -164,16 +168,18 @@ function dayList(item, tasks, group, changed) {
   const places = badgePlaces(item.events, tasks.filter(t => t.date === item.date), group, time);
   for (const event of item.events) {
     if (event.type === "lesson") {
-      if (previous?.type === "lesson" && previous.end < event.start)
-        box.append(Pause(w.break + " · " + (minutes(event.start) - minutes(previous.end)) + " " + w.min));
+      if (previous?.type === "lesson" && previous.end < event.start) {
+        const length = minutes(event.start) - minutes(previous.end);
+        box.append(Pause(gapLabel(length, view), length, length <= WINDOW ? "break" : "window", Boolean(time) && event.start <= time));
+      }
       const row = LessonRow(event, time, tasks, group, changed, places);
       row.dataset.lesson = event.number;
       box.append(row);
     } else {
       const duration = event.start && event.end ? minutes(event.end) - minutes(event.start) : 0;
-      const label = event.subject || w[event.type] || w.break;
-      box.append(event.subject || event.type === "lunch" || duration >= 20 ? SoftRow(event, label, time)
-        : Pause(label + (duration > 0 ? " · " + duration + " " + w.min : "")));
+      const past = Boolean(time && event.end && event.end <= time);
+      if (event.subject) box.append(HourRow(event, event.subject, time));
+      else box.append(Pause(event.type === "lunch" ? w.lunch : w.break, duration, event.type === "lunch" ? "lunch" : "break", past));
     }
     previous = event;
   }
@@ -235,7 +241,7 @@ function DayHeader(date, heading, preliminary) {
   box.append(text);
   return box;
 }
-export function DayPager(days, cursor, { own = false, heading } = {}) {
+export function DayPager(days, cursor, { own = false, heading, view = "group" } = {}) {
   const shell = make("div", null, "day-view");
   const map = new Map(days.map(d => [d.date, d]));
   const fallback = date => map.get(date) ?? { date, events: [], source: "none" };
@@ -251,7 +257,7 @@ export function DayPager(days, cursor, { own = false, heading } = {}) {
       draw();
       shell.querySelector('[data-lesson="' + number + '"]')?.scrollIntoView({block:"nearest"});
     };
-    const pager = make("div", null, "day-pager"), slide = dayList(current, tasks, group, changed);
+    const pager = make("div", null, "day-pager"), slide = dayList(current, tasks, group, changed, view);
     pager.append(slide);
     const now = own && (date === today() || demoMode()) ? NowCard(current, group, slide) : null;
     shell.replaceChildren(DayHeader(date, heading, current.preliminary), WeekStrip(date, select, map), ...(now ? [now] : []), pager);
@@ -267,7 +273,7 @@ export function DayPager(days, cursor, { own = false, heading } = {}) {
       const next = keys[at + (dx < 0 ? 1 : -1)];
       if (next !== target) {
         neighbor?.remove(); neighbor = null; target = next;
-        if (next) { neighbor = dayList(fallback(next), tasks, group, changed); neighbor.classList.add("neighbor"); neighbor.inert = true; pager.append(neighbor); }
+        if (next) { neighbor = dayList(fallback(next), tasks, group, changed, view); neighbor.classList.add("neighbor"); neighbor.inert = true; pager.append(neighbor); }
       }
       touch.dx = next ? dx : 0;
       if (!next) { slide.style.transform = ""; return; }

@@ -2,17 +2,18 @@ import { state, words, findTask, today, nowTime, fold, dateLabel } from "../mode
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
 import { act, actSeries, say } from "../app.js";
-import { attachments, draftThumb, pickFiles, storedPhoto, uploadAll } from "../media.js";
+import { attachments, draftThumb, forgetPhotos, pickFiles, storedPhoto, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
 
 let filter = "active";
+// Both directions can be undone for five seconds: done and back to active.
 function toggle(item, done) {
-  const group = state.data.group.id;
-  return act({ action: (item.done ? "hw:reopen:" : "hw:done:") + item.id }, () => {
-    if (item.done) return;
+  const group = state.data.group.id, finishing = !item.done;
+  return act({ action: (finishing ? "hw:done:" : "hw:reopen:") + item.id }, () => {
     done?.();
-    showToast(words().doneToast, words().undo, () => {
-      if (!state.pending && state.data?.group.id === group && findTask(item.id)?.done) void act({action:"hw:reopen:" + item.id});
+    showToast(words()[finishing ? "doneToast" : "reopenToast"], words().undo, () => {
+      if (state.pending || state.data?.group.id !== group || findTask(item.id)?.done !== finishing) return;
+      void act({ action: (finishing ? "hw:reopen:" : "hw:done:") + item.id });
     });
   });
 }
@@ -156,7 +157,7 @@ export function editTask(id) {
       // keeps the lower marks valid, and a confirmed removal leaves the draft,
       // so a retry never reuses a number that now points at a kept file.
       for (const index of [...draft.drop].sort((a,b) => b - a))
-        steps.push({ action:"hw:dropmedia:" + item.id + ":" + index, applied: () => draft.drop.delete(index) });
+        steps.push({ action:"hw:dropmedia:" + item.id + ":" + index, applied: () => { draft.drop.delete(index); forgetPhotos(item); } });
     }
     await actSeries(steps, async () => {
       const saved = item ? findTask(id) : state.data.homework.find(t => !before.has(t.id));

@@ -83,13 +83,26 @@ function surnameNeedle(surname) {
   return part.length >= 3 ? part : "";
 }
 
+// The list joins "120А", "120а" and "120A" into one room, so the byte-exact
+// instr() prefilter may use only what every spelling shares: the digits.
+// Without three digits there is no safe needle and every snapshot is read.
+export function roomNeedle(room) {
+  const digits = (clean(room).match(/\d+/gu) ?? []).sort((a, b) => b.length - a.length)[0] ?? "";
+  return digits.length >= 3 ? digits : "";
+}
+
 export function roomLabel(room) {
   return clean(room);
 }
 
-// One PDF cell may list several rooms: "208, 312" or "30а / 126".
+// One PDF cell may list several rooms: "208, 312", "30а / 126" or "329 309".
+// A trailing dash or dot ("СЗ-") is cell noise, not part of the room.
+const roomNumber = /^\d{1,3}[а-яa-z]?$/iu;
 export function splitRooms(room) {
-  return clean(room).split(/\s*[,/;]\s*/u).filter(Boolean);
+  return clean(room).split(/\s*[,/;]\s*/u).flatMap(part => {
+    const words = part.split(" ");
+    return words.length > 1 && words.every(word => roomNumber.test(word)) ? words : [part];
+  }).map(part => part.replace(/[-.]+$/u, "").trim()).filter(Boolean);
 }
 
 function lessons(schedule) {
@@ -205,9 +218,9 @@ function freeRooms(entries, time) {
   let first = null, last = null;
   for (const { schedule } of entries) for (const lesson of lessons(schedule)) for (const variant of lesson.variants ?? []) {
     for (const room of splitRooms(variant.room)) {
-      const slots = rooms.get(room) ?? [];
-      slots.push([lesson.start, lesson.end]);
-      rooms.set(room, slots);
+      const key = fold(room), entry = rooms.get(key) ?? { label: room, slots: [] };
+      entry.slots.push([lesson.start, lesson.end]);
+      rooms.set(key, entry);
     }
     if (!first || lesson.start < first) first = lesson.start;
     if (!last || lesson.end > last) last = lesson.end;
@@ -215,11 +228,11 @@ function freeRooms(entries, time) {
   if (!first) return { state: "no-classes", time, at: null, rooms: [] };
   if (time >= last) return { state: "after", time, at: null, rooms: [] };
   // In a break or before classes, answer for the next lesson that starts.
-  const all = [...rooms.values()].flat();
+  const all = [...rooms.values()].flatMap(entry => entry.slots);
   const at = all.some(([start, end]) => start <= time && time < end) ? time
     : all.map(([start]) => start).filter(start => start > time).sort()[0];
   const free = [];
-  for (const [room, slots] of rooms) {
+  for (const { label: room, slots } of rooms.values()) {
     if (slots.some(([start, end]) => start <= at && at < end)) continue;
     const next = slots.map(([start]) => start).filter(start => start > at).sort()[0] ?? null;
     free.push({ id: room, label: room, until: next });
@@ -239,9 +252,10 @@ async function listView(store, kind, now) {
     const names = variants.map(variant => variant.teacher);
     return { ok: true, status: "ready", kind, date, items: teacherIndex(names).items.slice(0, MAX_ITEMS).map(({ id, label }) => ({ id, label })) };
   }
-  const rooms = new Set(variants.flatMap(variant => splitRooms(variant.room)));
-  rooms.delete("");
-  const items = [...rooms].sort((a, b) => (Number.parseInt(a, 10) || 9999) - (Number.parseInt(b, 10) || 9999) || a.localeCompare(b, "ru"))
+  // One room spelled in another case or with Latin look-alikes is one item.
+  const byKey = new Map();
+  for (const room of variants.flatMap(variant => splitRooms(variant.room))) if (!byKey.has(fold(room))) byKey.set(fold(room), room);
+  const items = [...byKey.values()].sort((a, b) => (Number.parseInt(a, 10) || 9999) - (Number.parseInt(b, 10) || 9999) || a.localeCompare(b, "ru"))
     .slice(0, MAX_ITEMS).map(room => ({ id: room, label: room }));
   const free = date === today ? { date, preliminary: entries.some(entry => entry.plan), ...freeRooms(entries, timeInTimezone(now, ZONE)) } : null;
   return { ok: true, status: "ready", kind, date, items, free };
@@ -295,8 +309,8 @@ export async function directoryView(store, userId, query = {}, now = new Date())
 
   const room = roomLabel(id);
   const roomKey = fold(room);
-  const { published, byDate } = await sources(store, span.start, span.end,
-    room.length >= 3 ? room : "", room.length >= 3 ? room : "");
+  const needle = roomNeedle(room);
+  const { published, byDate } = await sources(store, span.start, span.end, needle, needle);
   const days = dates(span.start, span.end).map(date => {
     const entries = byDate.get(date) ?? [];
     return { ...dayShell(date, entries, published), events: matchingEvents(entries, variant => splitRooms(variant.room).some(part => fold(part) === roomKey)) };

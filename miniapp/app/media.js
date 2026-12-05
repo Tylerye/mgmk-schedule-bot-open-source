@@ -35,6 +35,8 @@ export function draftThumb(source, label, remove) {
   return tile;
 }
 
+// The task screen shows and adds attachments; removing is done in "Edit" or
+// inside the photo viewer, so a tap meant for a photo never deletes it.
 export function attachments(item, busy) {
   const box = make("section", null, "media");
   box.append(make("h2", words().attachments));
@@ -55,13 +57,6 @@ export function attachments(item, busy) {
     if (previews++ < 4 || photoUrls.has(item.id + ":" + file.index))
       photoUrl(item, file.index).then(url => { image.src = url; }).catch(() => tile.classList.add("broken"));
     else open.append(make("span", String(position + 1), "thumb-number"));
-    const drop = button(null, "thumb-x", async () => {
-      if (await confirmAction(words().sureOne, words().remove)) await dropMedia(item, file.index);
-    });
-    drop.append(icon("close"));
-    drop.setAttribute("aria-label", words().removePhoto + " " + (position + 1));
-    drop.disabled = busy;
-    tile.append(drop);
     grid.append(tile);
   }
   // Photos on their way show at once from the phone, dimmed until they land.
@@ -78,15 +73,8 @@ export function attachments(item, busy) {
     const preview = /\.(?:pdf|jpe?g|png|webp|gif)$/iu.test(file.name ?? "");
     const openButton = button(null, "file-open", () => preview ? previewFile(item, file) : downloadFile(item, file));
     openButton.append(make("span", null, "file-icon"), make("span", file.name ?? words().files(1), "file-name"));
-    const drop = button(null, "file-x", async () => {
-      if (await confirmAction(words().sure,words().remove)) await dropMedia(item, file.index);
-    });
-    drop.append(icon("trash"));
-    drop.setAttribute("aria-label", words().remove + " · " + (file.name ?? words().files(1)));
-    drop.disabled = busy;
     row.append(openButton);
     if (preview) row.append(button(words().download, "link", () => downloadFile(item,file)));
-    row.append(drop);
     grid.append(row);
   }
   if (grid.childElementCount) box.append(grid);
@@ -100,14 +88,6 @@ export function attachments(item, busy) {
   };
   add(words().addPhoto, "p", limits.p - photos);
   add(words().addFile, "d", limits.d - files);
-  if ((item.media ?? []).length && item.text) {
-    const clear = button(words().clearMedia, "danger", async () => {
-      if (await confirmAction(words().sureMedia,words().remove))
-        await act({ action: "hw:clearmedia:" + item.id }, () => forgetPhotos(item));
-    });
-    clear.disabled = busy;
-    row.append(clear);
-  }
   box.append(row);
   return box;
 }
@@ -227,7 +207,7 @@ export async function uploadAll(item, entries) {
 }
 
 // Photo viewer: full screen, swipe sideways, swipe down or ✕ / Back to close.
-function forgetPhotos(item) {
+export function forgetPhotos(item) {
   for (const [key, url] of photoUrls) if (key.startsWith(item.id + ":")) {
     photoUrls.delete(key);
     url.then(value => URL.revokeObjectURL(value)).catch(() => {});

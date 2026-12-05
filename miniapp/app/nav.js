@@ -31,6 +31,12 @@ function motion(el, frames, duration, finish, easing = "cubic-bezier(.2,.8,.25,1
   a.onfinish = () => { clean(); finish?.(); };
 }
 function entry(draw) { return { el: Screen(), draw, stale: true }; }
+// Inactive tabs stay laid out and are only made invisible: showing one again
+// is a compositor change, not a relayout of the whole screen.
+function shown(panel, on) {
+  panel.classList.toggle("off", !on);
+  panel.inert = !on;
+}
 function paint(view) {
   if (!view?.stale) return;
   view.stale = false;
@@ -42,7 +48,7 @@ function getTab(name) {
   if (!tabs.has(name)) {
     const panel = make("section", null, "tab-panel");
     panel.dataset.section = name;
-    panel.hidden = name !== active;
+    shown(panel, name === active);
     const root = entry(roots[name]);
     panel.append(root.el);
     host.append(panel);
@@ -96,10 +102,10 @@ export function switchTab(name, { root = false, quiet = false } = {}) {
 function swapTab(name, root, same) {
   if (requested !== name || hasOverlay()) return;
   const previous = tabs.get(active);
-  if (previous && !same) previous.panel.hidden = true;
+  if (previous && !same) shown(previous.panel, false);
   active = name;
   const next = getTab(name);
-  next.panel.hidden = false;
+  shown(next.panel, true);
   if (root || same) {
     next.stack.splice(1).forEach(view => view.el.remove());
     next.stack[0].el.hidden = false;
@@ -183,7 +189,7 @@ export function modalLayer(el, onBackdrop) {
     layer.remove();
     // A viewer over a sheet must not unlock the screen under the sheet.
     host.inert = island.inert = Boolean(document.querySelector(".modal-layer"));
-    if (previous?.isConnected && !previous.closest("[hidden]")) previous.focus({preventScroll:true});
+    if (previous?.isConnected && !previous.closest("[hidden],.off")) previous.focus({preventScroll:true});
   };
 }
 export function Sheet(label, draw, cleanup) {
@@ -236,7 +242,7 @@ function dragToClose(el, head, body, own) {
     const target = e.target, inHead = head.contains(target) && !target.closest("button");
     const inBody = body.contains(target) && !target.closest("input,textarea,.free-list,.thumbs");
     drag = e.touches.length === 1 && (inHead || inBody)
-      ? { x: e.touches[0].clientX, y: e.touches[0].clientY, head: inHead, active: false, dy: 0, v: 0, t: e.timeStamp } : null;
+      ? { x: e.touches[0].clientX, y: e.touches[0].clientY, head: inHead, active: false, dy: 0, samples: [] } : null;
   }, { passive: true });
   el.addEventListener("touchmove", e => {
     if (!drag || e.touches.length !== 1) return;
@@ -248,8 +254,10 @@ function dragToClose(el, head, body, own) {
       el.getAnimations().forEach(a => a.cancel());
     }
     e.preventDefault();
-    const distance = Math.max(0, touch.clientY - drag.y), dt = Math.max(1, e.timeStamp - drag.t);
-    drag.v = (distance - drag.dy) / dt; drag.dy = distance; drag.t = e.timeStamp;
+    const distance = Math.max(0, touch.clientY - drag.y);
+    drag.dy = distance;
+    drag.samples.push([e.timeStamp, distance]);
+    while (drag.samples.length > 2 && e.timeStamp - drag.samples[0][0] > 100) drag.samples.shift();
     el.style.transform = "translateY(" + distance + "px)";
     const shade = shadeOf(el);
     if (shade) shade.style.opacity = String(1 - Math.min(1, distance / (el.offsetHeight || innerHeight)));
@@ -257,7 +265,11 @@ function dragToClose(el, head, body, own) {
   const end = async commit => {
     const gesture = drag; drag = null;
     if (!gesture?.active) return;
-    if (commit && modal === own && (gesture.dy > el.offsetHeight * .25 || (gesture.v > .5 && gesture.dy > 24))) {
+    // Speed over the last 100 ms, so a finger that slows before lifting
+    // still counts as a flick.
+    const [first, last] = [gesture.samples[0], gesture.samples.at(-1)];
+    const speed = first && last && last[0] > first[0] ? (last[1] - first[1]) / (last[0] - first[0]) : 0;
+    if (commit && modal === own && (gesture.dy > Math.min(160, el.offsetHeight * .25) || (speed > .3 && gesture.dy > 30))) {
       await closeSheet();
       if (modal === own) settle();
     } else settle();
@@ -283,8 +295,31 @@ export function showShell(available, options) {
   }
   backButton();
 }
+// The island hides only while the keyboard is really open. Android's Back can
+// close the keyboard and leave the field focused, so focus alone is not enough;
+// when the keyboard goes away the field is released too.
+function watchKeyboard() {
+  const viewport = window.visualViewport;
+  let tallest = 0, width = innerWidth, open = false;
+  const check = () => {
+    const height = viewport?.height ?? innerHeight;
+    if (innerWidth !== width) { width = innerWidth; tallest = 0; }
+    tallest = Math.max(tallest, height);
+    const field = document.activeElement?.matches?.("input,textarea") ? document.activeElement : null;
+    const now = Boolean(field) && height < tallest - 120;
+    if (open && !now && field && height >= tallest - 120) field.blur();
+    open = now;
+    document.body.classList.toggle("keyboard", open);
+  };
+  viewport?.addEventListener("resize", check);
+  window.addEventListener("resize", check);
+  document.addEventListener("focusin", () => setTimeout(check, 350));
+  document.addEventListener("focusout", () => setTimeout(check, 50));
+  check();
+}
 export function startNav(renderers) {
   roots = renderers;
+  watchKeyboard();
   new ResizeObserver(measure).observe(island);
   window.addEventListener("resize", measure);
   webApp?.BackButton?.onClick(back);

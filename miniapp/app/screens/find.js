@@ -69,7 +69,7 @@ function openDetail(key, item) {
     if (!painted) return;
     const own = key === "group" && item.id === state.data?.group.id;
     if (!own && (error || !result)) { painted.replaceChildren(EmptyState(words()[error || "loading"])); return; }
-    painted.replaceChildren(DayPager(own ? state.data.week.days : result.days || [], cursor, {own,heading:display(key,item)}));
+    painted.replaceChildren(DayPager(own ? state.data.week.days : result.days || [], cursor, {own,heading:display(key,item),view:key}));
   }
   push(paint);
   if (key !== "group" || item.id !== state.data.group.id)
@@ -94,7 +94,9 @@ function GroupGrid(items, choose, {selected, collapsed = false, marks = false} =
     const title = specialtyLabel(key,state.lang) || words().other;
     if (collapsed) {
       const details = make("details");
-      details.append(make("summary", title, "spec-title"), grid); box.append(details);
+      const summary = make("summary", null, "spec-title");
+      summary.append(make("span", title), icon("chevron", "icon summary-chevron"));
+      details.append(summary, grid); box.append(details);
     } else box.append(make("h2", title, "spec-title"),grid);
   }
   return box;
@@ -140,6 +142,21 @@ function section(result, key, items, searching) {
   }
   return section;
 }
+// Search results: one flat block per kind, favorites marked.
+function flatResults(key, items) {
+  if (key === "teacher") {
+    const card = Card();
+    for (const item of items) {
+      const row = ListRow(display(key, item), () => openDetail(key, item));
+      if (isFavorite(key, item.id)) row.querySelector(".row-label").after(icon("star", "icon fav-star"));
+      card.append(row);
+    }
+    return card;
+  }
+  const grid = make("div", null, "chip-grid");
+  for (const item of items) grid.append(starred(button(display(key, item), "chip", () => openDetail(key, item)), isFavorite(key, item.id)));
+  return grid;
+}
 function history(box, key, segment, skip = new Set()) {
   const items = saved(key).filter(item => item.kind === segment && !skip.has(item.id)).slice(0, key === "recent" ? 3 : 8);
   if (!items.length) return;
@@ -161,6 +178,9 @@ export function find(parent) {
     const turn = ++version, term = fold(query), segment = kind;
     const select = k => { kind = k; void fill(); };
     filters.replaceChildren(Segmented(kinds.map(k => [k,labels()[k]]),segment,select));
+    // A query searches groups, teachers and rooms at once; the segments are
+    // for browsing, so they step aside while there is text.
+    filters.hidden = Boolean(term);
     const list = make("div");
     if (!term) {
       const favorites = new Set(saved("favorites").filter(item => item.kind === segment).map(item => item.id));
@@ -170,20 +190,30 @@ export function find(parent) {
     const message = EmptyState(words().loading); list.append(message);
     const matches = (result,k) => (result.items ?? []).filter(item => !term || fold(display(k,item)).includes(term) || fold(item.id).includes(term));
     try {
+      if (term) {
+        const order = [segment, ...kinds.filter(k => k !== segment)];
+        const values = await Promise.allSettled(order.map(directory));
+        if (turn !== version) return;
+        message.remove();
+        let found = 0;
+        for (const [index, k] of order.entries()) {
+          if (values[index].status !== "fulfilled") continue;
+          const items = matches(values[index].value, k);
+          if (!items.length) continue;
+          found += items.length;
+          list.append(SectionHeader(labels()[k] + " · " + items.length), flatResults(k, items.slice(0, 40)));
+        }
+        if (!found) {
+          const failed = values.find(value => value.status === "rejected");
+          list.append(failed ? Banner(words()[failed.reason?.status === 429 ? "busy" : "offline"]) : EmptyState(words().nothingFound));
+        }
+        return;
+      }
       const result = await directory(segment);
       if (turn !== version) return;
       message.remove();
       const items = matches(result,segment);
-      if (items.length) { list.append(section(result,segment,items,Boolean(term))); return; }
-      list.append(EmptyState(words().nothingFound));
-      if (!term) return;
-      const alternatives = kinds.filter(k => k !== segment);
-      const values = await Promise.allSettled(alternatives.map(directory));
-      if (turn !== version) return;
-      for (const [index,value] of values.entries()) if (value.status === "fulfilled") {
-        const k = alternatives[index], count = matches(value.value,k).length;
-        if (count) list.append(Card(ListRow(words().inSegment(labels()[k],count), () => select(k))));
-      }
+      list.append(items.length ? section(result,segment,items,false) : EmptyState(words().nothingFound));
     } catch (error) {
       if (turn !== version) return;
       message.remove(); list.append(Banner(words()[error.status === 429 ? "busy" : "offline"]));

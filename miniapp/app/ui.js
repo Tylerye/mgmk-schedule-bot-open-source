@@ -69,7 +69,9 @@ export function Card(...children) {
 }
 export const SectionHeader = label => make("h2", label, "section-title");
 export function ListRow(label, action, value) {
-  const row = button(null, "list-row", action);
+  // With a value the label keeps its width and the value wraps, so a long
+  // subject never squeezes "Subject" into a column of letters.
+  const row = button(null, value ? "list-row has-value" : "list-row", action);
   row.append(make("span", label, "row-label"));
   if (value) row.append(make("span", value, "row-value"));
   row.append(icon("chevron", "icon row-chevron"));
@@ -113,58 +115,80 @@ export function searchBox(value, update) {
 export const locked = el => { el.disabled = Boolean(state.pending); return el; };
 
 // Undo snackbar like Telegram's "chat deleted": a ring counts the seconds
-// down, a swipe in any direction or the timer dismisses it.
+// down. A sideways swipe throws it out to that side, a swipe down drops it;
+// the axis is chosen once, so the toast never wobbles between directions.
 let toast, toastTimer, toastTick;
 const TOAST_SECONDS = 5;
 export function showToast(text, actionLabel, action) {
   toast?.remove();
   clearTimeout(toastTimer); clearInterval(toastTick);
   const el = toast = make("aside", null, "toast");
-  const ring = make("span", null, "toast-ring"), seconds = make("b", String(TOAST_SECONDS));
-  ring.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/></svg>';
-  ring.style.setProperty("--toast-time", TOAST_SECONDS + "s");
-  ring.append(seconds);
   const message = make("span", text, "toast-text");
   message.setAttribute("role", "status");
-  // The countdown only matters when there is something to undo.
-  if (actionLabel) el.append(ring);
+  let left = TOAST_SECONDS, seconds;
+  if (actionLabel) {
+    const ring = make("span", null, "toast-ring");
+    seconds = make("b", String(TOAST_SECONDS));
+    ring.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/></svg>';
+    ring.style.setProperty("--toast-time", TOAST_SECONDS + "s");
+    ring.append(seconds);
+    el.append(ring);
+  }
   el.append(message);
-  let left = TOAST_SECONDS;
-  const dismiss = (direction = 0) => {
+  const lite = () => document.body.classList.contains("lite");
+  const dismiss = (dx = 0, dy = 0) => {
     if (toast !== el) return;
     toast = null; clearTimeout(toastTimer); clearInterval(toastTick);
-    if (document.body.classList.contains("lite")) { el.remove(); return; }
+    if (lite()) { el.remove(); return; }
     el.style.pointerEvents = "none";
-    const from = getComputedStyle(el).transform;
-    el.animate([{ transform: from === "none" ? "none" : from, opacity: 1 },
-      { transform: direction ? "translateX(" + direction * 110 + "%)" : "translateY(24px)", opacity: 0 }],
-    { duration: 180, easing: "ease-in", fill: "forwards" }).onfinish = () => el.remove();
+    const opacity = getComputedStyle(el).opacity, from = "translate(" + dx + "px," + dy + "px)";
+    const to = dx ? "translate(" + Math.sign(dx) * (innerWidth + 40) + "px," + dy + "px)" : "translate(0," + Math.max(dy, 0) + "px) translateY(140%)";
+    el.style.transform = "";
+    el.animate([{ transform: from, opacity }, { transform: to, opacity: 0 }], { duration: dx ? 200 : 180, easing: "ease-in", fill: "forwards" }).onfinish = () => el.remove();
   };
   if (actionLabel) el.append(button(actionLabel, "toast-action", () => { dismiss(); action(); }));
   document.body.append(el);
-  toastTick = setInterval(() => { seconds.textContent = String(Math.max(0, --left)); }, 1000);
+  if (seconds) toastTick = setInterval(() => { seconds.textContent = String(Math.max(0, --left)); }, 1000);
   toastTimer = setTimeout(() => dismiss(), (actionLabel ? TOAST_SECONDS : 3) * 1000);
-  let start;
+  let drag = null;
+  const place = (dx, dy) => {
+    el.style.transform = "translate(" + dx + "px," + dy + "px)";
+    el.style.opacity = String(1 - Math.min(.6, dx ? Math.abs(dx) / el.offsetWidth : dy / 120));
+  };
   el.addEventListener("pointerdown", e => {
-    if (e.target.closest("button")) return;
-    start = { x: e.clientX, y: e.clientY };
-    el.setPointerCapture(e.pointerId);
+    if (e.target.closest("button") || !e.isPrimary) return;
+    drag = { x: e.clientX, y: e.clientY, axis: null, dx: 0, dy: 0, samples: [] };
+    try { el.setPointerCapture(e.pointerId); } catch { /* Synthetic pointer. */ }
+    el.getAnimations().forEach(a => a.cancel());
   });
   el.addEventListener("pointermove", e => {
-    if (!start) return;
-    const dx = e.clientX - start.x, dy = e.clientY - start.y;
-    el.style.transform = Math.abs(dx) >= Math.abs(dy) ? "translateX(" + dx + "px)" : "translateY(" + Math.max(dy, -dy / 3) + "px)";
-    el.style.opacity = String(1 - Math.min(.7, Math.max(Math.abs(dx) / el.offsetWidth, Math.abs(dy) / 80)));
+    if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.axis) {
+      if (Math.hypot(dx, dy) < 8) return;
+      drag.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+    }
+    // Upward the toast only resists a little and comes back.
+    drag.dx = drag.axis === "x" ? dx : 0;
+    drag.dy = drag.axis === "y" ? (dy > 0 ? dy : dy / 4) : 0;
+    drag.samples.push([e.timeStamp, drag.axis === "x" ? dx : dy]);
+    while (drag.samples.length > 2 && e.timeStamp - drag.samples[0][0] > 100) drag.samples.shift();
+    place(drag.dx, drag.dy);
   });
-  const release = e => {
-    if (!start) return;
-    const dx = e.clientX - start.x, dy = e.clientY - start.y;
-    start = null;
-    if (Math.abs(dx) > 70) dismiss(Math.sign(dx));
-    else if (Math.abs(dy) > 30) dismiss();
-    else { el.style.transform = ""; el.style.opacity = ""; }
+  const release = commit => {
+    const gesture = drag; drag = null;
+    if (!gesture?.axis) return;
+    const [a, b] = [gesture.samples[0], gesture.samples.at(-1)];
+    const speed = a && b && b[0] > a[0] ? (b[1] - a[1]) / (b[0] - a[0]) : 0;
+    if (commit && gesture.axis === "x" && (Math.abs(gesture.dx) > el.offsetWidth * .3 || Math.abs(speed) > .4)) dismiss(gesture.dx || Math.sign(speed), 0);
+    else if (commit && gesture.axis === "y" && (gesture.dy > 28 || speed > .3)) dismiss(0, gesture.dy);
+    else {
+      const from = el.style.transform, opacity = el.style.opacity;
+      el.style.transform = ""; el.style.opacity = "";
+      if (!lite()) el.animate([{ transform: from, opacity }, { transform: "none", opacity: 1 }], { duration: 180, easing: "cubic-bezier(.2,.8,.25,1)" });
+    }
   };
-  el.addEventListener("pointerup", release);
-  el.addEventListener("pointercancel", release);
+  el.addEventListener("pointerup", () => release(true));
+  el.addEventListener("pointercancel", () => release(false));
   return () => dismiss();
 }

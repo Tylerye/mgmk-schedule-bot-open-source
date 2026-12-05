@@ -37,3 +37,11 @@ test("planned days and the teacher list no longer glue the next teacher's initia
   assert.deepEqual(teacherIndex(teachers).items.map(item => item.label),
     ["Ётка В.Н.", "Линда М.И.", "Масловская П.Ю.", "Хазанова М.С."]);
 });
+
+test("rooms listed with spaces split, cell noise and case do not duplicate a room", async () => {
+  const { splitRooms, fold } = await import("../src/personal/miniapp-directory.js");
+  assert.deepEqual(splitRooms("329 309"), ["329", "309"]);
+  assert.deepEqual(splitRooms("СЗ-"), ["СЗ"]);
+  assert.deepEqual(splitRooms("Мастерская 2"), ["Мастерская 2"]);
+  assert.equal(fold("сз"), fold("СЗ"));
+});
