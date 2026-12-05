@@ -1,4 +1,20 @@
-import { state, words } from "./model.js";
+import { state, webApp, words } from "./model.js";
+let confirming = false;
+export async function confirmAction(message, accept = words().confirm) {
+  if (confirming) return false;
+  confirming = true;
+  try {
+    if (webApp?.isVersionAtLeast?.("6.2")) {
+      if (typeof webApp.showPopup === "function") return await new Promise(resolve => {
+        webApp.showPopup({message, buttons:[{id:"accept",type:"default",text:accept},{type:"cancel"}]},
+          id => resolve(id === "accept"));
+      });
+      if (typeof webApp.showConfirm === "function") return await new Promise(resolve => webApp.showConfirm(message, resolve));
+    }
+    return !webApp && window.confirm(message);
+  } catch { return false; }
+  finally { confirming = false; }
+}
 export const make = (tag, text, className) => {
   const element = document.createElement(tag);
   if (tag === "img") element.draggable = false;

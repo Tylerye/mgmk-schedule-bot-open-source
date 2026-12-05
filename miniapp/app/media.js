@@ -1,6 +1,6 @@
 import { state, atLeast, findTask, photosOf, haptic, webApp, words } from "./model.js";
-import { make, button } from "./ui.js";
-import { overlay } from "./nav.js";
+import { make, button, confirmAction } from "./ui.js";
+import { modalLayer, overlay } from "./nav.js";
 import { accept, act, api, fail, render, requestId, say } from "./app.js";
 
 export function pickFiles(kind, multiple, onPick) {
@@ -43,14 +43,17 @@ export function attachments(item, busy) {
   }
   for (const file of (item.media ?? []).filter(entry => entry.type !== "photo")) {
     const row = make("div", null, "file");
-    const openButton = button(null, "file-open", () => openFile(item, file));
+    const preview = /\.(?:pdf|jpe?g|png|webp|gif)$/iu.test(file.name ?? "");
+    const openButton = button(null, "file-open", () => preview ? previewFile(item, file) : downloadFile(item, file));
     openButton.append(make("span", null, "file-icon"), make("span", file.name ?? words().files(1), "file-name"));
-    const drop = button("✕", "file-x", () => {
-      if (!window.confirm(words().sure)) return;
-      dropMedia(item, file.index);
+    const drop = button("✕", "file-x", async () => {
+      if (await confirmAction(words().sure,words().remove)) await dropMedia(item, file.index);
     });
+    drop.setAttribute("aria-label", words().remove + " · " + (file.name ?? words().files(1)));
     drop.disabled = busy;
-    row.append(openButton, drop);
+    row.append(openButton);
+    if (preview) row.append(button(words().download, "link", () => downloadFile(item,file)));
+    row.append(drop);
     grid.append(row);
   }
   if (grid.childElementCount) box.append(grid);
@@ -65,9 +68,9 @@ export function attachments(item, busy) {
   add(words().addPhoto, "p", limits.p - photos);
   add(words().addFile, "d", limits.d - files);
   if ((item.media ?? []).length && item.text) {
-    const clear = button(words().clearMedia, "danger", () => {
-      if (!window.confirm(words().sureMedia)) return;
-      act({ action: "hw:clearmedia:" + item.id }, () => forgetPhotos(item));
+    const clear = button(words().clearMedia, "danger", async () => {
+      if (await confirmAction(words().sureMedia,words().remove))
+        await act({ action: "hw:clearmedia:" + item.id }, () => forgetPhotos(item));
     });
     clear.disabled = busy;
     row.append(clear);
@@ -83,12 +86,50 @@ function dropMedia(item, index) {
 }
 
 // Documents open through a short-lived link that Telegram downloads itself.
-async function openFile(item, file) {
+async function downloadFile(item, file) {
   try {
     const { url } = await api("file-link", { itemId: String(item.id), index: file.index });
     if (atLeast("8.0") && webApp.downloadFile) webApp.downloadFile({ url, file_name: file.name ?? "file" });
     else webApp?.openLink?.(url);
   } catch { say(words().fileInChat); }
+}
+async function previewFile(item, file) {
+  const layer = make("div", null, "viewer"), head = make("div", null, "viewer-top");
+  const stage = make("div", null, "file-preview"), tools = make("div", null, "viewer-bottom");
+  const status = make("p", words().loading);
+  status.setAttribute("role","status");
+  let resource, dispose, closed = false;
+  const close = () => {
+    closed = true; dispose?.(); resource?.(); unmount(); overlay(null);
+  };
+  const closeButton = button(words().close,"viewer-close",close);
+  layer.setAttribute("aria-label",file.name);
+  head.append(make("span",file.name),closeButton);
+  stage.append(status);
+  tools.append(button(words().download,"link",() => downloadFile(item,file)));
+  layer.append(head,stage,tools);
+  const unmount = modalLayer(layer);
+  overlay(close);
+  closeButton.focus({preventScroll:true});
+  try {
+    const response = await api("file",{itemId:String(item.id),index:file.index},{raw:true});
+    if (/\.pdf$/iu.test(file.name)) {
+      const { viewPdf } = await import("./pdf-preview.js");
+      if (closed) return;
+      dispose = await viewPdf(response, stage, tools, () => closed);
+      if (closed) dispose?.();
+    } else {
+      const bytes = await response.arrayBuffer();
+      if (closed) return;
+      const url = URL.createObjectURL(new Blob([bytes]));
+      resource = () => URL.revokeObjectURL(url);
+      const image = make("img"); image.alt = file.name;
+      image.onerror = () => { status.textContent = words().fileInChat; stage.replaceChildren(status); };
+      stage.replaceChildren(image); image.src = url;
+    }
+  } catch {
+    if (!closed) { status.textContent = words().fileInChat; stage.replaceChildren(status); }
+  }
 }
 
 // Long side ~2000 px, JPEG 0.85: phone photos shrink 5-10x before upload.
@@ -109,24 +150,35 @@ async function compress(file) {
 
 // Files go one by one: the server admits a single upload per user at a time.
 export async function uploadAll(item, entries) {
-  if (state.pending && !state.pending.chain) return;
+  if (state.pending) return;
   const limits = state.data.mediaLimits ?? { p: 15, d: 5 };
   const used = { p: photosOf(item).length, d: (item.media ?? []).length - photosOf(item).length };
   const room = { p: limits.p - used.p, d: limits.d - used.d };
   const queue = entries.filter(entry => room[entry.kind]-- > 0);
   const skipped = entries.length - queue.length;
+  if (!queue.length) return say(words().limit);
+  const prepared = new Map();
+  const prepare = index => {
+    const entry = queue[index];
+    if (entry) prepared.set(index, entry.kind === "p" ? compress(entry.file) : Promise.resolve(entry.file));
+  };
+  // Keep the pipeline three files deep so a full album cannot decode 15 photos at once.
+  for (let index = 0; index < 3; index++) prepare(index);
   state.flash = null;
   try {
     for (const [index, entry] of queue.entries()) {
       state.pending = { index: index + 1, total: queue.length };
       render();
-      const file = entry.kind === "p" ? await compress(entry.file) : entry.file;
+      const file = await prepared.get(index);
+      prepared.delete(index);
       if (file.size > (entry.kind === "p" ? 10 : 20) * 1024 * 1024) throw Object.assign(new Error("size"), { status: 413 });
       const form = new FormData();
       form.set("itemId", String(item.id));
       form.set("requestId", requestId());
       form.set("file", file, file.name);
-      accept(await api("media", null, { form }));
+      const upload = api("media", null, { form });
+      prepare(index + 3);
+      accept(await upload);
     }
     haptic("success");
     if (skipped) state.flash = queue.length ? words().cut(queue.length) : words().limit;
@@ -134,7 +186,6 @@ export async function uploadAll(item, entries) {
     fail(error, { conflict: words().uploadBusy });
     if (error?.status === 502) state.flash = words().uploadBusy;
   } finally {
-    for (const entry of entries) if (entry.url) URL.revokeObjectURL(entry.url);
     state.pending = null;
     render();
   }
@@ -150,28 +201,36 @@ function forgetPhotos(item) {
 function openViewer(id, start) {
   const item = findTask(id), files = photosOf(item);
   if (!files.length) return;
-  const layer = make("dialog", null, "viewer"), top = make("div", null, "viewer-top");
+  const layer = make("div", null, "viewer"), top = make("div", null, "viewer-top");
   const stage = make("div", null, "image-stage"), image = make("img"), bottom = make("div", null, "viewer-bottom");
   image.alt = words().addPhoto;
   const count = make("span");
-  function close() { layer.close(); layer.remove(); overlay(null); }
-  top.append(count, button("×", "viewer-close", close));
+  function close() { unmount(); overlay(null); }
+  const closeButton = button(words().close, "viewer-close", close);
+  top.append(count, closeButton);
+  layer.setAttribute("aria-label", words().addPhoto);
   stage.append(image);
   let position = start, scale = 1, x = 0, y = 0;
   function transform() { image.style.transform = "translate(" + x + "px," + y + "px) scale(" + scale + ")"; }
   function show(next) {
     if (next < 0 || next >= files.length) return;
     position = next; scale = 1; x = y = 0; transform();
-    count.textContent = (next + 1) + " / " + files.length;
+    count.textContent = (next + 1) + (state.lang === "en" ? " of " : " из ") + files.length;
     image.removeAttribute("src");
     photoUrl(item, files[next].index).then(url => { if (position === next) image.src = url; }).catch(() => { count.textContent = words().failed; });
   }
-  if (files.length > 1) bottom.append(button("‹", "viewer-step", () => show(position - 1)), button("›", "viewer-step", () => show(position + 1)));
-  bottom.append(button(words().removePhoto, "danger", () => {
-    if (window.confirm(words().sureOne)) { close(); void dropMedia(item, files[position].index); }
+  bottom.append(button(words().remove, "danger", async () => {
+    const index = files[position].index;
+    if (await confirmAction(words().sureOne,words().remove) && layer.isConnected) { close(); await dropMedia(item, index); }
   }));
-  layer.append(top, stage, bottom); document.body.append(layer); layer.showModal(); overlay(close);
-  layer.oncancel = e => { e.preventDefault(); close(); };
+  if (files.length > 1) bottom.append(button("‹", "viewer-step", () => show(position - 1)), button("›", "viewer-step", () => show(position + 1)));
+  layer.append(top, stage, bottom);
+  const unmount = modalLayer(layer);
+  overlay(close); closeButton.focus({preventScroll:true});
+  layer.onkeydown = e => {
+    if (e.key === "ArrowLeft") show(position - 1);
+    if (e.key === "ArrowRight") show(position + 1);
+  };
   stage.ondblclick = () => { scale = scale > 1 ? 1 : 2; x = y = 0; transform(); };
   const points = new Map();
   let origin, distance, initialScale;

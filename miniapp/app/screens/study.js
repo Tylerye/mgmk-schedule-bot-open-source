@@ -1,13 +1,33 @@
-import { state, words, findTask, today, nowTime, fold, dateLabel, format, noon, lessonsOf } from "../model.js";
-import { Banner, button, Card, Chip, EmptyState, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented } from "../ui.js";
+import { state, words, findTask, today, nowTime, fold, dateLabel } from "../model.js";
+import { Banner, button, Card, Chip, confirmAction, EmptyState, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented } from "../ui.js";
 import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
 import { act, actSeries, say } from "../app.js";
 import { attachments, pickFiles, uploadAll } from "../media.js";
-import { subjectId } from "../subjects.js";
+import { recentSubjects } from "../recent-classes.js";
 
 let filter = "active";
-const toggle = item => act({ action: (item.done ? "hw:reopen:" : "hw:done:") + item.id });
-export function TaskRow(item, compact = false) {
+let toast, toastTimer;
+function toggle(item, done) {
+  const group = state.data.group.id;
+  return act({ action: (item.done ? "hw:reopen:" : "hw:done:") + item.id }, () => {
+    if (item.done) return;
+    done?.();
+    toast?.remove();
+    clearTimeout(toastTimer);
+    toast = make("aside", null, "toast");
+    const message = make("span", words().markDone);
+    message.setAttribute("role", "status");
+    const dismiss = () => { toast?.remove(); clearTimeout(toastTimer); };
+    toast.append(message, button(words().undo, "link", () => {
+      if (state.pending) return;
+      dismiss();
+      if (state.data?.group.id === group && findTask(item.id)?.done) void act({action:"hw:reopen:" + item.id});
+    }));
+    document.body.append(toast);
+    toastTimer = setTimeout(dismiss, 4000);
+  });
+}
+function TaskRow(item) {
   const row = make("div", null, "task-row");
   if (state.data.settings) {
     const check = locked(button(item.done ? "✓" : "", "check", () => toggle(item)));
@@ -15,9 +35,9 @@ export function TaskRow(item, compact = false) {
     row.append(check);
   }
   const link = button(null, "task-main", () => openTask(item.id));
-  link.append(make("b", item.subject), make("small", compact ? (item.date ? dateLabel(item.date) : words().noDeadline) : item.text));
+  link.append(make("b", item.subject), make("small", item.text));
   row.append(link);
-  if (!compact && item.media?.length) {
+  if (item.media?.length) {
     const count = make("small", String(item.media.length), "attachment-count");
     count.setAttribute("aria-label", words().attachments + " · " + item.media.length);
     row.append(count);
@@ -26,15 +46,14 @@ export function TaskRow(item, compact = false) {
 }
 export function study(parent) {
   const w = words(), tasks = state.data.homework, date = today();
-  const add = state.data.settings ? button("+", "add", () => editTask()) : null;
-  add?.setAttribute("aria-label", w.newTask);
+  const add = state.data.settings ? button(w.record, "primary add", () => editTask()) : null;
   parent.append(LargeTitle(w.study, add), Segmented([["hw",w.homework]], "hw", () => {}));
   const content = make("div"), chips = make("div", null, "filters");
   const isLate = item => !item.done && item.date && item.date < date;
   function paint() {
-    chips.replaceChildren();
-    for (const [id,label] of [["active",w.activeTasks],["late",w.late + " " + tasks.filter(isLate).length],["done",w.completed]])
-      chips.append(Chip(label, filter === id, () => { filter = id; paint(); }));
+    const late = tasks.filter(isLate).length, done = tasks.filter(item => item.done).length;
+    chips.replaceChildren(Segmented([["active",w.activeTasks + " " + (tasks.length - late - done)],
+      ["late",w.late + " " + late],["done",w.completed + " " + done]], filter, id => { filter = id; paint(); }));
     const groups = new Map();
     for (const item of tasks.filter(i => filter === "done" ? i.done : filter === "late" ? isLate(i) : !i.done && !isLate(i))) {
       const key = item.date || ""; if (!groups.has(key)) groups.set(key, []);
@@ -57,32 +76,14 @@ export function openTask(id) {
       Card(make("p", item.text, "task-text")));
     if (!state.data.settings) return;
     const actions = make("div", null, "actions");
-    actions.append(locked(button(w.edit, "primary", () => editTask(id))), locked(button(item.done ? w.reopenTask : w.markDone, "secondary", () => toggle(item))),
-      locked(button(w.remove, "danger", () => { if (window.confirm(w.sure)) act({ action: "hw:remove:" + item.id }, back); })));
+    actions.append(locked(button(w.edit, "primary", () => editTask(id))), locked(button(item.done ? w.reopenTask : w.markDone, "secondary", () => toggle(item, back))),
+      locked(button(w.remove, "danger", async () => { if (await confirmAction(w.sure, w.remove)) await act({ action: "hw:remove:" + item.id }, back); })));
     parent.append(actions, attachments(item, Boolean(state.pending)));
   });
 }
 
-function nearSubjects() {
-  const result = new Map(), date = today(), time = nowTime();
-  const byName = new Map((state.data.subjects ?? []).map(s => [subjectId(s.label), s]));
-  for (const day of [...state.data.week.days].sort((a,b) => a.date.localeCompare(b.date))) {
-    if (day.date < date) continue;
-    for (const lesson of lessonsOf(day)) {
-      if (day.date === date && lesson.end <= time) continue;
-      for (const variant of [lesson, ...lesson.variants ?? []]) {
-        const subject = byName.get(subjectId(variant.subject));
-        if (subject && !result.has(subject.key)) result.set(subject.key, {
-          subject, hint: format({ weekday: "short" }).format(noon(day.date)) + " · " + words().lessonNo(lesson.number)
-        });
-        if (result.size === 6) return result;
-      }
-    }
-  }
-  return result;
-}
 function subjectStep(parent, draft, choose) {
-  const near = nearSubjects(), list = make("div");
+  const near = recentSubjects(state.data,today(),nowTime()), list = make("div");
   const data = [...state.data.subjects ?? []].sort((a,b) => a.label.localeCompare(b.label, state.lang));
   const search = searchBox(draft.query, q => { draft.query = q; fill(); });
   function fill() {

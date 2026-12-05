@@ -1,8 +1,9 @@
 import { state, words, webApp, fold, person, roomName } from "../model.js";
-import { Banner, button, Chip, EmptyState, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented } from "../ui.js";
+import { Banner, button, Chip, confirmAction, EmptyState, LargeTitle, locked, make, searchBox, SectionHeader, Segmented } from "../ui.js";
 import { back, closeSheet, invalidateRoot, push, Sheet } from "../nav.js";
 import { act, api } from "../app.js";
 import { DayPager } from "./day.js";
+import { specialtyCode, specialtyLabel } from "../specialties.js";
 
 const kinds = ["group","teacher","room"];
 const labels = () => ({ group:words().groups, teacher:words().teachers, room:words().rooms });
@@ -30,7 +31,8 @@ function remember(key, items) {
 function openDetail(key, item) {
   const match = other => other.kind === key && other.id === item.id;
   const record = {kind:key,id:item.id,label:item.label};
-  remember("recent", [record,...saved("recent").filter(i => !match(i))].slice(0,5));
+  const recent = saved("recent").filter(i => !match(i));
+  remember("recent", [record,...recent.filter(i => i.kind === key).slice(0,4),...recent.filter(i => i.kind !== key)]);
   const cursor = {};
   let result, error, painted;
   function paint(parent) {
@@ -49,20 +51,18 @@ function openDetail(key, item) {
   }
   function show() {
     if (!painted) return;
-    if (error || !result) { painted.replaceChildren(EmptyState(words()[error || "loading"])); return; }
     const own = key === "group" && item.id === state.data?.group.id;
+    if (!own && (error || !result)) { painted.replaceChildren(EmptyState(words()[error || "loading"])); return; }
     painted.replaceChildren(DayPager(own ? state.data.week.days : result.days || [], cursor, {own,heading:display(key,item)}));
   }
   push(paint);
-  api("directory",{kind:key,id:item.id,week:true}).then(value => { result = value; }, e => { error = e.status === 429 ? "busy" : "offline"; }).finally(show);
+  if (key !== "group" || item.id !== state.data.group.id)
+    api("directory",{kind:key,id:item.id,week:true}).then(value => { result = value; }, e => { error = e.status === 429 ? "busy" : "offline"; }).finally(show);
 }
-function GroupGrid(items, choose, selected) {
+function GroupGrid(items, choose, {selected, collapsed = false} = {}) {
   const box = make("div"), groups = new Map();
-  const visual = { A:"А", B:"В", C:"С", E:"Е", H:"Н", K:"К", M:"М", O:"О", P:"Р", T:"Т", X:"Х", Y:"У" };
   for (const item of items) {
-    const label = item.label.normalize("NFKC").toUpperCase().replace(/[\s._-]+/gu,"").replace(/[ABCEHKMOPTXY]/gu,ch => visual[ch]);
-    const suffix = /^\d+(\p{L}+)$/u.exec(label)?.[1] ?? "";
-    const code = suffix.startsWith("С") ? "С" : suffix;
+    const code = specialtyCode(item.label);
     if (!groups.has(code)) groups.set(code, []);
     groups.get(code).push(item);
   }
@@ -70,8 +70,11 @@ function GroupGrid(items, choose, selected) {
     const grid = make("div",null,"chip-grid");
     for (const item of groups.get(key).sort((a,b) => a.label.localeCompare(b.label,"ru",{numeric:true})))
       grid.append(locked(Chip(item.label, item.id === selected, () => choose(item))));
-    const title = key === "С" ? words().trades : key === "МД" ? words().marketing : key || words().other;
-    box.append(SectionHeader(title),grid);
+    const title = specialtyLabel(key,state.lang) || words().other;
+    if (collapsed) {
+      const details = make("details");
+      details.append(make("summary", title, "section-title"), grid); box.append(details);
+    } else box.append(SectionHeader(title),grid);
   }
   return box;
 }
@@ -80,19 +83,25 @@ function freeRooms(free) {
   box.append(SectionHeader(free.state === "lessons" ? w.freeNow : ["before","break"].includes(free.state) ? w.freeAt(free.at) : free.state === "after" ? w.classesOver : w.noClasses));
   const row = make("div",null,"free-list");
   for (const room of free.rooms) {
+    if (!isRoomNumber(room.label) && !/^СЗ/iu.test(room.label)) continue;
     const chip = button(roomName(room.label), "chip", () => openDetail("room",room));
     chip.append(make("small", room.until ? w.freeUntil(room.until) : w.freeAll)); row.append(chip);
   }
   if (free.preliminary) box.append(make("small",w.plan));
-  box.append(row); return box;
+  box.append(row); return row.childElementCount ? box : null;
 }
+const isRoomNumber = label => /^\d{1,3}[а-яa-z]?$/iu.test(label.trim());
+export const floorOf = label => isRoomNumber(label) ? /^([1-9])\d{2}[а-яa-z]?$/iu.exec(label.trim())?.[1] ?? "" : "";
 function section(result, key, items, searching) {
   if (key === "group") return GroupGrid(items,i => openDetail(key,i));
   const section = make("div");
-  if (key === "room" && result.free && !searching) section.append(freeRooms(result.free));
+  if (key === "room" && result.free && !searching && !["after","empty"].includes(result.free.state)) {
+    const free = freeRooms(result.free);
+    if (free) section.append(free);
+  }
   const buckets = new Map();
   for (const item of items) {
-    const group = key === "teacher" ? item.label[0] : /^([1-9])\d{2}/u.exec(item.id)?.[1] || "";
+    const group = key === "teacher" ? item.label[0] : floorOf(item.label);
     if (!buckets.has(group)) buckets.set(group, []);
     buckets.get(group).push(item);
   }
@@ -104,8 +113,8 @@ function section(result, key, items, searching) {
   }
   return section;
 }
-function history(box, key) {
-  const items = saved(key);
+function history(box, key, segment) {
+  const items = saved(key).filter(item => item.kind === segment);
   if (!items.length) return;
   box.append(SectionHeader(words()[key]));
   const row = make("div",null,"free-list");
@@ -117,25 +126,33 @@ export function find(parent) {
   const input = searchBox(query, value => { query = value; void fill(); });
   let version = 0;
   async function fill() {
-    const turn = ++version, term = fold(query), keys = term ? kinds : [kind];
-    filters.replaceChildren(Segmented(kinds.map(k => [k,labels()[k]]),kind,k => { kind = k; void fill(); }));
-    filters.hidden = Boolean(term);
+    const turn = ++version, term = fold(query), segment = kind;
+    const select = k => { kind = k; void fill(); };
+    filters.replaceChildren(Segmented(kinds.map(k => [k,labels()[k]]),segment,select));
     const list = make("div");
-    if (!term) { history(list,"favorites"); history(list,"recent"); }
+    if (!term) { history(list,"favorites",segment); history(list,"recent",segment); }
     results.replaceChildren(list);
     const message = EmptyState(words().loading); list.append(message);
-    const values = await Promise.allSettled(keys.map(directory));
-    if (turn !== version) return;
-    message.remove();
-    let count = 0;
-    for (const [i,value] of values.entries()) {
-      if (value.status === "rejected") { list.append(Banner(words()[value.reason.status === 429 ? "busy" : "offline"])); continue; }
-      const key = keys[i], items = (value.value.items || []).filter(it => !term || fold(display(key,it)).includes(term) || fold(it.id).includes(term));
-      if (term && !items.length) continue;
-      if (term) list.append(SectionHeader(labels()[key]));
-      list.append(section(value.value,key,items,Boolean(term))); count += items.length;
+    const matches = (result,k) => (result.items ?? []).filter(item => !term || fold(display(k,item)).includes(term) || fold(item.id).includes(term));
+    try {
+      const result = await directory(segment);
+      if (turn !== version) return;
+      message.remove();
+      const items = matches(result,segment);
+      if (items.length) { list.append(section(result,segment,items,Boolean(term))); return; }
+      list.append(EmptyState(words().nothingFound));
+      if (!term) return;
+      const alternatives = kinds.filter(k => k !== segment);
+      const values = await Promise.allSettled(alternatives.map(directory));
+      if (turn !== version) return;
+      for (const [index,value] of values.entries()) if (value.status === "fulfilled") {
+        const k = alternatives[index], count = matches(value.value,k).length;
+        if (count) list.append(button(words().inSegment(labels()[k],count), "list-row", () => select(k)));
+      }
+    } catch (error) {
+      if (turn !== version) return;
+      message.remove(); list.append(Banner(words()[error.status === 429 ? "busy" : "offline"]));
     }
-    if (!count && values.every(v => v.status === "fulfilled")) list.append(EmptyState(words().nothingFound));
   }
   parent.append(LargeTitle(words().find),input,filters,results); void fill();
 }
@@ -146,9 +163,15 @@ export function groupPicker() {
     async function fill() {
       try {
         const list = await directory("group");
-        box.replaceChildren(GroupGrid(list.items.filter(i => fold(i.label).includes(fold(q))), item => {
-          void act({action:"group:" + item.id}, () => closeSheet(true));
-        }, state.data.group.id));
+        if (!box.isConnected && !parent.contains(box)) return;
+        const current = state.data.group;
+        const items = list.items.filter(i => i.id !== current.id && fold(i.label).includes(fold(q)));
+        const choose = async item => {
+          if (state.pending || !await confirmAction(words().changeGroup(item.label),words().go) || !box.isConnected) return;
+          await act({action:"group:" + item.id}, () => closeSheet(true));
+        };
+        box.replaceChildren(SectionHeader(words().myGroup), make("p",current.label),
+          items.length ? GroupGrid(items, choose, {collapsed:!q}) : EmptyState(words().nothingFound));
       } catch (e) { box.replaceChildren(Banner(words()[e.status === 429 ? "busy" : "offline"])); }
     }
     parent.append(input,box);

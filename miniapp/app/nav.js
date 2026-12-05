@@ -1,16 +1,18 @@
 import { atLeast, haptic, state, webApp, words } from "./model.js";
-import { button, make, Screen } from "./ui.js";
+import { button, confirmAction, make, Screen } from "./ui.js";
 
 const host = document.querySelector("#content"), island = document.querySelector("#island");
 const buttons = [...island.querySelectorAll("button")], glider = island.querySelector(".glider");
+const initialTab = buttons[0].dataset.tab;
+island.style.setProperty("--tabs", buttons.length);
 const tabs = new Map();
-let active = "home", requested = active, revision = 0, roots, modal, overlayBack, switchFrame;
+let active = initialTab, requested = active, roots, modal, overlayBack, switchTimer;
 let islandLeft = 0, slot = 0;
 const index = name => buttons.findIndex(el => el.dataset.tab === name);
 export const currentTab = () => active;
 export function invalidateRoot(name) {
   const root = tabs.get(name)?.stack[0];
-  if (root) root.revision = -1;
+  if (root) root.stale = true;
 }
 export const hasOverlay = () => Boolean(modal || overlayBack);
 export const lowMotion = () => document.body.classList.contains("lite") || matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -24,10 +26,10 @@ function motion(el, frames, duration, finish) {
   a.oncancel = clean;
   a.onfinish = () => { clean(); finish?.(); };
 }
-function entry(draw) { return { el: Screen(), draw, revision: -1 }; }
+function entry(draw) { return { el: Screen(), draw, stale: true }; }
 function paint(view) {
-  if (!view || view.revision === revision) return;
-  view.revision = revision;
+  if (!view?.stale) return;
+  view.stale = false;
   const fragment = document.createDocumentFragment();
   view.draw(fragment);
   view.el.replaceChildren(fragment);
@@ -36,6 +38,7 @@ function getTab(name) {
   if (!tabs.has(name)) {
     const panel = make("section", null, "tab-panel");
     panel.dataset.section = name;
+    panel.hidden = name !== active;
     const root = entry(roots[name]);
     panel.append(root.el);
     host.append(panel);
@@ -48,18 +51,18 @@ function backButton() {
   else webApp?.BackButton?.hide();
 }
 export function overlay(handler) { overlayBack = handler; backButton(); }
-export function redraw() {
-  revision++;
-  if (state.data) {
-    paint(top());
-    if (modal) modal.paint();
-  }
+export function redraw({ all = false, sheet = false } = {}) {
+  if (all) for (const {stack} of tabs.values()) for (const view of stack) view.stale = true;
+  else if (top()) top().stale = true;
+  if (state.data && !switchTimer) paint(top());
+  if (sheet && modal) modal.paint();
 }
 function selectButton(name) {
   buttons.forEach(el => {
-    el.querySelector("span").textContent = words()[el.dataset.tab];
-    if (el.dataset.tab === name) el.setAttribute("aria-current", "page");
-    else el.removeAttribute("aria-current");
+    const label = el.querySelector("span"), text = words()[el.dataset.tab];
+    if (label.textContent !== text) label.textContent = text;
+    if (el.dataset.tab === name && !el.hasAttribute("aria-current")) el.setAttribute("aria-current", "page");
+    else if (el.dataset.tab !== name && el.hasAttribute("aria-current")) el.removeAttribute("aria-current");
   });
 }
 function measure() {
@@ -71,14 +74,16 @@ function measure() {
 function position(value) { glider.style.transform = "translate3d(" + value * 100 + "%,0,0)"; }
 export function switchTab(name, { root = false, quiet = false } = {}) {
   if (hasOverlay() || state.pending || !roots[name]) return;
+  const moving = Boolean(switchTimer);
   requested = name;
   const same = active === name;
   position(index(name));
   selectButton(name);
-  if (!same && !quiet) haptic("select");
+  if (!same && !quiet) requestAnimationFrame(() => { if (requested === name) haptic("select"); });
   if (state.flash) { state.flash = ""; document.querySelector("#status").hidden = true; }
-  cancelAnimationFrame(switchFrame);
-  switchFrame = requestAnimationFrame(() => {
+  clearTimeout(switchTimer);
+  const show = () => {
+    switchTimer = null;
     const previous = tabs.get(active);
     if (previous && !same) previous.panel.hidden = true;
     const direction = index(name) >= index(active) ? 1 : -1;
@@ -94,7 +99,9 @@ export function switchTab(name, { root = false, quiet = false } = {}) {
     paint(top());
     if (!same) motion(next.panel, [{ opacity: 0, transform: "translateX(" + direction * 12 + "px)" }, { opacity: 1, transform: "none" }], 180);
     backButton();
-  });
+  };
+  if ((!moving && same) || matchMedia("(prefers-reduced-motion: reduce)").matches) show();
+  else switchTimer = setTimeout(show, document.body.classList.contains("lite") ? 145 : 245);
 }
 export function push(draw) {
   const section = tabs.get(active), previous = top(), view = entry(draw);
@@ -129,54 +136,76 @@ export function dirty(value = true) {
   modal.dirty = value;
   if (atLeast("6.2")) webApp[value ? "enableClosingConfirmation" : "disableClosingConfirmation"]?.();
 }
-export function closeSheet(force = false) {
-  if (!modal || (!force && (state.pending || (modal.dirty && !window.confirm(words().discard))))) return;
+export async function closeSheet(force = false) {
+  const closing = modal;
+  if (!closing || (!force && state.pending)) return;
+  if (!force && closing.dirty && (!await confirmAction(words().discard) || modal !== closing)) return;
   dirty(false);
-  modal.el.close();
-  modal.el.remove();
-  modal.cleanup?.();
+  closing.close();
+  closing.cleanup?.();
   modal = null;
   backButton();
 }
+export function modalLayer(el) {
+  const layer = make("div", null, "modal-layer");
+  const previous = document.activeElement;
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-modal", "true");
+  layer.append(el);
+  document.body.append(layer);
+  host.inert = island.inert = true;
+  const viewport = window.visualViewport;
+  const keepVisible = () => {
+    const field = document.activeElement;
+    if (el.contains(field) && field.matches("textarea,input")) field.scrollIntoView({ block: "nearest" });
+  };
+  const resize = () => {
+    layer.style.top = (viewport?.offsetTop ?? 0) + "px";
+    layer.style.height = (viewport?.height ?? innerHeight) + "px";
+    requestAnimationFrame(keepVisible);
+  };
+  viewport?.addEventListener("resize", resize);
+  viewport?.addEventListener("scroll", resize);
+  el.addEventListener("focusin", () => requestAnimationFrame(keepVisible));
+  resize();
+  return () => {
+    viewport?.removeEventListener("resize", resize);
+    viewport?.removeEventListener("scroll", resize);
+    layer.remove();
+    host.inert = island.inert = false;
+    if (previous?.isConnected && !previous.closest("[hidden]")) previous.focus({preventScroll:true});
+  };
+}
 export function Sheet(label, draw, cleanup) {
-  const el = make("dialog", null, "sheet");
+  if (hasOverlay()) return;
+  const el = make("div", null, "sheet");
   el.setAttribute("aria-label", label);
   const handle = make("div", null, "sheet-head");
   handle.append(make("h2", label), button("×", "close-sheet", () => closeSheet()));
   handle.lastChild.setAttribute("aria-label", words().close);
   const body = make("div", null, "sheet-body");
   el.append(handle, body);
-  document.body.append(el);
-  modal = { el, cleanup, paint() { const fragment = document.createDocumentFragment(); draw(fragment); body.replaceChildren(fragment); } };
+  modal = { cleanup, close: modalLayer(el), paint() { const fragment = document.createDocumentFragment(); draw(fragment); body.replaceChildren(fragment); } };
   modal.paint();
-  el.showModal();
+  handle.lastChild.focus({preventScroll:true});
   motion(el, [{ transform: "translateY(100%)" }, { transform: "none" }], 240);
   let start;
-  handle.onpointerdown = e => { start = e.clientY; if (!e.target.closest("button")) handle.setPointerCapture(e.pointerId); };
-  handle.onpointerup = e => { if (e.clientY - start > 50) closeSheet(); };
-  let swipe;
-  body.addEventListener("touchstart", e => {
-    swipe = !body.scrollTop && e.touches.length === 1 ? e.touches[0] : null;
-  }, { passive:true });
-  body.addEventListener("touchend", e => {
-    const end = e.changedTouches[0], dy = swipe && end.clientY - swipe.clientY;
-    if (dy > 70 && dy > Math.abs(end.clientX - swipe.clientX)) closeSheet();
-    swipe = null;
-  }, { passive:true });
-  el.oncancel = e => { e.preventDefault(); closeSheet(); };
+  handle.onpointerdown = e => { if (!e.target.closest("button")) { start = e.clientY; handle.setPointerCapture(e.pointerId); } };
+  handle.onpointerup = e => { if (e.clientY - start > 50) closeSheet(); start = undefined; };
+  handle.onpointercancel = () => { start = undefined; };
   backButton();
 }
-export function showShell(available) {
+export function showShell(available, options) {
   island.hidden = !available;
   if (!available) {
     closeSheet(true);
     overlayBack?.();
-    tabs.clear(); host.replaceChildren(); active = requested = "home"; cancelAnimationFrame(switchFrame);
+    tabs.clear(); host.replaceChildren(); active = requested = initialTab; clearTimeout(switchTimer); switchTimer = null;
   } else {
     getTab(active);
     selectButton(requested);
     position(index(requested));
-    redraw();
+    if (options?.paint !== false) redraw(options);
   }
   backButton();
 }
@@ -219,8 +248,6 @@ island.onpointercancel = island.onlostpointercapture = e => endDrag(e, false);
 island.onpointerleave = e => { if (!drag?.moved) endDrag(e, false); };
 island.onclick = e => { const name = e.target.closest("button")?.dataset.tab; if (name && !suppressClick) switchTab(name); };
 island.oncontextmenu = e => e.preventDefault();
-glider.ontransitionrun = () => { glider.style.willChange = "transform"; };
-glider.ontransitionend = glider.ontransitioncancel = () => { glider.style.willChange = ""; };
 window.addEventListener("blur", e => endDrag(e, false));
 let edge;
 host.onpointerdown = e => {
@@ -249,5 +276,5 @@ function releaseEdge(commit) {
 }
 host.onpointerup = () => releaseEdge(true);
 host.onpointercancel = () => releaseEdge(false);
-document.addEventListener("keydown", e => { if (e.key === "Escape" && !modal) back(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") back(); });
 document.addEventListener("contextmenu", e => { if (e.target.closest("img")) e.preventDefault(); });

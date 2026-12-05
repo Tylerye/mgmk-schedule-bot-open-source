@@ -1,14 +1,14 @@
-import { state, initData, webApp, words, haptic } from "./model.js";
-import { startNav, showShell, hasOverlay, redraw, currentTab } from "./nav.js";
-import { home } from "./screens/home.js";
-import { schedule } from "./screens/schedule.js";
+import { state, initData, webApp, words, haptic, today, untilNextMinute, lessonsOf } from "./model.js";
+import { startNav, showShell, hasOverlay, redraw, currentTab, invalidateRoot } from "./nav.js";
+import { schedule, followNewDay } from "./screens/schedule.js";
 import { study } from "./screens/study.js";
 import { find, clearDirectory } from "./screens/find.js";
 import { profile } from "./screens/profile.js";
-import { button } from "./ui.js";
+import { button, LargeTitle } from "./ui.js";
 
 const status = document.querySelector("#status"), progress = document.querySelector("#progress");
 let refreshing = false, foreground = false, notice = "loading";
+let renderedData, renderedPending, renderedFlash;
 export const requestId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 const authorization = () => "tma " + initData;
 
@@ -23,6 +23,11 @@ export async function api(route, body, { form, raw } = {}) {
 export function accept(result) {
   if (result?.status !== "ready") throw Object.assign(new Error("status"), { result });
   if (state.data?.group.id !== result.group.id || state.lang !== result.lang) clearDirectory();
+  const date = today();
+  const prior = state.data?.group.id === result.group.id ? state.data : null;
+  const previous = [...(prior?.week.days ?? []), ...(prior?.previousStudyDay ? [prior.previousStudyDay] : [])]
+    .filter(day => day.date < date && lessonsOf(day).length).sort((a,b) => b.date.localeCompare(a.date))[0];
+  if (previous && !result.week.days.some(day => day.date === previous.date)) result.previousStudyDay = previous;
   state.data = result;
   state.lang = result.lang === "en" ? "en" : "ru";
   void saveCache(result);
@@ -32,9 +37,15 @@ export function render() {
   status.textContent = state.flash || words()[notice] || "";
   status.hidden = !status.textContent;
   progress.hidden = !(state.pending || foreground);
-  showShell(Boolean(state.data));
-  if (!state.data && notice !== "loading" && webApp)
-    document.querySelector("#content").append(button(words().close, "primary", () => webApp.close()));
+  const all = renderedData !== state.data;
+  const changed = all || renderedPending !== state.pending || renderedFlash !== state.flash;
+  showShell(Boolean(state.data), {all, sheet:changed, paint:changed});
+  renderedData = state.data; renderedPending = state.pending; renderedFlash = state.flash;
+  if (!state.data && notice !== "loading" && webApp) {
+    const cover = document.querySelector("#content");
+    if (notice === "no-group") cover.append(LargeTitle(words().choose));
+    cover.append(button(words().close, "primary", () => webApp.close()));
+  }
 }
 export function say(text) { state.flash = text; haptic("error"); render(); }
 export function fail(error, { badRequest = words().failed, conflict = words().retry } = {}) {
@@ -97,41 +108,66 @@ async function saveCache(value) {
 function discardCache() {
   try { localStorage.removeItem(cacheName); } catch { /* Storage is optional. */ }
 }
-async function refresh(quiet = false) {
+let bootDate, minute, timer, dateRefreshPending = false;
+async function refresh(quiet = false, rollover = false) {
   if (refreshing || state.pending) return;
   if (!initData || !validAge()) {
     state.data = null; notice = initData ? "reopen" : "test"; render(); return;
   }
   refreshing = true;
   const before = state.data;
+  const requestedDate = today();
   if (!quiet) { foreground = true; notice = before ? null : "loading"; render(); }
   try {
     const result = await api("bootstrap");
     if (state.data !== before || state.pending || (quiet && (hasOverlay() || document.activeElement?.matches("textarea,input")))) return;
     if (result.status !== "ready") {
       state.data = null; discardCache(); notice = result.status;
+      state.lang = result.lang === "en" ? "en" : "ru";
     } else {
       accept(result); notice = null;
     }
+    bootDate = /^\d{4}-\d{2}-\d{2}T/u.test(result.now ?? "") ? result.now.slice(0,10) : requestedDate;
+    dateRefreshPending = today() !== bootDate;
   } catch (error) {
     if (state.data !== before || state.pending) return;
     if ([403,404].includes(error.status)) { state.data = null; discardCache(); notice = "test"; }
     else if (!quiet) notice = error.status === 429 ? "busy" : "offline";
     else return;
-  } finally { foreground = refreshing = false; if (!quiet) render(); }
+  } finally {
+    foreground = refreshing = false;
+    if (!quiet) render();
+    if (rollover && bootDate !== requestedDate) dateRefreshPending = true;
+  }
   if (quiet) render();
 }
 
-startNav({ home, schedule, study, find, profile });
+startNav({ schedule, study, find, profile });
 webApp?.ready(); webApp?.expand();
 state.data = await loadCache();
 if (state.data) state.lang = state.data.lang;
 void refresh();
 window.addEventListener("online", () => { if (!hasOverlay()) void refresh(); });
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && state.data && !hasOverlay()) void refresh(true);
+  if (document.visibilityState === "visible") tick(true);
 });
-window.setInterval(() => {
+function tick(visible = false) {
+  clearTimeout(timer);
+  const stamp = Date.now(), nextMinute = Math.floor(stamp / 60000), date = today();
+  if (state.data && bootDate && bootDate !== date) {
+    if (!dateRefreshPending) followNewDay(bootDate);
+    dateRefreshPending = true;
+  }
+  const free = !hasOverlay() && !state.pending && !document.activeElement?.matches("textarea,input");
   if (state.data && !validAge()) { state.data = null; discardCache(); notice = "reopen"; render(); }
-  else if (state.data && !hasOverlay() && !state.pending && ["home","schedule"].includes(currentTab())) redraw();
-}, 30000);
+  else if (state.data && free) {
+    if (dateRefreshPending || visible) void refresh(true, dateRefreshPending);
+    if (nextMinute !== minute) {
+      if (currentTab() !== "schedule") invalidateRoot("schedule");
+      if (["schedule","find","study"].includes(currentTab())) redraw();
+    }
+    minute = nextMinute;
+  }
+  timer = setTimeout(tick, untilNextMinute(stamp));
+}
+tick();

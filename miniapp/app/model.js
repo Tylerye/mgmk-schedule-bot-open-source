@@ -103,9 +103,23 @@ const languages = {
     activeTasks: "Активные",
     late: "Просрочено",
     completed: "Выполнено",
-    record: "+ Записать ДЗ",
+    record: "Записать ДЗ",
     allTasks: "Все задания",
-    soonClasses: "Ближайшие пары",
+    soonClasses: "Недавние пары",
+    confirm: "Подтвердить",
+    changeGroup: name => "Перейти в " + name + "?",
+    go: "Перейти",
+    myGroup: "Моя группа",
+    inSegment: (label, count) => "Есть в разделе «" + label + "»: " + count,
+    undo: "Вернуть",
+    download: "Скачать",
+    splits: "Подгруппы",
+    splitQuestion: n => "Эту пару делят на " + n + ". Где ты?",
+    splitCount: n => n + " " + ruCount(n, "подгруппа", "подгруппы", "подгрупп"),
+    allSplits: "Показывать все",
+    missingSplit: "Не нашли твою подгруппу, показываю все",
+    resetSplit: "Сбросить выбор",
+    inMinutes: n => "Через " + n + " мин",
     noDeadline: "Без срока",
     edit: "Изменить",
     app: "Приложение",
@@ -214,9 +228,23 @@ const languages = {
     activeTasks: "Active",
     late: "Overdue",
     completed: "Completed",
-    record: "+ Add homework",
+    record: "Add homework",
     allTasks: "All tasks",
-    soonClasses: "Upcoming classes",
+    soonClasses: "Recent classes",
+    confirm: "Confirm",
+    changeGroup: name => "Switch to " + name + "?",
+    go: "Switch",
+    myGroup: "My group",
+    inSegment: (label, count) => label + ": " + count + " matches",
+    undo: "Undo",
+    download: "Download",
+    splits: "Subgroups",
+    splitQuestion: n => "This class has " + n + " subgroups. Which is yours?",
+    splitCount: n => n + (n === 1 ? " subgroup" : " subgroups"),
+    allSplits: "Show all",
+    missingSplit: "Your subgroup is missing, showing all",
+    resetSplit: "Reset selection",
+    inMinutes: n => "In " + n + " min",
     noDeadline: "No deadline",
     edit: "Edit",
     app: "App",
@@ -236,7 +264,7 @@ const languages = {
 
 export const state = { data: null, pending: null, flash: "", lang: webApp?.initDataUnsafe?.user?.language_code?.startsWith("en") ? "en" : "ru" };
 export const words = () => languages[state.lang];
-export const nowTime = () => clock.format(new Date());
+export const nowTime = (at = new Date()) => clock.format(at);
 const formats = new Map();
 export function format(options) {
   const key = state.lang + JSON.stringify(options);
@@ -249,7 +277,8 @@ export const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice
 export const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
 export const longDate = date => format({ weekday: "long", day: "numeric", month: "long" }).format(noon(date));
 export const shortDate = date => format({ weekday: "short", day: "numeric", month: "short" }).format(noon(date)).replaceAll(".", "");
-export const today = () => dateKey.format(new Date());
+export const today = (at = new Date()) => dateKey.format(at);
+export const untilNextMinute = now => 60000 - now % 60000;
 export const lessonsOf = item => item?.events.filter(event => event.type === "lesson") ?? [];
 export const haptic = kind => { try { if (atLeast("6.1")) kind === "select" ? webApp.HapticFeedback.selectionChanged()
   : webApp.HapticFeedback.notificationOccurred(kind); } catch { /* Desktop has no haptics. */ } };
