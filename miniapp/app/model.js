@@ -2,8 +2,30 @@ export const webApp = window.Telegram?.WebApp;
 export const initData = webApp?.initData ?? "";
 export const atLeast = version => Boolean(webApp?.isVersionAtLeast?.(version));
 export const lowAndroid = /\bTelegram-Android\/[^\s]+\s+\([^)]*;\s*LOW\)/i.test(navigator.userAgent);
-if (lowAndroid || navigator.deviceMemory <= 2)
-  document.body.classList.add("lite");
+// Motion: "off", "on" (default) or "rich". Slow phones start with "off".
+const motionKey = "mgmk.motion";
+export function motionLevel() {
+  try { const value = localStorage.getItem(motionKey); if (["off","on","rich"].includes(value)) return value; } catch { /* Optional. */ }
+  return lowAndroid || navigator.deviceMemory <= 2 ? "off" : "on";
+}
+export function applyMotion(value = motionLevel()) {
+  if (typeof document === "undefined") return;
+  document.body.classList.toggle("lite", value === "off");
+  document.body.classList.toggle("rich", value === "rich");
+}
+export function saveMotion(value) {
+  try { localStorage.setItem(motionKey, value); } catch { /* Applies to this session. */ }
+  applyMotion(value);
+}
+applyMotion();
+// Owner test mode: an endless class so the "Now" card can be checked any time.
+const demoKey = "mgmk.demo.now";
+export const demoMode = () => { try { return localStorage.getItem(demoKey) === "1"; } catch { return false; } };
+export function toggleDemo() {
+  const on = !demoMode();
+  try { if (on) localStorage.setItem(demoKey, "1"); else localStorage.removeItem(demoKey); } catch { /* Optional. */ }
+  return on;
+}
 const zone = "Europe/Minsk";
 const dateKey = new Intl.DateTimeFormat("sv-SE", { timeZone: zone });
 const clock = new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -145,6 +167,25 @@ const languages = {
     pdfOpen: "Открыть PDF",
     degraded: "Часть расписания не разобралась",
     discard: "Закрыть без сохранения?",
+    hwOpen: "Домашка",
+    hwMore: n => "и еще " + n,
+    left: n => "осталось " + n + " мин",
+    next: "Дальше",
+    breakNow: "Перемена",
+    motion: "Анимации",
+    motionOff: "Выкл",
+    motionOn: "Обычные",
+    motionRich: "Плавные",
+    motionHint: "На слабом телефоне лучше выключить",
+    demoOn: "Режим проверки: идет пара",
+    demoOff: "Режим проверки выключен",
+    demoSubject: "Производственное обучение",
+    demoMeta: "мастерская · проверка",
+    removeAttachment: "Удалить вложение",
+    sending: "Отправляем…",
+    photoOf: (i, n) => i + " из " + n,
+    prev: "Предыдущее фото",
+    nextPhoto: "Следующее фото",
   },
   en: {
     schedule: "Timetable",
@@ -281,6 +322,25 @@ const languages = {
     pdfOpen: "Open PDF",
     degraded: "Part of the timetable could not be read",
     discard: "Discard unsaved changes?",
+    hwOpen: "Homework",
+    hwMore: n => "and " + n + " more",
+    left: n => n + " min left",
+    next: "Next",
+    breakNow: "Break",
+    motion: "Animations",
+    motionOff: "Off",
+    motionOn: "Standard",
+    motionRich: "Smooth",
+    motionHint: "Turn them off on a slow phone",
+    demoOn: "Test mode: a class is running",
+    demoOff: "Test mode is off",
+    demoSubject: "Workshop training",
+    demoMeta: "workshop · test",
+    removeAttachment: "Remove attachment",
+    sending: "Uploading…",
+    photoOf: (i, n) => i + " of " + n,
+    prev: "Previous photo",
+    nextPhoto: "Next photo",
   },
 };
 

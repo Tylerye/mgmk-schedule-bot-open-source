@@ -6,6 +6,42 @@ export function splitSubjectTeacher(entry) {
   return tail ? { subject: tail[1], teacher: tail[2] } : { subject: entry.trim(), teacher: "" };
 }
 
+// The weekly spreadsheet writes one cell as "SUBJECT / Teacher A/ Teacher B";
+// each teacher is a subgroup. Rooms "308 / 312" pair with the teachers when
+// the counts match.
+const teacherLike = /^\p{Lu}[\p{Ll}’'\-]+\s+\p{Lu}\.?(?:\s*\p{Lu}\.?)?$/u;
+export function planEntryVariants(entry, room = "") {
+  const parts = String(entry ?? "").split("/").map(part => part.replace(/[()]+$/u, "").trim()).filter(Boolean);
+  if (parts.length < 2) {
+    const names = splitSubjectTeacher(String(entry ?? "").split("/")[0] ?? "");
+    return [{ subject: planSubject(names.subject), teacher: names.teacher, room: String(room ?? "").trim() }];
+  }
+  const subjects = [], teachers = [];
+  for (const [index, part] of parts.entries()) {
+    // After the first slash a capitalized word is a teacher ("Физика/Иванов"),
+    // a name in capitals is another subject.
+    if (teacherLike.test(part) || (index > 0 && /^\p{Lu}[\p{Ll}’'\-]/u.test(part))) { teachers.push(part); continue; }
+    const names = splitSubjectTeacher(part);
+    subjects.push(planSubject(names.subject));
+    if (names.teacher) teachers.push(names.teacher);
+  }
+  const rooms = String(room ?? "").split("/").map(value => value.trim()).filter(Boolean);
+  const roomAt = index => rooms.length === teachers.length ? rooms[index] : rooms.join(" / ");
+  if (teachers.length < 2) return [{ subject: subjects.join(" / "), teacher: teachers[0] ?? "", room: rooms.join(" / ") }];
+  const paired = subjects.length === teachers.length;
+  return teachers.map((teacher, index) => ({ subject: paired ? subjects[index] : subjects.join(" / "), teacher, room: roomAt(index) }));
+}
+
+// A Belarusian "і" typed inside a Russian subject name ("РУССКІЙ ЯЗЫК") is a
+// typo when the name with "и" is a known subject whose label has no "і".
+export function planSubject(name) {
+  const value = String(name ?? "").trim();
+  if (!/[іІ]/u.test(value) || /[ўЎ]/u.test(value)) return value;
+  const fixed = value.replaceAll("і", "и").replaceAll("І", "И");
+  const entry = byToken.get(token(fixed));
+  return entry && !/[іІ]/u.test(entry.label) ? fixed : value;
+}
+
 export const subjectName = name => Array.from(name.replace(/\s+/gu, " ").trim()).slice(0, 150).join("");
 const folded = name => subjectName(name).normalize("NFKC").toLowerCase().replaceAll("ё", "е");
 const token = name => folded(name).replaceAll("і", "и").replace(/[^\p{L}\p{N}]/gu, "");

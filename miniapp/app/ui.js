@@ -37,6 +37,9 @@ const paths = {
   search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   back: '<path d="m15 6-6 6 6 6"/>',
+  task: '<path d="M7 3.5h7.5L18 7v13.5H7z"/><path d="M10 12h5M10 16h3.5"/>',
+  trash: '<path d="M5 7h14M10 7V5h4v2M7 7l1 13h8l1-13"/>',
+  clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
   star: '<path d="m12 4 2.4 5 5.4.6-4 3.7 1.1 5.4L12 16l-4.9 2.7 1.1-5.4-4-3.7 5.4-.6z"/>',
   people: '<circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.8-3 2.9-4.6 5.5-4.6s4.7 1.6 5.5 4.6"/><circle cx="16.5" cy="9.5" r="2.6"/><path d="M15.5 14.6c2.3.1 4 1.5 4.8 4.4"/>',
 };
@@ -109,17 +112,59 @@ export function searchBox(value, update) {
 }
 export const locked = el => { el.disabled = Boolean(state.pending); return el; };
 
-let toast, toastTimer;
+// Undo snackbar like Telegram's "chat deleted": a ring counts the seconds
+// down, a swipe in any direction or the timer dismisses it.
+let toast, toastTimer, toastTick;
+const TOAST_SECONDS = 5;
 export function showToast(text, actionLabel, action) {
   toast?.remove();
-  clearTimeout(toastTimer);
-  toast = make("aside", null, "toast");
-  const message = make("span", text);
+  clearTimeout(toastTimer); clearInterval(toastTick);
+  const el = toast = make("aside", null, "toast");
+  const ring = make("span", null, "toast-ring"), seconds = make("b", String(TOAST_SECONDS));
+  ring.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/></svg>';
+  ring.style.setProperty("--toast-time", TOAST_SECONDS + "s");
+  ring.append(seconds);
+  const message = make("span", text, "toast-text");
   message.setAttribute("role", "status");
-  toast.append(message);
-  const dismiss = () => { toast?.remove(); toast = null; clearTimeout(toastTimer); };
-  if (actionLabel) toast.append(button(actionLabel, "toast-action", () => { dismiss(); action(); }));
-  document.body.append(toast);
-  toastTimer = setTimeout(dismiss, 4000);
-  return dismiss;
+  // The countdown only matters when there is something to undo.
+  if (actionLabel) el.append(ring);
+  el.append(message);
+  let left = TOAST_SECONDS;
+  const dismiss = (direction = 0) => {
+    if (toast !== el) return;
+    toast = null; clearTimeout(toastTimer); clearInterval(toastTick);
+    if (document.body.classList.contains("lite")) { el.remove(); return; }
+    el.style.pointerEvents = "none";
+    const from = getComputedStyle(el).transform;
+    el.animate([{ transform: from === "none" ? "none" : from, opacity: 1 },
+      { transform: direction ? "translateX(" + direction * 110 + "%)" : "translateY(24px)", opacity: 0 }],
+    { duration: 180, easing: "ease-in", fill: "forwards" }).onfinish = () => el.remove();
+  };
+  if (actionLabel) el.append(button(actionLabel, "toast-action", () => { dismiss(); action(); }));
+  document.body.append(el);
+  toastTick = setInterval(() => { seconds.textContent = String(Math.max(0, --left)); }, 1000);
+  toastTimer = setTimeout(() => dismiss(), (actionLabel ? TOAST_SECONDS : 3) * 1000);
+  let start;
+  el.addEventListener("pointerdown", e => {
+    if (e.target.closest("button")) return;
+    start = { x: e.clientX, y: e.clientY };
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener("pointermove", e => {
+    if (!start) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    el.style.transform = Math.abs(dx) >= Math.abs(dy) ? "translateX(" + dx + "px)" : "translateY(" + Math.max(dy, -dy / 3) + "px)";
+    el.style.opacity = String(1 - Math.min(.7, Math.max(Math.abs(dx) / el.offsetWidth, Math.abs(dy) / 80)));
+  });
+  const release = e => {
+    if (!start) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    start = null;
+    if (Math.abs(dx) > 70) dismiss(Math.sign(dx));
+    else if (Math.abs(dy) > 30) dismiss();
+    else { el.style.transform = ""; el.style.opacity = ""; }
+  };
+  el.addEventListener("pointerup", release);
+  el.addEventListener("pointercancel", release);
+  return () => dismiss();
 }

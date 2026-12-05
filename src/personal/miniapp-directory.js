@@ -1,7 +1,7 @@
 import { addDays, dateInTimezone, timeInTimezone } from "../dates.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { groupKey } from "./catalog.js";
-import { splitSubjectTeacher } from "./subjects.js";
+import { planEntryVariants } from "./subjects.js";
 import { plannedDay, weekRange } from "./week.js";
 
 // Mini App "Find": groups, teachers and rooms built on the fly from the
@@ -179,11 +179,8 @@ async function sources(store, from, to, needle, planNeedle, { allPlans = false }
 
 // Teacher and room of every lesson in the weekly plans, whatever the day.
 function planVariants(plans) {
-  return plans.flatMap(plan => Object.values(plan.days ?? {}).flatMap(day => (day?.lessons ?? []).map(([, entry, room]) => {
-    const text = String(entry ?? ""), separator = text.indexOf("/");
-    const teacher = separator < 0 ? splitSubjectTeacher(text).teacher : text.slice(separator + 1).trim();
-    return { teacher, room: String(room ?? "") };
-  })));
+  return plans.flatMap(plan => Object.values(plan.days ?? {}).flatMap(day => (day?.lessons ?? [])
+    .flatMap(([, entry, room]) => planEntryVariants(entry, room).map(({ teacher, room: place }) => ({ teacher, room: place })))));
 }
 
 async function language(store, userId) {

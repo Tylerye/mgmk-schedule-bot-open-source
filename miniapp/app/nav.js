@@ -16,12 +16,16 @@ export function invalidateRoot(name) {
 }
 export const hasOverlay = () => Boolean(modal || overlayBack);
 export const lowMotion = () => document.body.classList.contains("lite") || matchMedia("(prefers-reduced-motion: reduce)").matches;
+const rich = () => document.body.classList.contains("rich");
+// "Smooth" motion is a little longer and springier; "Off" skips animations.
+const timing = ms => rich() ? Math.round(ms * 1.25) : ms;
+const spring = "cubic-bezier(.22,1.15,.36,1)";
 const top = () => tabs.get(active)?.stack.at(-1);
-function motion(el, frames, duration, finish) {
+function motion(el, frames, duration, finish, easing = "cubic-bezier(.2,.8,.25,1)") {
   el.getAnimations().forEach(animation => animation.cancel());
   if (lowMotion()) { finish?.(); return; }
   el.style.willChange = Object.keys(frames[0]).join(", ");
-  const a = el.animate(frames, { duration, easing: "cubic-bezier(.2,.8,.25,1)" });
+  const a = el.animate(frames, { duration: timing(duration), easing });
   const clean = () => { el.style.willChange = ""; };
   a.oncancel = clean;
   a.onfinish = () => { clean(); finish?.(); };
@@ -74,14 +78,23 @@ function measure() {
 function position(value) { glider.style.transform = "translate3d(" + value * 100 + "%,0,0)"; }
 // Tabs switch at once, like native tab bars. The glider is a compositor-only
 // transform on its own layer, so painting the screen does not stall it.
+let swapFrame;
 export function switchTab(name, { root = false, quiet = false } = {}) {
   if (hasOverlay() || state.pending || !roots[name]) return;
   requested = name;
   const same = active === name;
   position(index(name));
   selectButton(name);
-  if (!same && !quiet) requestAnimationFrame(() => haptic("select"));
+  if (!same && !quiet) haptic("select");
   if (state.flash) { state.flash = ""; document.querySelector("#status").hidden = true; }
+  cancelAnimationFrame(swapFrame);
+  // The glider starts moving in the next frame; the new screen is built one
+  // frame later, so its layout never delays the start of the slide.
+  if (same || lowMotion()) swapTab(name, root, same);
+  else swapFrame = requestAnimationFrame(() => { swapFrame = requestAnimationFrame(() => swapTab(name, root, false)); });
+}
+function swapTab(name, root, same) {
+  if (requested !== name || hasOverlay()) return;
   const previous = tabs.get(active);
   if (previous && !same) previous.panel.hidden = true;
   active = name;
@@ -94,6 +107,7 @@ export function switchTab(name, { root = false, quiet = false } = {}) {
     if (same) next.stack[0].el.scrollTo({ top: 0, behavior: lowMotion() ? "instant" : "smooth" });
   }
   paint(top());
+  if (!same && rich()) motion(next.panel, [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], 200);
   backButton();
 }
 export function push(draw) {
@@ -134,17 +148,19 @@ export async function closeSheet(force = false) {
   if (!closing || (!force && state.pending)) return;
   if (!force && closing.dirty && (!await confirmAction(words().discard) || modal !== closing)) return;
   dirty(false);
-  closing.close();
-  closing.cleanup?.();
   modal = null;
   backButton();
+  const finish = () => { closing.close(); closing.cleanup?.(); };
+  if (!closing.leave || island.hidden) finish(); else closing.leave(finish);
 }
-export function modalLayer(el) {
-  const layer = make("div", null, "modal-layer");
+export function modalLayer(el, onBackdrop) {
+  const layer = make("div", null, "modal-layer"), shade = make("div", null, "backdrop");
   const previous = document.activeElement;
   el.setAttribute("role", "dialog");
   el.setAttribute("aria-modal", "true");
-  layer.append(el);
+  // A tap on the dimmed area above a sheet closes it, as in native apps.
+  if (onBackdrop) shade.addEventListener("click", onBackdrop);
+  layer.append(shade, el);
   document.body.append(layer);
   host.inert = island.inert = true;
   const viewport = window.visualViewport;
@@ -165,7 +181,8 @@ export function modalLayer(el) {
     viewport?.removeEventListener("resize", resize);
     viewport?.removeEventListener("scroll", resize);
     layer.remove();
-    host.inert = island.inert = false;
+    // A viewer over a sheet must not unlock the screen under the sheet.
+    host.inert = island.inert = Boolean(document.querySelector(".modal-layer"));
     if (previous?.isConnected && !previous.closest("[hidden]")) previous.focus({preventScroll:true});
   };
 }
@@ -179,15 +196,78 @@ export function Sheet(label, draw, cleanup) {
   handle.lastChild.setAttribute("aria-label", words().close);
   const body = make("div", null, "sheet-body");
   el.append(handle, body);
-  modal = { cleanup, close: modalLayer(el), paint() { const fragment = document.createDocumentFragment(); draw(fragment); body.replaceChildren(fragment); } };
+  const own = { cleanup, close: modalLayer(el, () => { if (modal === own) closeSheet(); }),
+    paint() { const fragment = document.createDocumentFragment(); draw(fragment); body.replaceChildren(fragment); },
+    leave(done) { slideOut(el, done); } };
+  modal = own;
   modal.paint();
   handle.lastChild.focus({preventScroll:true});
-  motion(el, [{ transform: "translateY(100%)" }, { transform: "none" }], 240);
-  let start;
-  handle.onpointerdown = e => { if (!e.target.closest("button")) { start = e.clientY; handle.setPointerCapture(e.pointerId); } };
-  handle.onpointerup = e => { if (e.clientY - start > 50) closeSheet(); start = undefined; };
-  handle.onpointercancel = () => { start = undefined; };
+  motion(el, [{ transform: "translateY(100%)" }, { transform: "none" }], 280, null, rich() ? spring : undefined);
+  dragToClose(el, handle, body, own);
   backButton();
+}
+const shadeOf = el => el.parentElement?.querySelector(".backdrop");
+const offsetY = el => new DOMMatrixReadOnly(getComputedStyle(el).transform).m42 || 0;
+function slideOut(el, done) {
+  if (lowMotion()) { done(); return; }
+  const shade = shadeOf(el), height = el.offsetHeight || innerHeight, from = offsetY(el);
+  const left = Math.max(.25, 1 - from / height), duration = timing(Math.round(220 * left));
+  el.getAnimations().forEach(a => a.cancel());
+  el.style.pointerEvents = "none";
+  // A backgrounded WebView may never deliver onfinish; the timer still unlocks the screen.
+  let finished = false;
+  const once = () => { if (!finished) { finished = true; done(); } };
+  setTimeout(once, duration + 200);
+  el.animate([{ transform: "translateY(" + from + "px)" }, { transform: "translateY(100%)" }],
+    { duration, easing: "cubic-bezier(.4,0,.8,.4)", fill: "forwards" }).onfinish = once;
+  shade?.animate([{ opacity: getComputedStyle(shade).opacity }, { opacity: 0 }], { duration, fill: "forwards" });
+}
+// The sheet follows the finger down from its header, or from its content when
+// that is scrolled to the top. A short flick or a quarter of the height closes it.
+function dragToClose(el, head, body, own) {
+  let drag = null;
+  const settle = () => {
+    const shade = shadeOf(el), from = offsetY(el);
+    el.style.transform = "";
+    if (shade) shade.style.opacity = "";
+    if (from) motion(el, [{ transform: "translateY(" + from + "px)" }, { transform: "none" }], 220, null, rich() ? spring : undefined);
+  };
+  el.addEventListener("touchstart", e => {
+    const target = e.target, inHead = head.contains(target) && !target.closest("button");
+    const inBody = body.contains(target) && !target.closest("input,textarea,.free-list,.thumbs");
+    drag = e.touches.length === 1 && (inHead || inBody)
+      ? { x: e.touches[0].clientX, y: e.touches[0].clientY, head: inHead, active: false, dy: 0, v: 0, t: e.timeStamp } : null;
+  }, { passive: true });
+  el.addEventListener("touchmove", e => {
+    if (!drag || e.touches.length !== 1) return;
+    const touch = e.touches[0], dx = touch.clientX - drag.x, dy = touch.clientY - drag.y;
+    if (!drag.active) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dx) > Math.abs(dy) || dy < 0 || (!drag.head && body.scrollTop > 0)) { drag = null; return; }
+      drag.active = true; drag.y = touch.clientY;
+      el.getAnimations().forEach(a => a.cancel());
+    }
+    e.preventDefault();
+    const distance = Math.max(0, touch.clientY - drag.y), dt = Math.max(1, e.timeStamp - drag.t);
+    drag.v = (distance - drag.dy) / dt; drag.dy = distance; drag.t = e.timeStamp;
+    el.style.transform = "translateY(" + distance + "px)";
+    const shade = shadeOf(el);
+    if (shade) shade.style.opacity = String(1 - Math.min(1, distance / (el.offsetHeight || innerHeight)));
+  }, { passive: false });
+  const end = async commit => {
+    const gesture = drag; drag = null;
+    if (!gesture?.active) return;
+    if (commit && modal === own && (gesture.dy > el.offsetHeight * .25 || (gesture.v > .5 && gesture.dy > 24))) {
+      await closeSheet();
+      if (modal === own) settle();
+    } else settle();
+  };
+  el.addEventListener("touchend", () => void end(true));
+  el.addEventListener("touchcancel", () => void end(false));
+  let start;
+  head.onpointerdown = e => { if (e.pointerType === "mouse" && !e.target.closest("button")) { start = e.clientY; head.setPointerCapture(e.pointerId); } };
+  head.onpointerup = e => { if (start !== undefined && e.clientY - start > 50) closeSheet(); start = undefined; };
+  head.onpointercancel = () => { start = undefined; };
 }
 export function showShell(available, options) {
   island.hidden = !available;

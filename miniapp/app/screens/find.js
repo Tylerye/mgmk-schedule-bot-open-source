@@ -75,7 +75,12 @@ function openDetail(key, item) {
   if (key !== "group" || item.id !== state.data.group.id)
     api("directory",{kind:key,id:item.id,week:true}).then(value => { result = value; }, e => { error = e.status === 429 ? "busy" : "offline"; }).finally(show);
 }
-function GroupGrid(items, choose, {selected, collapsed = false} = {}) {
+const isFavorite = (key, id) => saved("favorites").some(other => other.kind === key && other.id === id);
+function starred(el, on) {
+  if (on) { el.classList.add("fav"); el.append(icon("star", "icon fav-star")); }
+  return el;
+}
+function GroupGrid(items, choose, {selected, collapsed = false, marks = false} = {}) {
   const box = make("div"), groups = new Map();
   for (const item of items) {
     const code = specialtyCode(item.label);
@@ -85,7 +90,7 @@ function GroupGrid(items, choose, {selected, collapsed = false} = {}) {
   for (const key of [...groups.keys()].sort((a,b) => Number(a === "С") - Number(b === "С") || a.localeCompare(b,"ru"))) {
     const grid = make("div",null,"chip-grid");
     for (const item of groups.get(key).sort((a,b) => a.label.localeCompare(b.label,"ru",{numeric:true})))
-      grid.append(locked(Chip(item.label, item.id === selected, () => choose(item))));
+      grid.append(locked(starred(Chip(item.label, item.id === selected, () => choose(item)), marks && isFavorite("group", item.id))));
     const title = specialtyLabel(key,state.lang) || words().other;
     if (collapsed) {
       const details = make("details");
@@ -109,7 +114,7 @@ function freeRooms(free) {
 const isRoomNumber = label => /^\d{1,3}[а-яa-z]?$/iu.test(label.trim());
 export const floorOf = label => isRoomNumber(label) ? /^([1-9])\d{2}[а-яa-z]?$/iu.exec(label.trim())?.[1] ?? "" : "";
 function section(result, key, items, searching) {
-  if (key === "group") return GroupGrid(items,i => openDetail(key,i));
+  if (key === "group") return GroupGrid(items,i => openDetail(key,i),{marks:true});
   const section = make("div");
   if (key === "room" && result.free && !searching && !["after","empty"].includes(result.free.state)) {
     const free = freeRooms(result.free);
@@ -124,18 +129,29 @@ function section(result, key, items, searching) {
   for (const [group, entries] of buckets) {
     section.append(SectionHeader(key === "teacher" ? group : group ? words().floor(group) : words().other));
     const list = key === "teacher" ? Card() : make("div",null,"chip-grid");
-    for (const i of entries) list.append(key === "teacher" ? ListRow(display(key,i), () => openDetail(key,i)) : button(display(key,i), "chip", () => openDetail(key,i)));
+    for (const i of entries) {
+      const fav = isFavorite(key, i.id);
+      if (key !== "teacher") { list.append(starred(button(display(key,i), "chip", () => openDetail(key,i)), fav)); continue; }
+      const row = ListRow(display(key,i), () => openDetail(key,i));
+      if (fav) row.querySelector(".row-label").after(icon("star", "icon fav-star"));
+      list.append(row);
+    }
     section.append(list);
   }
   return section;
 }
-function history(box, key, segment) {
-  const items = saved(key).filter(item => item.kind === segment);
+function history(box, key, segment, skip = new Set()) {
+  const items = saved(key).filter(item => item.kind === segment && !skip.has(item.id)).slice(0, key === "recent" ? 3 : 8);
   if (!items.length) return;
   box.append(SectionHeader(words()[key]));
-  const row = make("div",null,"free-list");
-  for (const item of items) row.append(button(display(item.kind,item), "chip", () => openDetail(item.kind,item)));
-  box.append(row);
+  const card = Card();
+  for (const item of items) {
+    const row = button(null, "list-row history-row", () => openDetail(item.kind,item));
+    row.append(icon(key === "favorites" ? "star" : "clock", "icon history-mark" + (key === "favorites" ? " fav-star" : "")),
+      make("span", display(item.kind,item), "row-label"), icon("chevron", "icon row-chevron"));
+    card.append(row);
+  }
+  box.append(card);
 }
 export function find(parent) {
   const results = make("div"), filters = make("div");
@@ -146,7 +162,10 @@ export function find(parent) {
     const select = k => { kind = k; void fill(); };
     filters.replaceChildren(Segmented(kinds.map(k => [k,labels()[k]]),segment,select));
     const list = make("div");
-    if (!term) { history(list,"favorites",segment); history(list,"recent",segment); }
+    if (!term) {
+      const favorites = new Set(saved("favorites").filter(item => item.kind === segment).map(item => item.id));
+      history(list,"favorites",segment); history(list,"recent",segment,favorites);
+    }
     results.replaceChildren(list);
     const message = EmptyState(words().loading); list.append(message);
     const matches = (result,k) => (result.items ?? []).filter(item => !term || fold(display(k,item)).includes(term) || fold(item.id).includes(term));

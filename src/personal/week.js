@@ -3,7 +3,7 @@ import { addDays, dateInTimezone, dayKey, timeInTimezone } from "../dates.js";
 import { escapeHtml } from "../schedule/format.js";
 import { buildScheduleTimeline } from "../schedule/timeline.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
-import { splitSubjectTeacher } from "./subjects.js";
+import { planEntryVariants } from "./subjects.js";
 import { backToMenu, button, personalDateLabel, personalEventLines, screenText, t } from "./view.js";
 
 export function weekRange(now) {
@@ -17,13 +17,8 @@ export function weekRange(now) {
 export function plannedDay(plan, date) {
   const day = date >= plan?.effectiveFrom ? plan.days[dayKey(date)] : null;
   if (!day) return null;
-  const lessons = day.lessons.map(([number, entry, room]) => {
-    const separator = entry.indexOf("/");
-    const names = separator < 0 ? splitSubjectTeacher(entry) : {
-      subject: entry.slice(0, separator).trim(), teacher: entry.slice(separator + 1).trim(),
-    };
-    return { number, variants: [{ ...names, room }], notes: [] };
-  });
+  const lessons = day.lessons.map(([number, entry, room]) =>
+    ({ number, variants: planEntryVariants(entry, room), notes: [] }));
   const table = bells.effectiveFrom && date < bells.effectiveFrom ? bells.previous : bells;
   const events = (table?.[dayKey(date)] ?? []).filter(event =>
     !["curator_hour", "information_hour"].includes(event.type) || day.hours.includes(event.type));

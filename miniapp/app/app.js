@@ -66,7 +66,12 @@ export async function actSeries(steps, done, options) {
   render();
   let ok = false;
   try {
-    for (const step of steps) accept(await api("action", { ...step, requestId: requestId() }));
+    // Each confirmed step is reported at once, so a caller can resume a
+    // half-done series without repeating what the server already applied.
+    for (const { applied, ...step } of steps) {
+      accept(await api("action", { ...step, requestId: requestId() }));
+      applied?.();
+    }
     haptic("success");
     ok = true;
   } catch (error) { fail(error, options); }

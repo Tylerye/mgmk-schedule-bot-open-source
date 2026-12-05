@@ -1,5 +1,5 @@
 import { state, atLeast, findTask, photosOf, haptic, webApp, words } from "./model.js";
-import { make, button, confirmAction } from "./ui.js";
+import { make, button, confirmAction, icon } from "./ui.js";
 import { modalLayer, overlay } from "./nav.js";
 import { accept, act, api, fail, render, requestId, say } from "./app.js";
 
@@ -21,24 +21,56 @@ async function photoUrl(item, index) {
   return photoUrls.get(key);
 }
 
+export const storedPhoto = (item, index) => photoUrl(item, index);
+// A thumbnail with a corner cross. Without a source it shows only its place.
+export function draftThumb(source, label, remove) {
+  const tile = make("div", null, "thumb"), image = make("img");
+  image.alt = ""; image.decoding = "async";
+  tile.append(image);
+  if (source) Promise.resolve(source).then(url => { image.src = url; }).catch(() => tile.classList.add("broken"));
+  const drop = button(null, "thumb-x", remove);
+  drop.append(icon("close"));
+  drop.setAttribute("aria-label", words().removeAttachment + " · " + label);
+  tile.append(drop);
+  return tile;
+}
+
 export function attachments(item, busy) {
   const box = make("section", null, "media");
   box.append(make("h2", words().attachments));
-  if (state.pending?.total) box.append(make("p", words().uploading(state.pending.index, state.pending.total)));
+  const uploading = state.pending?.total && state.pending.item === item.id ? state.pending : null;
+  if (state.pending?.total) box.append(make("p", words().uploading(state.pending.index, state.pending.total), "upload-note"));
   const grid = make("div", null, "thumbs");
   // Every preview is a request against the 20/min Mini App limit: load four,
   // the rest on tap (cached for the session once opened).
   let previews = 0;
   for (const [position, file] of photosOf(item).entries()) {
-    const tile = button(null, "thumb", () => openViewer(item.id, position));
+    const tile = make("div", null, "thumb"), open = button(null, "thumb-open", () => openViewer(item.id, position));
     const image = make("img");
     image.alt = "";
-    tile.setAttribute("aria-label", words().addPhoto + " " + (position + 1));
+    open.setAttribute("aria-label", words().addPhoto + " " + (position + 1));
     image.decoding = "async";
-    tile.append(image);
+    open.append(image);
+    tile.append(open);
     if (previews++ < 4 || photoUrls.has(item.id + ":" + file.index))
       photoUrl(item, file.index).then(url => { image.src = url; }).catch(() => tile.classList.add("broken"));
-    else tile.append(make("span", String(position + 1), "thumb-number"));
+    else open.append(make("span", String(position + 1), "thumb-number"));
+    const drop = button(null, "thumb-x", async () => {
+      if (await confirmAction(words().sureOne, words().remove)) await dropMedia(item, file.index);
+    });
+    drop.append(icon("close"));
+    drop.setAttribute("aria-label", words().removePhoto + " " + (position + 1));
+    drop.disabled = busy;
+    tile.append(drop);
+    grid.append(tile);
+  }
+  // Photos on their way show at once from the phone, dimmed until they land.
+  for (const [position, url] of (uploading?.previews ?? []).entries()) {
+    if (!url || position < uploading.index - 1) continue;
+    const tile = make("div", null, "thumb sending"), image = make("img");
+    image.alt = ""; image.src = url;
+    tile.append(image, make("span", null, "spinner"));
+    tile.setAttribute("aria-label", words().sending);
     grid.append(tile);
   }
   for (const file of (item.media ?? []).filter(entry => entry.type !== "photo")) {
@@ -46,9 +78,10 @@ export function attachments(item, busy) {
     const preview = /\.(?:pdf|jpe?g|png|webp|gif)$/iu.test(file.name ?? "");
     const openButton = button(null, "file-open", () => preview ? previewFile(item, file) : downloadFile(item, file));
     openButton.append(make("span", null, "file-icon"), make("span", file.name ?? words().files(1), "file-name"));
-    const drop = button("✕", "file-x", async () => {
+    const drop = button(null, "file-x", async () => {
       if (await confirmAction(words().sure,words().remove)) await dropMedia(item, file.index);
     });
+    drop.append(icon("trash"));
     drop.setAttribute("aria-label", words().remove + " · " + (file.name ?? words().files(1)));
     drop.disabled = busy;
     row.append(openButton);
@@ -165,9 +198,10 @@ export async function uploadAll(item, entries) {
   // Keep the pipeline three files deep so a full album cannot decode 15 photos at once.
   for (let index = 0; index < 3; index++) prepare(index);
   state.flash = null;
+  const previews = queue.map(entry => entry.kind === "p" ? URL.createObjectURL(entry.file) : null);
   try {
     for (const [index, entry] of queue.entries()) {
-      state.pending = { index: index + 1, total: queue.length };
+      state.pending = { index: index + 1, total: queue.length, item: item.id, previews };
       render();
       const file = await prepared.get(index);
       prepared.delete(index);
@@ -188,6 +222,7 @@ export async function uploadAll(item, entries) {
   } finally {
     state.pending = null;
     render();
+    for (const url of previews) if (url) URL.revokeObjectURL(url);
   }
 }
 
@@ -211,11 +246,18 @@ function openViewer(id, start) {
   layer.setAttribute("aria-label", words().addPhoto);
   stage.append(image);
   let position = start, scale = 1, x = 0, y = 0;
-  function transform() { image.style.transform = "translate(" + x + "px," + y + "px) scale(" + scale + ")"; }
+  function transform() {
+    // A zoomed photo may move only as far as its enlarged edges reach.
+    const box = stage.getBoundingClientRect(), mx = box.width * (scale - 1) / 2, my = box.height * (scale - 1) / 2;
+    x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y));
+    image.style.transform = "translate(" + x + "px," + y + "px) scale(" + scale + ")";
+  }
   function show(next) {
     if (next < 0 || next >= files.length) return;
     position = next; scale = 1; x = y = 0; transform();
-    count.textContent = (next + 1) + (state.lang === "en" ? " of " : " из ") + files.length;
+    count.textContent = words().photoOf(next + 1, files.length);
+    [...dots.children].forEach((dot, n) => dot.classList.toggle("on", n === next));
+    prevButton.hidden = next === 0; nextButton.hidden = next === files.length - 1;
     image.removeAttribute("src");
     photoUrl(item, files[next].index).then(url => { if (position === next) image.src = url; }).catch(() => { count.textContent = words().failed; });
   }
@@ -223,7 +265,15 @@ function openViewer(id, start) {
     const index = files[position].index;
     if (await confirmAction(words().sureOne,words().remove) && layer.isConnected) { close(); await dropMedia(item, index); }
   }));
-  if (files.length > 1) bottom.append(button("‹", "viewer-step", () => show(position - 1)), button("›", "viewer-step", () => show(position + 1)));
+  const dots = make("div", null, "viewer-dots");
+  const prevButton = button(null, "viewer-arrow prev", () => show(position - 1)), nextButton = button(null, "viewer-arrow next", () => show(position + 1));
+  prevButton.append(icon("back")); nextButton.append(icon("chevron"));
+  prevButton.setAttribute("aria-label", words().prev); nextButton.setAttribute("aria-label", words().nextPhoto);
+  if (files.length > 1) {
+    stage.append(prevButton, nextButton);
+    for (let n = 0; n < Math.min(files.length, 15); n++) dots.append(make("i"));
+    bottom.prepend(dots);
+  }
   layer.append(top, stage, bottom);
   const unmount = modalLayer(layer);
   overlay(close); closeButton.focus({preventScroll:true});
@@ -231,32 +281,54 @@ function openViewer(id, start) {
     if (e.key === "ArrowLeft") show(position - 1);
     if (e.key === "ArrowRight") show(position + 1);
   };
-  stage.ondblclick = () => { scale = scale > 1 ? 1 : 2; x = y = 0; transform(); };
   const points = new Map();
-  let origin, distance, initialScale;
-  const span = () => { const [a,b] = [...points.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  let origin, pinch, lastTap = null;
+  const center = () => { const r = stage.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+  const pair = () => { const [a, b] = [...points.values()]; return { span: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+  const zoomAt = (target, px, py) => {
+    const c = center(), ratio = target / scale;
+    x = px - c.x - (px - c.x - x) * ratio; y = py - c.y - (py - c.y - y) * ratio; scale = target;
+    if (scale <= 1) { scale = 1; x = y = 0; }
+  };
+  const animateTo = () => {
+    const from = image.style.transform;
+    transform();
+    if (!document.body.classList.contains("lite")) image.animate([{ transform: from }, { transform: image.style.transform }], { duration: 200, easing: "cubic-bezier(.2,.8,.25,1)" });
+  };
   stage.onpointerdown = e => {
-    stage.setPointerCapture(e.pointerId);
+    if (e.target.closest("button")) return;
+    try { stage.setPointerCapture(e.pointerId); } catch { /* Synthetic or already released pointer. */ }
     points.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (points.size === 1) origin = { x: e.clientX, y: e.clientY };
-    if (points.size === 2) { distance = span(); initialScale = scale; origin = null; }
+    if (points.size === 1) origin = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+    if (points.size === 2) { const p = pair(); pinch = { span: p.span, x: p.x, y: p.y, scale, ox: x, oy: y }; origin = null; }
   };
   stage.onpointermove = e => {
-    const prev = points.get(e.pointerId);
-    if (!prev) return;
+    const before = points.get(e.pointerId);
+    if (!before) return;
     points.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (points.size === 2 && distance) scale = Math.max(1, Math.min(4, initialScale * span() / distance));
-    else if (scale > 1) { x += e.clientX - prev.x; y += e.clientY - prev.y; }
-    if (scale === 1) x = y = 0;
+    if (points.size === 2 && pinch) {
+      const p = pair(), c = center(), target = Math.max(1, Math.min(5, pinch.scale * p.span / pinch.span)), ratio = target / pinch.scale;
+      scale = target;
+      x = p.x - c.x - (pinch.x - c.x - pinch.ox) * ratio; y = p.y - c.y - (pinch.y - c.y - pinch.oy) * ratio;
+      if (scale === 1) x = y = 0;
+    } else if (scale > 1) { x += e.clientX - before.x; y += e.clientY - before.y; }
     transform();
   };
-  stage.onpointercancel = e => { points.delete(e.pointerId); origin = null; };
+  stage.onpointercancel = e => { points.delete(e.pointerId); origin = null; if (!points.size) pinch = null; };
   stage.onpointerup = e => {
     points.delete(e.pointerId);
-    if (points.size || !origin || scale > 1) return;
-    const dx = e.clientX - origin.x, dy = e.clientY - origin.y;
-    if (dy > 80 && dy > Math.abs(dx)) close();
-    else if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) show(position + (dx < 0 ? 1 : -1));
+    if (points.size < 2) pinch = null;
+    if (points.size || !origin) return;
+    const dx = e.clientX - origin.x, dy = e.clientY - origin.y, still = Math.hypot(dx, dy) < 12;
+    if (still) {
+      // Two quick taps zoom in at the finger, or back out.
+      if (lastTap && e.timeStamp - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
+        zoomAt(scale > 1 ? 1 : 2.5, e.clientX, e.clientY); animateTo(); lastTap = null;
+      } else lastTap = { t: e.timeStamp, x: e.clientX, y: e.clientY };
+    } else if (scale === 1) {
+      if (dy > 80 && dy > Math.abs(dx)) close();
+      else if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) show(position + (dx < 0 ? 1 : -1));
+    }
     origin = null;
   };
   show(start);

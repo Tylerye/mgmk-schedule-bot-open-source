@@ -2,7 +2,7 @@ import { state, words, findTask, today, nowTime, fold, dateLabel } from "../mode
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
 import { act, actSeries, say } from "../app.js";
-import { attachments, pickFiles, uploadAll } from "../media.js";
+import { attachments, draftThumb, pickFiles, storedPhoto, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
 
 let filter = "active";
@@ -24,14 +24,17 @@ function TaskRow(item) {
     check.setAttribute("aria-label", words()[item.done ? "reopenTask" : "markDone"] + " · " + item.subject);
     row.append(check);
   }
-  const link = button(null, "task-main", () => openTask(item.id));
-  link.append(make("b", item.subject), make("small", item.text));
+  const link = button(null, "task-open", () => openTask(item.id)), main = make("span", null, "task-main");
+  main.append(make("b", item.subject), make("small", item.text));
+  link.append(main);
   row.append(link);
   if (item.media?.length) {
     const count = make("small", String(item.media.length), "attachment-count");
     count.setAttribute("aria-label", words().attachments + " · " + item.media.length);
-    row.append(count);
+    link.append(count);
   }
+  // The chevron says the row opens; only the circle marks it done.
+  link.append(icon("chevron", "icon row-chevron"));
   return row;
 }
 export function study(parent) {
@@ -99,7 +102,8 @@ function subjectStep(parent, draft, choose) {
 }
 export function editTask(id) {
   const item = findTask(id), w = words();
-  const draft = { subject: null, stage: item ? "task" : "subject", date: item?.date ?? "", text: item?.text ?? "", files: [], query: "" };
+  // Every change, attachments included, stays in the draft until "Save".
+  const draft = { subject: null, stage: item ? "task" : "subject", date: item?.date ?? "", text: item?.text ?? "", files: [], drop: new Set(), query: "" };
   let body;
   state.flash = "";
   function repaint() { body.replaceChildren(); draw(body); }
@@ -119,14 +123,7 @@ export function editTask(id) {
     text.oninput = () => { draft.text = text.value; dirty(); };
     text.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); text.blur(); } };
     parent.append(text);
-    const files = make("div",null,"actions");
-    for (const entry of draft.files) files.append(button(entry.file.name + " ×", "chip", () => {
-      draft.files.splice(draft.files.indexOf(entry),1); dirty(); repaint();
-    }));
-    for (const [kind,label] of [["p",w.addPhoto],["d",w.addFile]]) files.append(button("+ " + label, "secondary", () => pickFiles(kind,true,list => {
-      draft.files.push(...list.map(file => ({file,kind}))); dirty(); repaint();
-    })));
-    parent.append(files);
+    parent.append(draftMedia(item && findTask(id), draft, repaint));
     if (!item?.done) {
       const dates = item?.dates || draft.subject?.dates || [], chips = make("div",null,"filters");
       const options = [...dates];
@@ -146,11 +143,20 @@ export function editTask(id) {
     const value = draft.text.trim();
     if (!value) return say(w.textFirst);
     const before = new Set(state.data.homework.map(i => i.id));
+    // Compare with the task as the server has it now: after a failed save
+    // some steps are already applied and must not run again.
+    const current = item && findTask(id);
+    if (item && !current) { closeSheet(true); return; }
     const steps = [];
     if (!item) steps.push({ action:"hw:add", subject:draft.subject.key, date:draft.date || null, text:value });
     else {
-      if (value !== item.text) steps.push({ action:"hw:set", id:item.id, text:value });
-      if (draft.date && draft.date !== item.date) steps.push({ action:"hw:move:" + item.id + ":" + draft.date });
+      if (value !== current.text) steps.push({ action:"hw:set", id:item.id, text:value });
+      if (draft.date && draft.date !== current.date) steps.push({ action:"hw:move:" + item.id + ":" + draft.date });
+      // The server renumbers attachments after each removal. Going from the end
+      // keeps the lower marks valid, and a confirmed removal leaves the draft,
+      // so a retry never reuses a number that now points at a kept file.
+      for (const index of [...draft.drop].sort((a,b) => b - a))
+        steps.push({ action:"hw:dropmedia:" + item.id + ":" + index, applied: () => draft.drop.delete(index) });
     }
     await actSeries(steps, async () => {
       const saved = item ? findTask(id) : state.data.homework.find(t => !before.has(t.id));
@@ -161,5 +167,44 @@ export function editTask(id) {
   }
   Sheet(item ? w.edit : w.newTask, parent => {
     body = make("div", null, "editor"); draw(body); parent.append(body);
-  });
+  }, () => { for (const entry of draft.files) if (entry.url) URL.revokeObjectURL(entry.url); });
+}
+
+// Attachments of the draft: saved ones can be marked for removal, new ones
+// show from the phone. Nothing reaches the server before "Save".
+function draftMedia(item, draft, repaint) {
+  const w = words(), box = make("section", null, "media"), grid = make("div", null, "thumbs");
+  box.append(make("h2", w.attachments));
+  const change = fn => () => { fn(); dirty(); repaint(); };
+  const fileRow = (name, remove) => {
+    const row = make("div", null, "file"), drop = button(null, "file-x", remove);
+    drop.append(icon("close"));
+    drop.setAttribute("aria-label", w.removeAttachment + " · " + name);
+    row.append(make("span", null, "file-icon"), make("span", name, "file-name file-open"), drop);
+    return row;
+  };
+  let previews = 0;
+  const kept = (item?.media ?? []).filter(file => !draft.drop.has(file.index));
+  for (const file of kept) {
+    const remove = change(() => draft.drop.add(file.index));
+    if (file.type === "photo") grid.append(draftThumb(previews++ < 4 ? storedPhoto(item, file.index) : null, w.addPhoto, remove));
+    else grid.append(fileRow(file.name ?? w.files(1), remove));
+  }
+  for (const entry of draft.files) {
+    const remove = change(() => { draft.files.splice(draft.files.indexOf(entry), 1); if (entry.url) URL.revokeObjectURL(entry.url); });
+    if (entry.kind === "p") grid.append(draftThumb(entry.url ??= URL.createObjectURL(entry.file), entry.file.name, remove));
+    else grid.append(fileRow(entry.file.name, remove));
+  }
+  if (grid.childElementCount) box.append(grid);
+  const limits = state.data.mediaLimits ?? { p: 15, d: 5 }, actions = make("div", null, "actions");
+  const count = kind => kept.filter(file => (file.type === "photo") === (kind === "p")).length + draft.files.filter(entry => entry.kind === kind).length;
+  for (const [kind, label] of [["p", w.addPhoto], ["d", w.addFile]]) {
+    const add = button("+ " + label, "secondary", () => pickFiles(kind, true, list => {
+      draft.files.push(...list.map(file => ({ file, kind }))); dirty(); repaint();
+    }));
+    add.disabled = count(kind) >= limits[kind];
+    actions.append(add);
+  }
+  box.append(actions);
+  return box;
 }

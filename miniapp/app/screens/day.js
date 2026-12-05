@@ -1,4 +1,4 @@
-import { capital, format, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
+import { capital, demoMode, format, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
 import { Banner, button, EmptyState, icon, make } from "../ui.js";
 import { closeSheet, invalidateRoot, lowMotion, Sheet } from "../nav.js";
 import { subjectId } from "../subjects.js";
@@ -9,12 +9,24 @@ export function defaultDay(days, date = today(), time = nowTime()) {
   if (lessonsOf(days.find(day => day.date === date)).some(lesson => lesson.end > time)) return date;
   return days.filter(day => day.date > date && lessonsOf(day).length).map(day => day.date).sort()[0] ?? date;
 }
-export function progress(event, time) {
-  const bar = make("div", null, "bar"), fill = make("span");
-  const total = minutes(event.end) - minutes(event.start);
-  fill.style.transform = "scaleX(" + Math.max(0, Math.min(1, (minutes(time) - minutes(event.start)) / (total || 1))) + ")";
-  bar.append(fill);
-  return bar;
+const share = (start, end, time) => Math.max(0, Math.min(1, (minutes(time) - minutes(start)) / ((minutes(end) - minutes(start)) || 1)));
+// The passed part of a class is a moving wave, the rest a flat track.
+const WAVE_STEP = 24;
+let wavePath;
+function Wave(part) {
+  const box = make("div", null, "wave");
+  box.style.setProperty("--p", (part * 100).toFixed(2) + "%");
+  if (!wavePath) {
+    wavePath = "M0 6";
+    for (let x = 0; x < 1600; x += WAVE_STEP) wavePath += " q" + WAVE_STEP / 4 + " -4.5 " + WAVE_STEP / 2 + " 0 t" + WAVE_STEP / 2 + " 0";
+  }
+  const fill = make("div", null, "wave-fill");
+  fill.innerHTML = '<svg width="1600" height="12" aria-hidden="true"><path d="' + wavePath + '"/></svg>';
+  box.append(make("span", null, "wave-track"), fill, make("span", null, "wave-dot"));
+  box.setAttribute("role", "progressbar");
+  box.setAttribute("aria-valuenow", String(Math.round(part * 100)));
+  box.setAttribute("aria-valuemin", "0"); box.setAttribute("aria-valuemax", "100");
+  return box;
 }
 export function dayBanner(day) {
   const notes = day.notes ?? [];
@@ -76,11 +88,6 @@ function LessonRow(event, time, tasks, group, changed, places = new Map()) {
   const head = make("div", null, "lesson-head");
   head.append(make("strong", uniform ? view.variants[0].subject : [...new Set(view.variants.map(v => v.subject))].join(" / "), "subject"));
   const own = tasks.filter(t => places.get(t.id) === event);
-  if (own.length) {
-    const badge = button(w.hwBadge + (own.length > 1 ? " " + own.length : ""), "hw-badge", () => openTask(own[0].id));
-    badge.setAttribute("aria-label", w.homework + " · " + own[0].subject);
-    head.append(badge);
-  }
   body.append(head);
   if (!several) {
     const meta = metaOf(view.variants[0]);
@@ -102,10 +109,32 @@ function LessonRow(event, time, tasks, group, changed, places = new Map()) {
     body.append(pick);
   }
   if (event.groups?.length) body.append(make("p", event.groups.join(", "), "meta"));
-  if (active) body.append(progress(event, time));
+  if (own.length) body.append(HomeworkLink(own));
+  if (active) body.append(Wave(share(event.start, event.end, time)));
   row.append(when, body);
   return row;
 }
+function HomeworkLink(own) {
+  const w = words(), link = button(null, "hw-link", () => openTask(own[0].id));
+  const text = make("span", null, "hw-text");
+  text.append(make("b", w.hwOpen), make("span", own[0].text, "hw-preview"));
+  link.append(icon("task"), text);
+  if (own.length > 1) link.append(make("small", w.hwMore(own.length - 1), "hw-more"));
+  link.append(icon("chevron", "icon row-chevron"));
+  link.setAttribute("aria-label", w.homework + " · " + own[0].subject);
+  return link;
+}
+// Lunch and the curator or information hour read as quiet rows of the day;
+// a short break is a thin centered capsule between classes.
+function SoftRow(event, label, time) {
+  const row = make("div", null, "soft" + (event.type === "lunch" ? " lunch" : "") + (time && event.end <= time ? " past" : ""));
+  const when = make("div", null, "when");
+  if (event.start) when.append(make("time", event.start));
+  if (event.end) when.append(make("time", event.end));
+  row.append(when, make("span", label, "soft-label"));
+  return row;
+}
+const Pause = text => { const box = make("div", null, "pause"); box.append(make("span", text)); return box; };
 
 const sunday = date => noon(date).getUTCDay() === 0;
 const offsetDate = (date, offset) => new Date(noon(date).valueOf() + offset * 86400000).toISOString().slice(0,10);
@@ -136,26 +165,43 @@ function dayList(item, tasks, group, changed) {
   for (const event of item.events) {
     if (event.type === "lesson") {
       if (previous?.type === "lesson" && previous.end < event.start)
-        box.append(make("p", w.break + " · " + (minutes(event.start) - minutes(previous.end)) + " " + w.min, "gap"));
+        box.append(Pause(w.break + " · " + (minutes(event.start) - minutes(previous.end)) + " " + w.min));
       const row = LessonRow(event, time, tasks, group, changed, places);
       row.dataset.lesson = event.number;
       box.append(row);
     } else {
       const duration = event.start && event.end ? minutes(event.end) - minutes(event.start) : 0;
-      box.append(make("p", (event.subject || w[event.type] || w.break) + (duration > 0 ? " · " + duration + " " + w.min : ""), "gap " + event.type));
+      const label = event.subject || w[event.type] || w.break;
+      box.append(event.subject || event.type === "lunch" || duration >= 20 ? SoftRow(event, label, time)
+        : Pause(label + (duration > 0 ? " · " + duration + " " + w.min : "")));
     }
     previous = event;
   }
   return box;
 }
+const clockOf = total => String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0");
+// Owner test mode: an endless 45-minute class that restarts on its own.
+// Times stay within the day: a class ending at midnight ends at "24:00", so
+// string comparison with the current time still works.
+function demoLessons(time) {
+  const now = minutes(time), start = now - now % 45, w = words(), clock = total => total >= 1440 ? "24:00" : clockOf(total);
+  const lessons = [{ type: "lesson", number: 0, start: clockOf(start), end: clock(start + 45), subject: w.demoSubject, room: "", teacher: w.demoMeta, variants: [], demo: true }];
+  if (start + 100 <= 1440) lessons.push({ type: "lesson", number: -1, start: clockOf(start + 55), end: clock(start + 100), subject: w.demoSubject, room: "", teacher: "", variants: [], demo: true });
+  return lessons;
+}
 function NowCard(day, group, slide) {
-  const w = words(), time = nowTime(), event = lessonsOf(day).find(lesson => lesson.end > time);
+  const w = words(), time = nowTime(), lessons = demoMode() ? demoLessons(time) : lessonsOf(day);
+  const at = lessons.findIndex(lesson => lesson.end > time), event = lessons[at];
   if (!event) return null;
   const view = lessonView(event, group), chosen = view.own ?? event, running = event.start <= time;
-  const card = button(null, "now", () => {
+  const card = button(null, "now" + (running ? " running" : ""), () => {
     slide.querySelector('[data-lesson="' + event.number + '"]')?.scrollIntoView({block:"center",behavior:lowMotion() ? "instant" : "smooth"});
   });
-  card.append(make("small", running ? w.now + " · " + w.until + " " + event.end : w.inMinutes(minutes(event.start) - minutes(time)) + " · " + event.start, "now-label"));
+  const head = make("div", null, "now-head"), left = minutes(running ? event.end : event.start) - minutes(time);
+  const previous = lessons[at - 1], inBreak = !running && previous && previous.end <= time;
+  head.append(make("span", running ? w.now : inBreak ? w.breakNow : w.inMinutes(left), "now-label"),
+    make("span", running ? w.left(left) : inBreak ? w.inMinutes(left) : event.start, "now-time"));
+  card.append(head);
   if (view.split && !view.own) {
     card.append(make("strong", sameSubject(view.split) ? event.subject : [...new Set(view.split.variants.map(v => v.subject))].join(" / ")),
       make("span", w.splitCount(view.split.variants.length) + " · " + w.splitHint, "meta"));
@@ -164,7 +210,17 @@ function NowCard(day, group, slide) {
     const meta = metaOf(chosen);
     if (meta) card.append(make("span", meta, "meta"));
   }
-  if (running) card.append(progress(event, time));
+  if (running || inBreak) {
+    const from = running ? event.start : previous.end, to = running ? event.end : event.start;
+    const scale = make("div", null, "now-scale");
+    scale.append(make("time", from), make("time", to));
+    card.append(Wave(share(from, to, time)), scale);
+  }
+  const next = running && lessons[at + 1];
+  if (next) {
+    const nextView = lessonView(next, group), nextSubject = (nextView.own ?? next).subject;
+    card.append(make("span", w.next + ": " + nextSubject + " · " + next.start, "now-next"));
+  }
   return card;
 }
 function DayHeader(date, heading, preliminary) {
@@ -197,7 +253,7 @@ export function DayPager(days, cursor, { own = false, heading } = {}) {
     };
     const pager = make("div", null, "day-pager"), slide = dayList(current, tasks, group, changed);
     pager.append(slide);
-    const now = own && date === today() ? NowCard(current, group, slide) : null;
+    const now = own && (date === today() || demoMode()) ? NowCard(current, group, slide) : null;
     shell.replaceChildren(DayHeader(date, heading, current.preliminary), WeekStrip(date, select, map), ...(now ? [now] : []), pager);
     let touch, neighbor, target, finishing = false;
     pager.onpointerdown = e => {
