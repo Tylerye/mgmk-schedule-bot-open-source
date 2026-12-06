@@ -25,9 +25,8 @@ test('settings, pagination and timetable buttons edit the pressed screen, includ
   assert.equal(screens[index].reply_markup.inline_keyboard[0][0].url,`https://t.me/${AUTHOR_USERNAME}`);
   assert.equal(screens[index].reply_markup.inline_keyboard[1][0].callback_data,'personal:menu');
  }
- assert.match(screens[10].text,/уточни у куратора/);
- assert.match(screens[10].text,/Отдельное задание можно удалить в «Мое ДЗ»/u);
- assert.match(screens[10].text,/отправь \/delete/u);
+ assert.match(screens[10].text,/Telegram, Cloudflare и GitHub работают за пределами Беларуси/u);
+ assert.match(screens[10].text,/командой \/delete или в настройках профиля/u);
  assert.equal((await f.store.user(100)).group_id,'8СА');
 });
 test('automatic pin defaults on and can be disabled independently of pin announcements',async t=>{

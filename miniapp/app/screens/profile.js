@@ -23,16 +23,11 @@ function BackButton() {
 // changes how the bot and the app behave lives in Settings.
 export function profile(parent) {
   const w = words(), settings = state.data.settings;
-  const copy = legalWords(state.lang);
   const group = locked(ListRow(w.group, groupPicker, state.data.group.label));
   if (!settings) group.disabled = true;
   parent.append(LargeTitle(w.profile), Card(group, ...(settings ? [ListRow(w.settings, () => push(settingsScreen))] : [])));
   parent.append(SectionHeader(w.about), Card(ListRow(w.contact, writeAuthor, w.contactHint),
     ...["privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title, () => push(view => legalScreen(view, kind))))));
-  parent.append(Card(make("p", copy.unofficial, "doc-line"),
-    ...(state.data.privacy ? [locked(button(copy.remove, "danger", async () => {
-      if (await confirmAction(copy.confirm, copy.remove)) await eraseAccount();
-    }))] : [])));
   parent.append(Footnote());
 }
 
@@ -60,6 +55,14 @@ function settingsScreen(parent) {
   parent.append(SectionHeader(w.notifications), switches, SectionHeader(w.homework), after, SectionHeader(w.app),
     Card(make("p", w.language, "card-label"), Segmented([["ru","Русский"],["en","English"]], settings.language, v => act({ action: "lang:" + v }))),
     motion);
+  if (state.data.privacy) {
+    const copy = legalWords(state.lang);
+    const erase = locked(ListRow(copy.remove, async () => {
+      if (await confirmAction(copy.confirm, copy.remove)) await eraseAccount();
+    }));
+    erase.classList.add("delete-data-row");
+    parent.append(Card(erase));
+  }
 }
 
 // The author's @username in a line opens the chat with them.

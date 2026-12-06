@@ -91,6 +91,7 @@ img,nav { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none
 .list-row,.toggle { display:flex; align-items:center; gap:var(--s3); width:100%; min-height:48px; padding:var(--s2) 0 }
 .list-row + .list-row,.toggle + .toggle,.task-row + .task-row { border-top:1px solid var(--line) }
 .row-label { flex:1; min-width:0; font-size:16px; font-weight:500; overflow-wrap:anywhere }
+.delete-data-row .row-label { color:var(--danger) }
 .row-label.clamp { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
 .row-value { color:var(--hint); text-align:end; overflow-wrap:anywhere }
 .has-value .row-label { flex:none; max-width:55%; overflow-wrap:normal }

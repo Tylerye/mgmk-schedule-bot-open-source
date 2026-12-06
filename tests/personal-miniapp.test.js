@@ -13,6 +13,7 @@ import { miniAppMenuUrl } from "../src/personal/miniapp-access.js";
 import { menu } from "../src/personal/view.js";
 import { sendWithThemeFallback } from "../src/chat-theme.js";
 import { sampleSchedule } from "./helpers/personal-fixture.js";
+import { privacyVersion } from "../src/personal/privacy.js";
 
 const now = Date.parse("2026-12-05T16:30:00+03:00");
 const token = "123:miniapp-fixture", shared = "miniapp-fixture-shared";
@@ -73,12 +74,12 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(await db.prepare("SELECT 1 FROM privacy_accounts WHERE user_id=?").bind(owner).first(), null);
     const prompt = await webhook({ update_id: 1, message: data(owner, "/start") }).then(r => r.json());
     assert.equal(prompt.method, "sendMessage");
-    assert.equal(prompt.reply_markup.inline_keyboard[1][0].callback_data, "privacy:agree:1:start");
+    assert.equal(prompt.reply_markup.inline_keyboard[1][0].callback_data, `privacy:agree:${privacyVersion}:start`);
     assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(owner).first(), null);
     assert.equal((await app("consent", { version: 5 })).status, 409);
     assert.equal((await app("consent", { version: choice.version })).status, 200);
     const proof = await db.prepare("SELECT consent_version,consented_at FROM privacy_accounts WHERE user_id=?").bind(owner).first();
-    assert.equal(proof.consent_version, 1);
+    assert.equal(proof.consent_version, privacyVersion);
     assert.ok(proof.consented_at > 0);
     const existing = await app("bootstrap?v=1", {}, old).then(r => r.json());
     assert.equal(existing.existing, true);

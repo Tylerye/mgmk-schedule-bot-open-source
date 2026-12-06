@@ -63,10 +63,7 @@ export function render() {
     }
     if (notice === "consent" && consent) {
       const actions = make("div", null, "actions");
-      cover.append(LargeTitle(state.lang === "en" ? "About the bot and your data" : "О боте и данных"),
-        Card(...[policy.unofficial, policy.consent, policy.hosting, policy.age,
-          state.lang === "en" ? "You can delete your data in Profile or with /delete" : "Удалить данные можно в Профиле или командой /delete"]
-          .map(line => make("p", line, "doc-line"))), actions);
+      cover.append(LargeTitle(policy.about), Card(...policy.consent.map(line => make("p", line, "doc-line"))), actions);
       actions.append(button(policy.agree, "primary", acceptPrivacy),
         button(policy.privacy.title, "secondary", () => { consentPolicy = true; render(); }));
       if (consent.collegeUrl) actions.append(button(policy.college, "secondary", () => webApp.openLink(consent.collegeUrl)));

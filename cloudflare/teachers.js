@@ -230,7 +230,6 @@ async function drainTeacherInbox({ database, client, teacher, user, config, now 
     });
     const text = list ? teacherHeading("group", "Выберите преподавателя", user.branded) : action.welcome
       ? teacherHeading("menu", "Здравствуйте! Это ваш кабинет МГМК", user.branded)
-        + "\n\nНеофициальный бот расписания МГМК. Официальное расписание публикует колледж"
         + "\n\nВыберите день, чтобы посмотреть уроки\nНовое расписание и правки придут сюда"
       : ["pause", "resume"].includes(action.action)
         ? (formatted || teacherHeading("settings", "Настройки", user.branded)) + (user.notifications

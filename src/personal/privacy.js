@@ -1,6 +1,6 @@
 import { rowidStart, walkRows } from "../rowid-retention.js";
 
-export const privacyVersion = 1;
+export const privacyVersion = 2;
 const DAY = 86_400_000;
 
 export async function accountPrivacy(store, id, { now, channel, entry = false, accept, legacy = false }) {

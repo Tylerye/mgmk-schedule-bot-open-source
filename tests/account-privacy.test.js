@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { accountPrivacy, deleteAccount, purgeAccountStatements } from "../src/personal/privacy.js";
+import { accountPrivacy, deleteAccount, privacyVersion, purgeAccountStatements } from "../src/personal/privacy.js";
 import { dormantQuery, maintainPersonalRecords, retentionTargets } from "../src/personal/retention.js";
 import { rowidCandidates, rowidDeletion } from "../src/rowid-retention.js";
 import { personalFixture } from "./helpers/personal-fixture.js";
@@ -17,8 +17,8 @@ test("consent is explicit and versioned, with one notice per entry surface for e
     const now = Date.now(), chat = { now, channel: "bot", entry: true };
     assert.deepEqual(await accountPrivacy(store, 201, chat), { allowed: false, prompt: true });
     assert.equal(await store.first("SELECT 1 FROM privacy_accounts WHERE user_id=201"), null);
-    assert.equal((await accountPrivacy(store, 201, { ...chat, accept: 1 })).accepted, true);
-    assert.equal((await accountPrivacy(store, 201, { ...chat, now: now + 5000, accept: 1 })).accepted, undefined);
+    assert.equal((await accountPrivacy(store, 201, { ...chat, accept: privacyVersion })).accepted, true);
+    assert.equal((await accountPrivacy(store, 201, { ...chat, now: now + 5000, accept: privacyVersion })).accepted, undefined);
     assert.equal((await store.first("SELECT consented_at FROM privacy_accounts WHERE user_id=201")).consented_at, now);
     assert.deepEqual(await accountPrivacy(store, 202, { ...chat, legacy: true }), { allowed: true, prompt: true });
     assert.deepEqual(await accountPrivacy(store, 202, chat), { allowed: true });
@@ -89,7 +89,7 @@ test("a failed cross-database erase stops delivery and can be retried", async ()
     await store.setSetting("screen-v1:202:12", "another account");
     await assert.rejects(deleteAccount(store, 201, now, async () => { throw Error("service unavailable"); }), /service unavailable/);
     assert.equal((await store.user(201)).blocked, 1);
-    assert.deepEqual(await accountPrivacy(store, 201, { now, channel: "app", accept: 1 }), { allowed: false, deleting: true });
+    assert.deepEqual(await accountPrivacy(store, 201, { now, channel: "app", accept: privacyVersion }), { allowed: false, deleting: true });
     assert.equal(await deleteAccount(store, 201, now + 5, async id => assert.equal(id, 201)), true);
     assert.equal(await store.user(201), null);
     assert.equal(await store.setting("homework:201"), null);

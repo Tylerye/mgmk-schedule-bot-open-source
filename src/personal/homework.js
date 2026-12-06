@@ -277,10 +277,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
         : "Write the assignment or send up to 15 photos and 5 files. A caption is optional.")
       : tr("Напиши здесь в чате задание или отправь ссылку.", "Type in this chat or send a link.");
     return { first, view: { text: escapeHtml(first) + "\n\n<b>" + hint
-      + "</b>\n" + tr("До 1 000 символов", "Up to 1,000 characters")
-      + (mediaEnabled && (!editing || attachmentsOnly) ? "\n\n" + tr(
-        "Загружай свои материалы или те, которыми тебе разрешили поделиться\nНе загружай чужие личные данные и запрещенные файлы",
-        "Upload your own work or material you have permission to share\nDon’t upload other people’s personal data or illegal files") : ""),
+      + "</b>\n" + tr("До 1 000 символов", "Up to 1,000 characters"),
       keyboard: { inline_keyboard: [[itemButton(tr("Отмена", "Cancel"), "hw:cancel:" + update.update_id, { plain: true })],
         [main]] }, editId: null } };
   };

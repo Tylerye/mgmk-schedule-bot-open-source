@@ -3,7 +3,6 @@ import { make, button, confirmAction, icon } from "./ui.js";
 import { modalLayer, overlay } from "./nav.js";
 import { accept, act, api, fail, refreshAttachmentConflict, render, requestId, say, settled } from "./app.js";
 import { devicePhoto, keepPhoto } from "./device-photos.js";
-import { legalWords } from "./legal.js";
 
 export function pickFiles(kind, multiple, onPick) {
   const input = make("input");
@@ -104,7 +103,6 @@ export function attachments(item, busy) {
   };
   add(words().addPhoto, "p", limits.p - photos);
   add(words().addFile, "d", limits.d - files);
-  if ([...row.children].some(control => !control.disabled)) box.append(make("p", legalWords(state.lang).rules, "card-note"));
   box.append(row);
   return box;
 }

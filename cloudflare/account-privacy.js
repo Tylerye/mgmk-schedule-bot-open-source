@@ -1,6 +1,7 @@
 import { collectPersonalUpdate } from "../src/personal/update.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 import { withStateLock } from "./d1-store.js";
+import { legalWords } from "../miniapp/app/legal.js";
 
 export const privacyEnabled = env => env.PERSONAL_PRIVACY_V28 === "true";
 
@@ -23,28 +24,15 @@ const failed = () => Response.json({ ok: false }, { status: 503 });
 const readLanguage = user => user?.language_code?.startsWith("en") ? "en" : "ru";
 
 export function privacyPrompt(env, chatId, lang, command) {
-  const en = lang === "en";
+  const copy = legalWords(lang);
   const origin = env.WORKER_PUBLIC_ORIGIN?.replace(/\/$/u, "");
   const policy = origin && origin.startsWith("https://") ? `${origin}/app/?policy=1&lang=${lang}` : null;
   const college = collegeScheduleUrl(env);
-  const text = en ? [
-    "Unofficial МГМК timetable bot. The college publishes the official timetable",
-    "The bot stores your Telegram ID, group, language and settings to show your timetable. It saves homework if you use it",
-    "The bot runs on Telegram and Cloudflare outside Belarus. GitHub processes the college PDFs",
-    "You can delete your data in Profile or with /delete",
-    "If you’re under 16, ask your parents for permission",
-  ] : [
-    "Неофициальный бот расписания МГМК. Официальное расписание публикует колледж",
-    "Бот хранит твой Telegram ID, группу, язык и настройки, чтобы показывать расписание. Если пользуешься ДЗ, бот сохраняет и его",
-    "Бот работает в Telegram и Cloudflare за пределами Беларуси. GitHub обрабатывает PDF колледжа",
-    "Удалить данные можно в Профиле или командой /delete",
-    "Если тебе меньше 16, спроси разрешения у родителей",
-  ];
-  return response("sendMessage", { chat_id: chatId, text: text.join("\n\n"), disable_notification: true,
+  return response("sendMessage", { chat_id: chatId, text: [copy.about, "", ...copy.consent].join("\n"), disable_notification: true,
     reply_markup: { inline_keyboard: [
-      ...(policy ? [[{ text: en ? "Privacy policy" : "Политика", url: policy }]] : []),
-      [{ text: en ? "I agree" : "Согласен", callback_data: `privacy:agree:${privacyVersion}:${command}` }],
-      ...(college ? [[{ text: en ? "Open the college timetable" : "Открыть расписание колледжа", url: college }]] : []),
+      ...(policy ? [[{ text: copy.privacy.title, url: policy }]] : []),
+      [{ text: copy.agree, callback_data: `privacy:agree:${privacyVersion}:${command}` }],
+      ...(college ? [[{ text: copy.college, url: college }]] : []),
     ] } });
 }
 

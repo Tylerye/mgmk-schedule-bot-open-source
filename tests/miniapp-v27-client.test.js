@@ -92,13 +92,15 @@ test("the upload reservation finds an active upload by index, not by scanning in
   assert.doesNotMatch(plan, /SCAN inbox/u);
 });
 
-test("privacy policy and terms exist in both languages with the bot's contact", () => {
+test("privacy policy and terms exist in both languages and the policy links to the author", () => {
   for (const kind of ["privacy", "terms"]) {
     const ru = legal("ru", kind), en = legal("en", kind);
     assert.ok(ru.title && en.title && ru.updated && en.updated);
     assert.equal(ru.sections.length, en.sections.length);
     for (const [index, [, lines]] of ru.sections.entries()) assert.equal(lines.length, en.sections[index][1].length);
-    assert.ok(JSON.stringify(ru).includes("@" + AUTHOR_USERNAME));
-    assert.ok(JSON.stringify(en).includes("@" + AUTHOR_USERNAME));
+    if (kind === "privacy") {
+      assert.ok(JSON.stringify(ru).includes("@" + AUTHOR_USERNAME));
+      assert.ok(JSON.stringify(en).includes("@" + AUTHOR_USERNAME));
+    }
   }
 });

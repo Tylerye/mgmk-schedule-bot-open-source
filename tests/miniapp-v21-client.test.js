@@ -8,10 +8,26 @@ globalThis.localStorage = {
   setItem(key, value) { this.values.set(key,value); },
   removeItem(key) { this.values.delete(key); },
 };
-const { today, nowTime, untilNextMinute } = await import("../miniapp/app/model.js");
+const { today, nowTime, untilNextMinute, state, words } = await import("../miniapp/app/model.js");
 const { lessonView, splitOf, saveSplit, resolveSplit } = await import("../miniapp/app/subgroups.js");
 const { recentSubjects } = await import("../miniapp/app/recent-classes.js");
 const { specialtyCode } = await import("../miniapp/app/specialties.js");
+
+test("long countdowns and breaks use hours and minutes in both languages", () => {
+  const previous = state.lang;
+  try {
+    state.lang = "ru";
+    assert.equal(words().inMinutes(368), "Через 6 ч 8 мин");
+    assert.equal(words().left(68), "Осталось 1 ч 8 мин");
+    assert.equal(words().duration(60), "1 ч");
+    assert.equal(words().left(59), "Осталось 59 мин");
+    state.lang = "en";
+    assert.equal(words().inMinutes(368), "In 6 h 8 min");
+    assert.equal(words().left(68), "1 h 8 min left");
+    assert.equal(words().duration(60), "1 h");
+    assert.equal(words().inMinutes(59), "In 59 min");
+  } finally { state.lang = previous; }
+});
 
 const english = {type:"lesson",number:1,start:"08:15",end:"09:00",subject:"ИН.ЯЗЫК",room:"219",teacher:"Иванова А.А.",
   variants:[{subject:"ИН.ЯЗЫК",room:"220",teacher:"Петрова Б.Б."},{subject:"ИН.ЯЗЫК",room:"244",teacher:"Сидорова В.В."}]};

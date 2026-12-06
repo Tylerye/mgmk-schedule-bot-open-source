@@ -4,7 +4,6 @@ import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
 import { act, actSeries, refreshAttachmentConflict, render, requestId, say } from "../app.js";
 import { attachments, draftThumb, forgetPhotos, pickFiles, storedPhoto, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
-import { legalWords } from "../legal.js";
 
 let filter = "active";
 // The mark changes at once and the server confirms it in the background; a
@@ -235,6 +234,6 @@ function draftMedia(item, draft, repaint) {
     add.disabled = count(kind) >= limits[kind];
     actions.append(add);
   }
-  box.append(make("p", legalWords(state.lang).rules, "card-note"), actions);
+  box.append(actions);
   return box;
 }
