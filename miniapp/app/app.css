@@ -25,7 +25,7 @@
 }
 * { box-sizing:border-box }
 [hidden] { display:none !important }
-body { margin:0; -webkit-tap-highlight-color:transparent; height:var(--tg-viewport-height,100dvh); display:flex; flex-direction:column; padding-top:var(--top); overflow:hidden; background:var(--bg); touch-action:manipulation }
+body { margin:0; -webkit-tap-highlight-color:transparent; height:min(100dvh,var(--tg-viewport-height,100dvh)); display:flex; flex-direction:column; padding-top:var(--top); overflow:hidden; background:var(--bg); touch-action:manipulation }
 button,input,textarea { font:inherit; color:inherit }
 button { appearance:none; border:0; background:none; cursor:pointer; padding:0; text-align:start; -webkit-tap-highlight-color:transparent; touch-action:manipulation }
 button:disabled { opacity:.5 }
@@ -172,6 +172,8 @@ textarea:focus { border-color:var(--accent); outline:none }
 @keyframes wave { to { transform:translateX(-24px) } }
 .rich .wave-fill svg { animation-duration:1.4s }
 .day-pager { position:relative; overflow:hidden; touch-action:pan-y }
+.swipe-hint { display:flex; align-items:center; justify-content:center; gap:var(--s2); width:100%; min-height:36px; border-radius:var(--r-full); background:var(--fill); color:var(--hint); font-size:13px; font-weight:600 }
+.swipe-hint .icon { width:16px; height:16px }
 .day-list { min-height:120px; padding:var(--s1) var(--s4); border-radius:var(--r-l); background:var(--surface) }
 .day-list.neighbor { position:absolute; inset:0 0 auto; pointer-events:none }
 .day-list > .banner { margin:var(--s3) 0 var(--s1) }

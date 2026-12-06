@@ -1,7 +1,7 @@
 import { capital, demoMode, format, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
 import { Banner, button, EmptyState, icon, make } from "../ui.js";
 import { closeSheet, invalidateRoot, lowMotion, Sheet } from "../nav.js";
-import { subjectId } from "../subjects.js";
+import { subjectId, subjectLabel } from "../subjects.js";
 import { openTask } from "./study.js";
 import { lessonView, saveSplit } from "../subgroups.js";
 
@@ -293,9 +293,27 @@ function DayHeader(date, heading, preliminary) {
   box.append(text);
   return box;
 }
+// Days can be swiped; the hint says so until the first swipe or a tap on it.
+const hintKey = "mgmk.hint.swipe";
+const swipeKnown = () => { try { return localStorage.getItem(hintKey) === "1"; } catch { return true; } };
+const learnSwipe = () => { try { localStorage.setItem(hintKey, "1"); } catch { /* Optional. */ } };
+function SwipeHint() {
+  const hint = button(null, "swipe-hint", () => { learnSwipe(); hint.remove(); });
+  hint.append(icon("back"), make("span", words().swipeHint), icon("chevron"));
+  return hint;
+}
+// Lessons show one name per subject wherever they come from. The copy is made
+// once per day object, so the minute redraw does not redo it.
+const named = new WeakMap();
+function labelled(day) {
+  if (!named.has(day)) named.set(day, { ...day, events: day.events.map(event => event.type !== "lesson" ? event : {
+    ...event, subject: subjectLabel(event.subject), variants: (event.variants ?? []).map(variant => ({ ...variant, subject: subjectLabel(variant.subject) })),
+  }) });
+  return named.get(day);
+}
 export function DayPager(days, cursor, { own = false, heading, view = "group" } = {}) {
   const shell = make("div", null, "day-view");
-  const map = new Map(days.map(d => [d.date, d]));
+  const map = new Map(days.map(d => [d.date, labelled(d)]));
   const fallback = date => map.get(date) ?? { date, events: [], source: "none" };
   const tasks = own ? state.data.homework.filter(t => !t.done) : [];
   const group = own ? state.data.group.id : null;
@@ -312,7 +330,8 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
     const pager = make("div", null, "day-pager"), slide = dayList(current, tasks, group, changed, view);
     pager.append(slide);
     const now = own && (date === today() || demoMode()) ? NowCard(current, group, slide) : null;
-    shell.replaceChildren(DayHeader(date, heading, current.preliminary), WeekStrip(date, select, map), ...(now ? [now] : []), pager);
+    const hint = own && keys.length > 1 && !swipeKnown() ? SwipeHint() : null;
+    shell.replaceChildren(DayHeader(date, heading, current.preliminary), WeekStrip(date, select, map), ...(hint ? [hint] : []), ...(now ? [now] : []), pager);
     let touch, neighbor, target, finishing = false;
     pager.onpointerdown = e => {
       if (!finishing && e.isPrimary && e.clientX > 28) touch = { x: e.clientX, y: e.clientY, dx: 0 };
@@ -325,11 +344,16 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
       const next = keys[at + (dx < 0 ? 1 : -1)];
       if (next !== target) {
         neighbor?.remove(); neighbor = null; target = next;
-        if (next) { neighbor = dayList(fallback(next), tasks, group, changed, view); neighbor.classList.add("neighbor"); neighbor.inert = true; pager.append(neighbor); }
+        if (next) {
+          neighbor = dayList(fallback(next), tasks, group, changed, view); neighbor.classList.add("neighbor"); neighbor.inert = true; pager.append(neighbor);
+          // The pager is as tall as the taller day while both are on screen, so a
+          // long day slides in whole instead of being cut and then jumping.
+          pager.style.minHeight = Math.max(slide.offsetHeight, neighbor.offsetHeight) + "px";
+        }
       }
       touch.dx = next ? dx : 0;
       if (!next) { slide.style.transform = ""; return; }
-      if (!pager.hasPointerCapture(e.pointerId)) pager.setPointerCapture(e.pointerId);
+      try { if (!pager.hasPointerCapture(e.pointerId)) pager.setPointerCapture(e.pointerId); } catch { /* Released pointer. */ }
       slide.style.transform = "translateX(" + dx + "px)";
       neighbor.style.transform = "translateX(calc(" + (dx < 0 ? "100%" : "-100%") + " + " + dx + "px))";
     };
@@ -338,7 +362,7 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
       const dx = touch.dx; touch = null;
       if (!neighbor || !dx) return;
       const advance = commit && Math.abs(dx) > Math.min(65, innerWidth * .16);
-      const finish = () => { if (advance) select(target); else draw(); };
+      const finish = () => { if (advance) { learnSwipe(); select(target); } else draw(); };
       if (lowMotion()) { finish(); return; }
       finishing = true;
       const duration = 180, dir = dx < 0 ? 1 : -1;

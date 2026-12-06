@@ -5,7 +5,8 @@ const time = lesson => lesson.start && lesson.end ? `${lesson.start}–${lesson.
 
 // Keep the parser hash for source tracking. Compare the fields shown on the card.
 export function visibleScheduleKey(schedule) {
-  return JSON.stringify([schedule.displayGroup ?? "8-Сба", scheduleViewTimeline(schedule).map(event => {
+  // The group name is not part of what changed: renaming must not look like an update.
+  return JSON.stringify([scheduleViewTimeline(schedule).map(event => {
     const timing = [event.type, event.start ?? null, event.end ?? null];
     if (event.type === "lesson") return [...timing, Number(event.number), present(subject(event)),
       present(event.rooms), present(event.teachers)];

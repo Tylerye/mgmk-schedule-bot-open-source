@@ -46,11 +46,14 @@ test("rooms listed with spaces split, cell noise and case do not duplicate a roo
   assert.equal(fold("сз"), fold("СЗ"));
 });
 
-test("the Mini App shows 8Са like other trade groups while the bot keeps 8-Сба", async () => {
-  const { appGroupLabel, displayGroup } = await import("../src/personal/catalog.js");
-  assert.equal(appGroupLabel("8-Сба"), "8Са");
-  assert.equal(appGroupLabel("8Са"), "8Са");
-  assert.equal(appGroupLabel("9Са"), "9Са");
-  assert.equal(appGroupLabel("22МД"), "22МД");
-  assert.equal(displayGroup("8Са"), "8-Сба");
+test("8Са is named like other trade groups, stored 8-Сба names show the new one", async () => {
+  const { displayGroup } = await import("../src/personal/catalog.js");
+  assert.equal(displayGroup("8-Сба"), "8Са");
+  assert.equal(displayGroup("8Са"), "8Са");
+  assert.equal(displayGroup("9Са"), "9Са");
+  assert.equal(displayGroup("22МД"), "22МД");
+  const { visibleScheduleKey } = await import("../src/schedule/changes.js");
+  const schedule = { date: "2026-12-07", lessons: [], timeline: [{ type: "lesson", number: 1, start: "08:15", end: "09:00", subject: "Физика" }] };
+  assert.equal(visibleScheduleKey({ ...schedule, displayGroup: "8-Сба" }), visibleScheduleKey({ ...schedule, displayGroup: "8Са" }),
+    "a rename is not a visible schedule change");
 });

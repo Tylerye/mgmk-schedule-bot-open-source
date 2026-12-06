@@ -1,6 +1,6 @@
 import { addDays, dateInTimezone, timeInTimezone } from "../dates.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
-import { appGroupLabel, groupKey } from "./catalog.js";
+import { displayGroup, groupKey } from "./catalog.js";
 import { planEntryVariants } from "./subjects.js";
 import { plannedDay, weekRange } from "./week.js";
 
@@ -168,7 +168,7 @@ async function sources(store, from, to, needle, planNeedle, { allPlans = false }
   const byDate = new Map();
   for (const row of rows) if (row.payload) {
     const schedule = JSON.parse(row.payload);
-    byDate.set(row.date, [...byDate.get(row.date) ?? [], { schedule, label: appGroupLabel(schedule.displayGroup ?? schedule.group) }]);
+    byDate.set(row.date, [...byDate.get(row.date) ?? [], { schedule, label: displayGroup(schedule.displayGroup ?? schedule.group) }]);
   }
   const missing = dates(from, to).filter(date => !published.has(date));
   const plans = [];
@@ -183,7 +183,7 @@ async function sources(store, from, to, needle, planNeedle, { allPlans = false }
       plans.push(plan);
       for (const date of missing) {
         const schedule = plannedDay(plan, date);
-        if (schedule) byDate.set(date, [...byDate.get(date) ?? [], { schedule, label: appGroupLabel(plan.label ?? row.key.slice(7)), plan: true }]);
+        if (schedule) byDate.set(date, [...byDate.get(date) ?? [], { schedule, label: displayGroup(plan.label ?? row.key.slice(7)), plan: true }]);
       }
     }
   }
@@ -203,7 +203,7 @@ async function language(store, userId) {
 
 async function groupList(store) {
   const rows = await store.all("SELECT id,json_extract(payload,'$.displayName') AS name FROM catalog");
-  return rows.map(row => ({ id: row.id, label: short(appGroupLabel(row.name ?? row.id), 40) }))
+  return rows.map(row => ({ id: row.id, label: short(displayGroup(row.name ?? row.id), 40) }))
     .sort((a, b) => Number.parseInt(a.id, 10) - Number.parseInt(b.id, 10) || a.id.localeCompare(b.id, "ru")).slice(0, MAX_ITEMS);
 }
 
@@ -280,7 +280,7 @@ export async function directoryView(store, userId, query = {}, now = new Date())
     const data = await store.weekSchedules(group, span.start, span.end);
     const published = new Set(data.publishedDates);
     const byDate = new Map(data.schedules.map(schedule => [schedule.date, schedule]));
-    const label = appGroupLabel(data.schedules[0]?.displayGroup ?? data.plan?.label ?? id);
+    const label = displayGroup(data.schedules[0]?.displayGroup ?? data.plan?.label ?? id);
     const days = dates(span.start, span.end).map(date => {
       const schedule = byDate.get(date) ?? (published.has(date) ? null : plannedDay(data.plan, date));
       const notes = dayNotes(schedule);

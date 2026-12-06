@@ -80,3 +80,21 @@ export function subjectId(name) {
   const course = /^(.*?)\s+(?:кп|к)\.?$/iu.exec(name || "");
   return course ? subjectId(course[1]) + "курсовой" : value;
 }
+
+// One subject, one name: the PDF ("ФК и здоровье"), the weekly plan
+// ("ФИЗИЧЕСКАЯ КУЛЬТУРА И ЗДОРОВЬЕ") and homework all show the label from
+// config/subject-aliases.json. Unknown names in capitals read as a sentence,
+// short words (ТО, ДВС) stay capital, except conjunctions and prepositions.
+const labels = new Map(entries.map(([label]) => [token(label), label]));
+const small = new Set(["и", "в", "во", "на", "с", "со", "по", "для", "к", "о", "об", "у", "за", "из", "от", "до"]);
+const sentence = name => /\p{Lu}/u.test(name) && name === name.toUpperCase()
+  ? name.toLowerCase().replace(/\p{L}+/gu, word => word.length <= 3 && !small.has(word) ? word.toUpperCase() : word).replace(/^\p{L}/u, letter => letter.toUpperCase())
+  : name;
+export function subjectLabel(name) {
+  const raw = String(name ?? "").trim();
+  if (!raw) return raw;
+  const id = subjectId(raw);
+  if (labels.has(id)) return labels.get(id);
+  if (id.endsWith("курсовой") && labels.has(id.slice(0, -8))) return labels.get(id.slice(0, -8)) + " (курсовой)";
+  return sentence(raw);
+}

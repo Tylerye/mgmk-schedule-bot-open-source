@@ -11,14 +11,11 @@ export function isGroupLabel(value) {
   return /^\d{1,3}[\p{L}]{1,6}$/u.test(groupKey(value));
 }
 
-// The Mini App shows 8Са like every other trade group (9Са, 3Ст). The bot
-// keeps its historical 8-Сба name until the owner decides otherwise.
-export function appGroupLabel(value) {
-  return ["8СА", "8СБА"].includes(groupKey(value)) ? "8Са" : String(value ?? "").trim();
-}
-
+// 8Са is named like every other trade group (9Са, 3Ст); the historical
+// 8-Сба spelling is still stored in older catalog rows, plans and snapshots,
+// so every place that shows a stored name passes it through here.
 export function displayGroup(value) {
-  return groupKey(value) === "8СА" ? "8-Сба" : String(value).trim();
+  return ["8СА", "8СБА"].includes(groupKey(value)) ? "8Са" : String(value ?? "").trim();
 }
 
 export function mergeCatalog(previous = [], observations = []) {
@@ -36,7 +33,8 @@ export function mergeCatalog(previous = [], observations = []) {
     || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
+// The old spelling 8-Сба still finds 8Са for people who type it by habit.
 export function findGroups(catalog, query) {
-  const key = groupKey(query);
+  const key = groupKey(query) === "8СБА" ? "8СА" : groupKey(query);
   return catalog.filter(g => [g.id, g.label, g.displayName, ...g.sourceLabels].some(v => groupKey(v).includes(key)));
 }

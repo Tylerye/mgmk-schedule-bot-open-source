@@ -123,7 +123,7 @@ export function formatScheduleMessage(schedule, {
       : "";
     blocks.push(`<b>Расписание обновлено${details}</b>`);
   }
-  const group = escapeHtml(schedule.displayGroup ?? "8-Сба");
+  const group = escapeHtml(schedule.displayGroup ?? "8Са");
   const title = completed && mode === "full" ? `📚 Прошедшие уроки — ${group}` : `📚 Расписание — ${group}`;
   const titleLine = branded ? heading("schedule", title.slice("📚 ".length), true) : title;
   blocks.push(`${titleLine}\n${themeIcon("today", branded)} ${dateTitle(schedule.date)}`);

@@ -58,7 +58,7 @@ async function run() {
   }) : null;
   const schedule = teacherSchedules ? null : parseGroupSchedule(parsedPdf, {
     targetGroup: process.env.GROUP_NAME || "8Са",
-    displayGroup: process.env.DISPLAY_GROUP_NAME || "8-Сба",
+    displayGroup: process.env.DISPLAY_GROUP_NAME || "8Са",
     expectedDate: job.source.scheduleDate,
     bells,
   });

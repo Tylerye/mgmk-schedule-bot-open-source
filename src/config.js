@@ -19,7 +19,7 @@ export async function loadConfig({ dryRun = false } = {}) {
     adminUserId: process.env.ADMIN_USER_ID?.trim() || null,
     driveFolderId: process.env.DRIVE_FOLDER_ID?.trim() || "REPLACE_WITH_YOUR_PUBLIC_FOLDER_ID",
     groupName: process.env.GROUP_NAME?.trim() || "8Са",
-    displayGroup: process.env.DISPLAY_GROUP_NAME?.trim() || "8-Сба",
+    displayGroup: process.env.DISPLAY_GROUP_NAME?.trim() || "8Са",
     timezone: process.env.TIMEZONE?.trim() || "Europe/Minsk",
     statePath: process.env.STATE_PATH?.trim() || "./data/state.json",
     pollIntervalMs: integer("SCHEDULE_POLL_SECONDS", 60, { min: 10 }) * 1_000,

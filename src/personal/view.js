@@ -5,6 +5,7 @@ import { escapeHtml, dateTitle } from "../schedule/format.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { currentLesson, hasLessonSummary, lessonSummary } from "./lesson-summary.js";
 import { degradedNotice } from "./degraded.js";
+import { displayGroup } from "./catalog.js";
 
 // Public contact only, never used to grant access to the bot
 export const AUTHOR_USERNAME = "your_username";
@@ -144,7 +145,7 @@ export function groupsKeyboard(groups, user, page = 0, branded) {
   page = Math.max(0, Math.min(pages - 1, page));
   const items = groups.slice(page * 10, (page + 1) * 10);
   const rows = [];
-  for (let i = 0; i < items.length; i += 2) rows.push(items.slice(i, i + 2).map(g => button(g.displayName, `group:${g.id}`, { branded, style: g.id === user.group_id ? "success" : undefined })));
+  for (let i = 0; i < items.length; i += 2) rows.push(items.slice(i, i + 2).map(g => button(displayGroup(g.displayName), `group:${g.id}`, { branded, style: g.id === user.group_id ? "success" : undefined })));
   rows.push([...(page ? [button(t(user).back, `groups:${page - 1}`, { branded, icon: "back" })] : []), button(`${page + 1}/${pages}`, `groups:${page}`, { branded, icon: "table" }),
     ...(page + 1 < pages ? [button(t(user).more, `groups:${page + 1}`, { branded, icon: "next" })] : [])]);
   rows.push(...backToMenu(user, branded).inline_keyboard);
@@ -253,7 +254,7 @@ export function renderPersonal(schedule, user, { mode = "compact", now = new Dat
   const end = active && Date.parse(schedule.date + "T" + active.end + ":00+03:00") / 1000;
   const cacheKey = JSON.stringify([schedule.hash, schedule.displayGroup, user.language === "en" ? "en" : "ru", mode, branded, timeline.map(ended), summary, end || null, changes]);
   if (cohortRenders.has(cacheKey)) return cohortRenders.get(cacheKey);
-  const title = heading("schedule", w.schedule + " · " + escapeHtml(schedule.displayGroup), branded) + "\n" + personalDateLabel(schedule, user);
+  const title = heading("schedule", w.schedule + " · " + escapeHtml(displayGroup(schedule.displayGroup)), branded) + "\n" + personalDateLabel(schedule, user);
   const lines = summary.map(line => {
     const chars = Array.from(line);
     return `<b>${escapeHtml(chars.length > 150 ? chars.slice(0, 149).join("") + "…" : line)}</b>`;

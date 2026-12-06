@@ -32,5 +32,5 @@ jobs:
           WORKER_BASE_URL: ${{ secrets.WORKER_BASE_URL }}
           PARSER_SHARED_SECRET: ${{ secrets.PARSER_SHARED_SECRET }}
           GROUP_NAME: 8Са
-          DISPLAY_GROUP_NAME: 8-Сба
+          DISPLAY_GROUP_NAME: 8Са
         run: node scripts/run-parser-job.js

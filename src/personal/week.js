@@ -4,6 +4,7 @@ import { escapeHtml } from "../schedule/format.js";
 import { buildScheduleTimeline } from "../schedule/timeline.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { planEntryVariants } from "./subjects.js";
+import { displayGroup } from "./catalog.js";
 import { backToMenu, button, personalDateLabel, personalEventLines, screenText, t } from "./view.js";
 
 export function weekRange(now) {
@@ -43,7 +44,7 @@ export function weekPage({ schedules, plan, publishedDates }, user, range, brand
   const w = t(user);
   const byDate = new Map(schedules.map(schedule => [schedule.date, schedule]));
   const published = new Set(publishedDates ?? byDate.keys());
-  const heading = w.week + " · " + escapeHtml(schedules[0]?.displayGroup ?? plan?.label ?? user.group_id);
+  const heading = w.week + " · " + escapeHtml(displayGroup(schedules[0]?.displayGroup ?? plan?.label ?? user.group_id));
   const shortDate = date => date.slice(5).split("-").reverse().join(".");
   const span = shortDate(range.start) + "–" + shortDate(range.end);
   const intro = en

@@ -37,7 +37,7 @@ function configFromEnv(env) {
     curatorUserId: env.CURATOR_USER_ID,
     driveFolderId: env.DRIVE_FOLDER_ID,
     groupName: env.GROUP_NAME || "8Са",
-    displayGroup: env.DISPLAY_GROUP_NAME || "8-Сба",
+    displayGroup: env.DISPLAY_GROUP_NAME || "8Са",
     timezone: env.TIMEZONE || "Europe/Minsk",
     pinSwitchTime: env.PIN_SWITCH_TIME || "16:00",
     lookaheadDays: Number(env.LOOKAHEAD_DAYS || 5),

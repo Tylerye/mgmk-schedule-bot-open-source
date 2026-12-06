@@ -38,7 +38,7 @@ function appendContinuation(entry, row) {
   if (teacher && !entry.teachers.includes(teacher)) entry.teachers.push(teacher);
 }
 
-export function applyBellSchedule(schedule, { bells, displayGroup = "8-Сба" }) {
+export function applyBellSchedule(schedule, { bells, displayGroup = "8Са" }) {
   const scheduleSet = bells.previous && schedule.date < bells.effectiveFrom ? bells.previous : bells;
   const dayEvents = scheduleSet[dayKey(schedule.date)] ?? [];
   const timeline = buildScheduleTimeline(schedule.lessons, dayEvents);
@@ -54,7 +54,7 @@ export function applyBellSchedule(schedule, { bells, displayGroup = "8-Сба" }
   return result;
 }
 
-export function parseGroupSchedule(parsedPdf, { targetGroup, expectedDate, bells, displayGroup = "8-Сба" }) {
+export function parseGroupSchedule(parsedPdf, { targetGroup, expectedDate, bells, displayGroup = "8Са" }) {
   const filenameDate = parsedPdf.source.scheduleDate ?? parseScheduleDate(parsedPdf.source.name);
   const documentDate = parseScheduleDate(parsedPdf.text);
   if (!filenameDate) throw new Error(`No schedule date in filename ${parsedPdf.source.name}`);
