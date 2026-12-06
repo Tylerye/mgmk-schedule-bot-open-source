@@ -26,6 +26,11 @@ for (const file of files) {
     console.error(`Private file must not be tracked: ${file}`);
     failed = true;
   }
+  // The review rules describe production internals; they live in the private repository only.
+  if (publicMode && file === "REVIEW.md") {
+    console.error("Private review rules must not be published: REVIEW.md");
+    failed = true;
+  }
   if (!existsSync(file)) continue;
   const content = readFileSync(file).toString("utf8");
   if(publicMode && /^(src|cloudflare|personal)\//.test(file) && /(?:userId|CURATOR_USER_ID)\s*[:=]\s*["']?[1-9]\d{5,}/.test(content)) {console.error('Numeric privilege binding must not be embedded in public runtime: '+file);failed=true;}
