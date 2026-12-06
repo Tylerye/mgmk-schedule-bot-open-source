@@ -1,7 +1,7 @@
 import { state, atLeast, findTask, photosOf, haptic, webApp, words } from "./model.js";
 import { make, button, confirmAction, icon } from "./ui.js";
 import { modalLayer, overlay } from "./nav.js";
-import { accept, act, api, fail, render, requestId, say } from "./app.js";
+import { accept, act, api, fail, render, requestId, say, settled } from "./app.js";
 
 export function pickFiles(kind, multiple, onPick) {
   const input = make("input");
@@ -219,6 +219,10 @@ export async function uploadAll(item, entries) {
   state.flash = null;
   const previews = queue.map(entry => entry.kind === "p" ? URL.createObjectURL(entry.file) : null);
   try {
+    // A quick change still on its way (a done mark) is confirmed first: one request at a time.
+    state.pending = { index: 1, total: queue.length, item: item.id, previews };
+    render();
+    await settled();
     for (const [index, entry] of queue.entries()) {
       state.pending = { index: index + 1, total: queue.length, item: item.id, previews };
       render();

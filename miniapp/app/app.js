@@ -101,7 +101,9 @@ export async function actSeries(steps, done, options) {
       // Each confirmed step is reported at once, so a caller can resume a
       // half-done series without repeating what the server already applied.
       for (const { applied, ...step } of steps) {
-        accept(await api("action", { ...step, requestId: requestId() }));
+        // A step may bring its own requestId, kept across retries, so a reply
+        // lost on the way never applies the same change twice.
+        accept(await api("action", { requestId: requestId(), ...step }));
         applied?.();
       }
       haptic("success");

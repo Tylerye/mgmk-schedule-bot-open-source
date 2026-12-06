@@ -36,7 +36,7 @@ const ru = {
       ]],
       ["Сколько хранится", [
         "Выполненные ДЗ удаляются через 14 дней",
-        "Остальное хранится, пока ты пользуешься ботом",
+        "Остальное хранится, пока ты не попросишь его удалить",
         "Приложение запоминает последнее расписание и открытые фото на телефоне, чтобы открываться быстрее. Расписание хранится зашифрованным",
       ]],
       ["Как удалить", [
@@ -105,7 +105,7 @@ const en = {
       ]],
       ["How long", [
         "Completed homework is deleted after 14 days",
-        "Everything else is kept while you use the bot",
+        "Everything else is kept until you ask to delete it",
         "The app keeps the last timetable and opened photos on your phone so it opens faster. The timetable is stored encrypted",
       ]],
       ["Deleting data", [

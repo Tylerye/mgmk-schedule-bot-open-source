@@ -97,7 +97,16 @@ async function handle(request, env, route, timing) {
       if (admission.complete) return bootstrap(1);
       const photo = type === "p";
       const upload = input.body(String(id), photo ? "photo" : "document", admission.caption, (photo ? 10 : 20) * MiB);
-      const { result: message, rejected } = await telegram(env.BOT_TOKEN, photo ? "sendPhoto" : "sendDocument", upload.body, upload.headers);
+      let sent;
+      try { sent = await telegram(env.BOT_TOKEN, photo ? "sendPhoto" : "sendDocument", upload.body, upload.headers); }
+      catch (error) {
+        // Our own size limit stopped the stream, so Telegram never got the whole
+        // file: the reservation is released at once. A network failure stays
+        // ambiguous (the photo may have arrived) and keeps it until it expires.
+        if (error instanceof InputError) await personal("miniapp/upload-rejected", { update_id, itemId, reservationId: admission.reservationId });
+        throw error;
+      }
+      const { result: message, rejected } = sent;
       if (rejected) {
         await personal("miniapp/upload-rejected", { update_id, itemId, reservationId: admission.reservationId });
         return fail(502);

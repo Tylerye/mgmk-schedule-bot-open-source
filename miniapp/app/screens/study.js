@@ -1,7 +1,7 @@
 import { state, words, findTask, today, nowTime, fold, dateLabel, haptic } from "../model.js";
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
-import { act, actSeries, render, say } from "../app.js";
+import { act, actSeries, render, requestId, say } from "../app.js";
 import { attachments, draftThumb, forgetPhotos, pickFiles, storedPhoto, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
 
@@ -116,7 +116,7 @@ function subjectStep(parent, draft, choose) {
 export function editTask(id) {
   const item = findTask(id), w = words();
   // Every change, attachments included, stays in the draft until "Save".
-  const draft = { subject: null, stage: item ? "task" : "subject", date: item?.date ?? "", text: item?.text ?? "", files: [], drop: new Set(), query: "" };
+  const draft = { subject: null, stage: item ? "task" : "subject", date: item?.date ?? "", text: item?.text ?? "", files: [], drop: new Set(), query: "", ids: new Map() };
   let body;
   state.flash = "";
   function repaint() { body.replaceChildren(); draw(body); }
@@ -161,15 +161,23 @@ export function editTask(id) {
     const current = item && findTask(id);
     if (item && !current) { closeSheet(true); return; }
     const steps = [];
-    if (!item) steps.push({ action:"hw:add", subject:draft.subject.key, date:draft.date || null, text:value });
+    // The same step keeps its requestId while the sheet is open: if a reply
+    // was lost after the server applied it, "Save" again is recognised as a
+    // repeat instead of a second task or a second removal.
+    const once = step => {
+      const key = JSON.stringify([step.action, step.text, step.subject, step.date]);
+      if (!draft.ids.has(key)) draft.ids.set(key, requestId());
+      return { ...step, requestId: draft.ids.get(key) };
+    };
+    if (!item) steps.push(once({ action:"hw:add", subject:draft.subject.key, date:draft.date || null, text:value }));
     else {
-      if (value !== current.text) steps.push({ action:"hw:set", id:item.id, text:value });
-      if (draft.date && draft.date !== current.date) steps.push({ action:"hw:move:" + item.id + ":" + draft.date });
+      if (value !== current.text) steps.push(once({ action:"hw:set", id:item.id, text:value }));
+      if (draft.date && draft.date !== current.date) steps.push(once({ action:"hw:move:" + item.id + ":" + draft.date }));
       // The server renumbers attachments after each removal. Going from the end
       // keeps the lower marks valid, and a confirmed removal leaves the draft,
       // so a retry never reuses a number that now points at a kept file.
       for (const index of [...draft.drop].sort((a,b) => b - a))
-        steps.push({ action:"hw:dropmedia:" + item.id + ":" + index, applied: () => { draft.drop.delete(index); forgetPhotos(item); } });
+        steps.push({ ...once({ action:"hw:dropmedia:" + item.id + ":" + index }), applied: () => { draft.drop.delete(index); forgetPhotos(item); } });
     }
     await actSeries(steps, async () => {
       const saved = item ? findTask(id) : state.data.homework.find(t => !before.has(t.id));
