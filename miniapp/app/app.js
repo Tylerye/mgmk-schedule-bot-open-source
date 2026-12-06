@@ -113,7 +113,7 @@ async function saveCache(value) {
 function discardCache() {
   try { localStorage.removeItem(cacheName); } catch { /* Storage is optional. */ }
 }
-let bootDate, minute, timer, dateRefreshPending = false;
+let bootDate, minute, timer, dateRefreshPending = false, paintedDate = today();
 async function refresh(quiet = false, rollover = false) {
   if (refreshing || state.pending) return;
   if (!initData || !validAge()) {
@@ -167,9 +167,13 @@ function tick(visible = false) {
   if (state.data && !validAge()) { state.data = null; discardCache(); notice = "reopen"; render(); }
   else if (state.data && free) {
     if (dateRefreshPending || visible) void refresh(true, dateRefreshPending);
+    // Only the timetable changes from minute to minute (the "Now" card, past
+    // classes). Study and Search depend on the date, so they are rebuilt only
+    // when it changes; rebuilding them every minute made photos blink.
     if (nextMinute !== minute) {
       if (currentTab() !== "schedule") invalidateRoot("schedule");
-      if (["schedule","find","study"].includes(currentTab())) redraw();
+      if (currentTab() === "schedule" || (paintedDate !== date && ["find","study"].includes(currentTab()))) redraw();
+      if (paintedDate !== date) { invalidateRoot("study"); invalidateRoot("find"); paintedDate = date; }
     }
     minute = nextMinute;
   }

@@ -89,8 +89,15 @@ export function Segmented(options, current, choose) {
   const row = make("div", null, "seg");
   row.setAttribute("role", "group");
   row.hidden = options.length < 2;
+  // The pressed segment moves at once; the screen may redraw later.
+  let selected = current;
   for (const [value, label, count] of options) {
-    const item = button(null, "seg-item", () => { if (value !== current) choose(value); });
+    const item = button(null, "seg-item", () => {
+      if (value === selected) return;
+      selected = value;
+      for (const other of row.children) other.setAttribute("aria-pressed", String(other === item));
+      choose(value);
+    });
     item.setAttribute("aria-pressed", String(value === current));
     item.append(make("span", label));
     if (count != null) item.append(make("span", String(count), "seg-count" + (count ? "" : " zero")));
@@ -144,7 +151,7 @@ export function showToast(text, actionLabel, action) {
     const opacity = getComputedStyle(el).opacity, from = "translate(" + dx + "px," + dy + "px)";
     const to = dx ? "translate(" + Math.sign(dx) * (innerWidth + 40) + "px," + dy + "px)" : "translate(0," + Math.max(dy, 0) + "px) translateY(140%)";
     el.style.transform = "";
-    el.animate([{ transform: from, opacity }, { transform: to, opacity: 0 }], { duration: dx ? 200 : 180, easing: "ease-in", fill: "forwards" }).onfinish = () => el.remove();
+    el.animate([{ transform: from, opacity }, { transform: to, opacity: 0 }], { duration: dx ? 240 : 220, easing: "cubic-bezier(.4,0,.9,.6)", fill: "forwards" }).onfinish = () => el.remove();
   };
   if (actionLabel) el.append(button(actionLabel, "toast-action", () => { dismiss(); action(); }));
   document.body.append(el);

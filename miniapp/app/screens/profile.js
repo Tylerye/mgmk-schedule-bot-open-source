@@ -1,6 +1,6 @@
 import { state, words, motionLevel, saveMotion, toggleDemo, haptic } from "../model.js";
 import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, locked, showToast } from "../ui.js";
-import { invalidateRoot, redraw } from "../nav.js";
+import { invalidateRoot } from "../nav.js";
 import { act } from "../app.js";
 import { groupPicker } from "./find.js";
 
@@ -19,7 +19,7 @@ export function profile(parent) {
     row.append(make("span",w[name]),make("i",null,"switch")); switches.append(row);
   }
   const motion = Card(make("p", w.motion, "card-label"),
-    Segmented([["off",w.motionOff],["on",w.motionOn],["rich",w.motionRich]], motionLevel(), value => { saveMotion(value); haptic("select"); redraw(); }),
+    Segmented([["off",w.motionOff],["on",w.motionOn],["rich",w.motionRich]], motionLevel(), value => { saveMotion(value); haptic("select"); }),
     make("p", w.motionHint, "card-note"));
   // Five taps on the footnote switch the owner's test mode (an endless class).
   let taps = 0, reset;

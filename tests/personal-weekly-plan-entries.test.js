@@ -45,3 +45,12 @@ test("rooms listed with spaces split, cell noise and case do not duplicate a roo
   assert.deepEqual(splitRooms("Мастерская 2"), ["Мастерская 2"]);
   assert.equal(fold("сз"), fold("СЗ"));
 });
+
+test("the Mini App shows 8Са like other trade groups while the bot keeps 8-Сба", async () => {
+  const { appGroupLabel, displayGroup } = await import("../src/personal/catalog.js");
+  assert.equal(appGroupLabel("8-Сба"), "8Са");
+  assert.equal(appGroupLabel("8Са"), "8Са");
+  assert.equal(appGroupLabel("9Са"), "9Са");
+  assert.equal(appGroupLabel("22МД"), "22МД");
+  assert.equal(displayGroup("8Са"), "8-Сба");
+});

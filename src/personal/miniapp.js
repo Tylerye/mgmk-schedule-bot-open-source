@@ -1,3 +1,4 @@
+import { appGroupLabel } from "./catalog.js";
 import { addDays } from "../dates.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { earliestHomework, homeworkCalendar, homeworkDates, listSubjects, normalizeHomework, projectHomework, readHomework } from "./homework.js";
@@ -127,6 +128,6 @@ export async function miniAppView(store, id, now, v1 = false) {
     ...(v1 && { settings: { sound: Boolean(user.sound), changes: Boolean(user.changes), paused: Boolean(user.paused),
       autoPin: Boolean(user.auto_pin), afterLesson: state.afterLesson ?? "keep", language: lang },
     subjects: listSubjects(calendar).map(({ key, label }) => ({ key, label, dates: datesFor(key) })), mediaLimits: homeworkMediaLimits }),
-    group: { id: user.group_id, label: data.schedules[0]?.displayGroup ?? data.plan?.label ?? user.group_id },
+    group: { id: user.group_id, label: appGroupLabel(data.schedules[0]?.displayGroup ?? data.plan?.label ?? user.group_id) },
     week: { from: range.start, to: range.end, days }, homework }, today);
 }

@@ -12,7 +12,8 @@ let lists = new Map(), query = "", kind = "group";
 export function clearDirectory() { lists = new Map(); }
 // Group and teacher lists change at most once a day, so a copy from today is
 // reused across opens. Rooms carry "free now" and always come from the server.
-const storedKey = key => "mgmk.directory.v1." + key;
+const storedKey = key => "mgmk.directory.v2." + key;
+try { for (const key of ["group", "teacher"]) localStorage.removeItem("mgmk.directory.v1." + key); } catch { /* Optional cache. */ }
 function stored(key) {
   try {
     const item = JSON.parse(localStorage.getItem(storedKey(key)));
@@ -36,6 +37,22 @@ function saved(key) {
     const items = JSON.parse(localStorage.getItem(savedKey(key)) || "[]");
     return items.filter(i => kinds.includes(i.kind) && typeof i.id === "string" && typeof i.label === "string");
   } catch { return []; }
+}
+// Favorites and recents keep the name they were saved with. When a fresh list
+// names the same item differently (8-Сба became 8Са), the saved copy follows,
+// so a rename on the server never needs a special case here.
+function syncSaved(kind, items) {
+  const names = new Map(items.map(item => [item.id, item.label]));
+  let changed = false;
+  for (const key of ["favorites", "recent"]) {
+    const list = saved(key), next = list.map(item => item.kind === kind && names.has(item.id) && names.get(item.id) !== item.label
+      ? { ...item, label: names.get(item.id) } : item);
+    if (next.some((item, index) => item !== list[index])) {
+      changed = true;
+      try { localStorage.setItem(savedKey(key), JSON.stringify(next)); } catch { /* Optional local history. */ }
+    }
+  }
+  return changed;
 }
 function remember(key, items) {
   try { localStorage.setItem(savedKey(key), JSON.stringify(items)); } catch { /* Optional local history. */ }
@@ -69,18 +86,25 @@ function openDetail(key, item) {
     if (!painted) return;
     const own = key === "group" && item.id === state.data?.group.id;
     if (!own && (error || !result)) { painted.replaceChildren(EmptyState(words()[error || "loading"])); return; }
-    painted.replaceChildren(DayPager(own ? state.data.week.days : result.days || [], cursor, {own,heading:display(key,item),view:key}));
+    // The heading comes from the server answer, not from the saved record.
+    const label = own ? state.data.group.label : result.label || item.label;
+    painted.replaceChildren(DayPager(own ? state.data.week.days : result.days || [], cursor, {own,heading:display(key,{...item,label}),view:key}));
   }
   push(paint);
   if (key !== "group" || item.id !== state.data.group.id)
-    api("directory",{kind:key,id:item.id,week:true}).then(value => { result = value; }, e => { error = e.status === 429 ? "busy" : "offline"; }).finally(show);
+    api("directory",{kind:key,id:item.id,week:true}).then(value => {
+      result = value;
+      if (key === "group" && value.label) syncSaved("group", [{ id: item.id, label: value.label }]);
+    }, e => { error = e.status === 429 ? "busy" : "offline"; }).finally(show);
 }
 const isFavorite = (key, id) => saved("favorites").some(other => other.kind === key && other.id === id);
 function starred(el, on) {
   if (on) { el.classList.add("fav"); el.append(icon("star", "icon fav-star")); }
   return el;
 }
-function GroupGrid(items, choose, {selected, collapsed = false, marks = false} = {}) {
+// The group picker uses short specialty names as plain headers: long
+// official titles in a narrow sheet were hard to read and folded on tap.
+function GroupGrid(items, choose, {selected, compact = false, marks = false} = {}) {
   const box = make("div"), groups = new Map();
   for (const item of items) {
     const code = specialtyCode(item.label);
@@ -91,13 +115,8 @@ function GroupGrid(items, choose, {selected, collapsed = false, marks = false} =
     const grid = make("div",null,"chip-grid");
     for (const item of groups.get(key).sort((a,b) => a.label.localeCompare(b.label,"ru",{numeric:true})))
       grid.append(locked(starred(Chip(item.label, item.id === selected, () => choose(item)), marks && isFavorite("group", item.id))));
-    const title = specialtyLabel(key,state.lang) || words().other;
-    if (collapsed) {
-      const details = make("details");
-      const summary = make("summary", null, "spec-title");
-      summary.append(make("span", title), icon("chevron", "icon summary-chevron"));
-      details.append(summary, grid); box.append(details);
-    } else box.append(make("h2", title, "spec-title"),grid);
+    const title = specialtyLabel(key, state.lang, compact) || words().other;
+    box.append(make("h2", title, compact ? "section-title" : "spec-title"), grid);
   }
   return box;
 }
@@ -198,6 +217,7 @@ export function find(parent) {
         let found = 0;
         for (const [index, k] of order.entries()) {
           if (values[index].status !== "fulfilled") continue;
+          if (syncSaved(k, values[index].value.items ?? [])) { void fill(); return; }
           const items = matches(values[index].value, k);
           if (!items.length) continue;
           found += items.length;
@@ -211,6 +231,8 @@ export function find(parent) {
       }
       const result = await directory(segment);
       if (turn !== version) return;
+      // Saved names were refreshed: draw once more so history shows them.
+      if (syncSaved(segment, result.items ?? [])) { void fill(); return; }
       message.remove();
       const items = matches(result,segment);
       list.append(items.length ? section(result,segment,items,false) : EmptyState(words().nothingFound));
@@ -236,7 +258,7 @@ export function groupPicker() {
           await act({action:"group:" + item.id}, () => closeSheet(true));
         };
         box.replaceChildren(SectionHeader(words().myGroup), Card(make("p",current.label,"card-value")),
-          items.length ? GroupGrid(items, choose, {collapsed:!q}) : EmptyState(words().nothingFound));
+          items.length ? GroupGrid(items, choose, {compact:true}) : EmptyState(words().nothingFound));
       } catch (e) { box.replaceChildren(Banner(words()[e.status === 429 ? "busy" : "offline"])); }
     }
     parent.append(input,box);

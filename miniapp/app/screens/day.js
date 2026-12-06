@@ -78,7 +78,8 @@ function badgePlaces(events, tasks, group, time) {
   return places;
 }
 
-function LessonRow(event, time, tasks, group, changed, places = new Map()) {
+function LessonRow(event, time, tasks, group, changed, places = new Map(), kind = "group") {
+  if (event.slot?.length > 1) return SlotRow(event, time, kind);
   const w = words(), active = time && event.start <= time && time < event.end;
   const row = make("article", null, "lesson" + (active ? " active" : time && event.end <= time ? " past" : ""));
   const when = make("div", null, "when"), body = make("div", null, "lesson-body");
@@ -114,12 +115,63 @@ function LessonRow(event, time, tasks, group, changed, places = new Map()) {
   row.append(when, body);
   return row;
 }
-// A compact tag under the class: the word and an arrow, nothing to read.
+// A full-width bar in the text column of the class, so it lines up with the
+// subject and the room. Several tasks say how many and open a short list.
 function HomeworkLink(own) {
-  const w = words(), link = button(null, "hw-link", () => openTask(own[0].id));
-  link.append(icon("task"), make("span", w.hwOpen + (own.length > 1 ? " · " + own.length : "")), icon("chevron", "icon hw-chevron"));
+  const w = words(), link = button(null, "hw-link", () => own.length === 1 ? openTask(own[0].id) : taskList(own));
+  link.append(icon("task"), make("span", own.length === 1 ? w.hwOpen : w.hwCount(own.length), "hw-label"), icon("chevron", "icon hw-chevron"));
   link.setAttribute("aria-label", w.homework + " · " + own[0].subject);
   return link;
+}
+function taskList(own) {
+  Sheet(own[0].subject, parent => {
+    const card = make("section", null, "card");
+    for (const task of own) {
+      const row = button(null, "list-row", () => { closeSheet(true); openTask(task.id); });
+      row.append(make("span", task.text, "row-label clamp"), icon("chevron", "icon row-chevron"));
+      card.append(row);
+    }
+    parent.append(card);
+  });
+}
+// A room or a teacher can have several classes at once (a gym with three
+// groups). They form one row: the subject, then who teaches whom; a long
+// list shows two entries and opens the rest on tap.
+function SlotRow(event, time, kind) {
+  const w = words(), active = time && event.start <= time && time < event.end;
+  const row = make("article", null, "lesson" + (active ? " active" : time && event.end <= time ? " past" : ""));
+  const when = make("div", null, "when"), body = make("div", null, "lesson-body"), head = make("div", null, "lesson-head");
+  when.append(make("time", event.start), make("time", event.end));
+  head.append(make("strong", [...new Set(event.slot.map(item => item.subject))].join(" / "), "subject"));
+  const groups = new Set(event.slot.flatMap(item => item.groups ?? []));
+  body.append(head, make("p", w.groupCount(groups.size), "meta"));
+  const list = make("ul", null, "variants");
+  const entry = item => {
+    const line = make("li");
+    const where = [kind !== "room" && roomText(item.room), (item.groups ?? []).join(", ")].filter(Boolean).join(" · ");
+    line.append(make("span", person(item.teacher) || item.subject), make("small", where));
+    return line;
+  };
+  const shown = event.slot.length > 3 ? event.slot.slice(0, 2) : event.slot;
+  list.append(...shown.map(entry));
+  body.append(list);
+  if (shown.length < event.slot.length) {
+    const more = button(null, "split-pick ask", () => { list.replaceChildren(...event.slot.map(entry)); more.remove(); });
+    more.append(make("span", w.showMore(event.slot.length - shown.length)), icon("chevron"));
+    body.append(more);
+  }
+  if (active) body.append(Wave(share(event.start, event.end, time)));
+  row.append(when, body);
+  return row;
+}
+function mergeSlots(events) {
+  const merged = [];
+  for (const event of events) {
+    const last = merged.at(-1);
+    if (event.type === "lesson" && last?.type === "lesson" && last.start === event.start && last.end === event.end) last.slot.push(event);
+    else merged.push(event.type === "lesson" ? { ...event, slot: [event] } : event);
+  }
+  return merged;
 }
 // The curator and information hours are events of the day with their own time.
 function HourRow(event, label, time) {
@@ -134,7 +186,7 @@ function HourRow(event, label, time) {
 // length. Lunch is the same capsule with a mark; a long gap is a free window.
 function Pause(label, length, kind = "break", past = false) {
   const box = make("div", null, "pause " + kind + (past ? " past" : ""));
-  box.append(make("span", label + (length > 0 ? " · " + length + " " + words().min : "")));
+  box.append(make("span", label + (length > 0 ? " · " + words().duration(length) : "")));
   return box;
 }
 const WINDOW = 30;
@@ -166,13 +218,13 @@ function dayList(item, tasks, group, changed, view) {
     : sunday(item.date) ? w.dayOff : item.date < today() ? w.nonePast : w.none));
   let previous;
   const places = badgePlaces(item.events, tasks.filter(t => t.date === item.date), group, time);
-  for (const event of item.events) {
+  for (const event of view === "room" || view === "teacher" ? mergeSlots(item.events) : item.events) {
     if (event.type === "lesson") {
       if (previous?.type === "lesson" && previous.end < event.start) {
         const length = minutes(event.start) - minutes(previous.end);
         box.append(Pause(gapLabel(length, view), length, length <= WINDOW ? "break" : "window", Boolean(time) && event.start <= time));
       }
-      const row = LessonRow(event, time, tasks, group, changed, places);
+      const row = LessonRow(event, time, tasks, group, changed, places, view);
       row.dataset.lesson = event.number;
       box.append(row);
     } else {

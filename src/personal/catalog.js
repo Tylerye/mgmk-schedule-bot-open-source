@@ -11,6 +11,12 @@ export function isGroupLabel(value) {
   return /^\d{1,3}[\p{L}]{1,6}$/u.test(groupKey(value));
 }
 
+// The Mini App shows 8Са like every other trade group (9Са, 3Ст). The bot
+// keeps its historical 8-Сба name until the owner decides otherwise.
+export function appGroupLabel(value) {
+  return ["8СА", "8СБА"].includes(groupKey(value)) ? "8Са" : String(value ?? "").trim();
+}
+
 export function displayGroup(value) {
   return groupKey(value) === "8СА" ? "8-Сба" : String(value).trim();
 }

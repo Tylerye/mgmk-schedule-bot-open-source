@@ -113,7 +113,6 @@ function swapTab(name, root, same) {
     if (same) next.stack[0].el.scrollTo({ top: 0, behavior: lowMotion() ? "instant" : "smooth" });
   }
   paint(top());
-  if (!same && rich()) motion(next.panel, [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], 200);
   backButton();
 }
 export function push(draw) {
