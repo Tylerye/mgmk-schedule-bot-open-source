@@ -193,7 +193,7 @@ function orderedHomework(items, schedule, group, date) {
 }
 
 function homeworkBlock({ item, number }, en, preview = false) {
-  const text = preview ? (item.text ?? "").replace(/\s+/gu, " ") : item.text;
+  const text = preview ? (item.text ?? "").replace(/[^\S\r\n]+/gu, " ") : item.text;
   const excerpt = preview && text.length > 160 ? short(text, 160) + "…" : text;
   const title = number ? lessonHeading({ number }, en) + " · " : "";
   return [title + "<b>" + escapeHtml(subjectDisplay(item.subject).label) + (preview && text ? ":" : "") + "</b>",

@@ -135,10 +135,9 @@ export function editTask(id) {
     const subject = item?.subject || draft.subject.label;
     parent.append(item ? SectionHeader(subject) : Card(ListRow(w.subject, () => { draft.stage = "subject"; repaint(); }, subject)));
     const text = make("textarea");
-    text.maxLength = 1000; text.rows = 4; text.enterKeyHint = "done"; text.placeholder = w.text;
+    text.maxLength = 1000; text.rows = 4; text.enterKeyHint = "enter"; text.placeholder = w.text;
     text.setAttribute("aria-label",w.text); text.value = draft.text;
     text.oninput = () => { draft.text = text.value; dirty(); };
-    text.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); text.blur(); } };
     parent.append(text);
     parent.append(draftMedia(item && findTask(id), draft, repaint));
     if (!item?.done) {
@@ -193,7 +192,11 @@ export function editTask(id) {
   }
   Sheet(item ? w.edit : w.newTask, parent => {
     body = make("div", null, "editor"); draw(body); parent.append(body);
-  }, () => { for (const entry of draft.files) if (entry.url) URL.revokeObjectURL(entry.url); });
+  }, () => { for (const entry of draft.files) if (entry.url) URL.revokeObjectURL(entry.url); }, event => {
+    if (event.target.closest("textarea,input,select,button,label,[contenteditable],[role='button']")) return;
+    const field = document.activeElement;
+    if (event.currentTarget.contains(field) && field.matches("textarea,input,select,[contenteditable]")) field.blur();
+  });
 }
 
 // Attachments of the draft: saved ones can be marked for removal, new ones

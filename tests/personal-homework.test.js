@@ -264,7 +264,7 @@ test("homework entered from the weekly plan follows the abbreviated PDF subject"
   await f.store.run("INSERT INTO users(user_id,group_id) VALUES(100,?)", group);
   const user = await f.store.user(100);
   await f.store.setSetting("homework:100", { items: [], draft: {
-    group, subject: "МЕТАЛЛОРЕЖУЩИЕ СТАНКИ", id: 1, text: "Изучить станок", until: +now + 60000,
+    group, subject: "МЕТАЛЛОРЕЖУЩИЕ СТАНКИ", id: 1, text: "Изучить станок\n\nЗаписать выводы\n\nПроверить расчеты", until: +now + 60000,
   } });
   const statements = [];
   await homeworkScreen(f.store, user, { action: "hw:save:1:" + date }, now, false, statements);
@@ -275,10 +275,11 @@ test("homework entered from the weekly plan follows the abbreviated PDF subject"
   await installSchedules(f.store, [pdf]);
   const detail = await homeworkScreen(f.store, user, { action: "hw:show:1" }, now, false, []);
   assert.match(detail.text, /2 декабря/u);
+  assert.match(detail.text, /Изучить станок\n\nЗаписать выводы\n\nПроверить расчеты/u);
   assert.doesNotMatch(detail.text, /по плану/u);
   const state = await readCardHomework(f.store, { ...user, has_homework: 1 }, now, date);
   const card = homeworkOnCard({ parts: ["Расписание"], keyboard: { inline_keyboard: [[]] } }, pdf, user, state, false);
-  assert.match(card.parts[0], /Изучить станок/u);
+  assert.match(card.parts[0], /Изучить станок\n\nЗаписать выводы\n\nПроверить расчеты/u);
 });
 
 

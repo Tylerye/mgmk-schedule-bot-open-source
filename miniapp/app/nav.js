@@ -191,9 +191,10 @@ export function modalLayer(el, onBackdrop) {
     if (previous?.isConnected && !previous.closest("[hidden],.off")) previous.focus({preventScroll:true});
   };
 }
-export function Sheet(label, draw, cleanup) {
+export function Sheet(label, draw, cleanup, onClick) {
   if (hasOverlay()) return;
   const el = make("div", null, "sheet");
+  if (onClick) el.addEventListener("click", onClick);
   el.setAttribute("aria-label", label);
   const handle = make("div", null, "sheet-head");
   handle.append(make("h2", label), button(null, "close-sheet", () => closeSheet()));

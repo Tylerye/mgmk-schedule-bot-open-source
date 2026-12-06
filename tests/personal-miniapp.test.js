@@ -171,6 +171,10 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
     () => action("hw:add", { text: "Sample", date, subject: item.subject }), { draft });
   assert.equal(added.homework.length, 2);
   assert.equal((await action("hw:set", { id: 456, text: "wrong" })).status, 422);
+  const paragraphs = "Первая\n\nВторая\n\n" + "я".repeat(984);
+  assert.equal(paragraphs.length, 1000);
+  assert.equal((await ok(await action("hw:set", { id: 11, text: paragraphs }))).homework.find(task => task.id === 11).text, paragraphs);
+  assert.equal((await action("hw:set", { id: 11, text: paragraphs + "я" })).status, 400);
   assert.equal((await action("hw:add", { subject: "unknown", date: null, text: "bad" })).status, 422);
   const form = key => {
     const data = new FormData();
