@@ -23,12 +23,13 @@ const requestAllowance = "CASE WHEN ?4 IS NULL THEN 1 ELSE 20 END";
 const readAllowance = "CASE WHEN ?4 IS NULL THEN 600 ELSE 900 END";
 const withinBudget = `NOT EXISTS(SELECT 1 FROM budgets WHERE day=?12
   AND (requests+(${requestAllowance})>=?13 OR rows_read+(${readAllowance})>=?14 OR rows_written+4+(${requestAllowance})>=?15))`;
-const eligible = `${activeDraft} AND NOT ${locked} AND ${uniqueFile}`;
 const hasRoomOrNotice = `(${room} OR COALESCE(json_extract(s.value,'$.draft.mediaTrimmed'),0)=0)`;
 
 export async function enqueueHomeworkMedia(store, update, now) {
   const { userId, update_id: id, media, mediaGroup = null, caption } = update;
   const waiting = { update_id: id, userId, action: update.action, ...(mediaGroup ? { mediaGroup } : {}) };
+  const eligible = `${activeDraft} AND NOT ${locked} AND ${uniqueFile}`
+    + (update.requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=?5 AND deleting=0)" : "");
   const ms = now.getTime(), day = now.toISOString().slice(0, 10);
   const args = ["homework:" + userId, ms, id, mediaGroup, userId, JSON.stringify(waiting), JSON.stringify(media),
     caption, media.u, media.t, homeworkMediaLimits[media.t], day, ...store.budgetLimits()];

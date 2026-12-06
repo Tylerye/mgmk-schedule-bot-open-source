@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { accountPrivacy, deleteAccount, purgeAccountStatements } from "../src/personal/privacy.js";
-import { dormantQuery, maintainPersonalRecords, retentionQueries } from "../src/personal/retention.js";
+import { dormantQuery, maintainPersonalRecords, retentionTargets } from "../src/personal/retention.js";
+import { rowidCandidates, rowidDeletion } from "../src/rowid-retention.js";
 import { personalFixture } from "./helpers/personal-fixture.js";
 
 const DAY = 86_400_000;
@@ -31,8 +32,8 @@ test("retention and account deletion use bounded indexes and preserve unresolved
   try {
     const now = Date.now(), old = now - 181 * DAY;
     const statements = [
-      ...retentionQueries(now).map(([table, key, select, ...params]) =>
-        [`DELETE FROM ${table} WHERE ${key} IN (${select})`, ...params]),
+      ...Object.values(retentionTargets(now)).flatMap(target =>
+        [rowidCandidates(target), rowidDeletion(target, [1])]),
       [dormantQuery, old, 0, 0, 24],
       ...purgeAccountStatements(201),
     ];
@@ -55,6 +56,26 @@ test("retention and account deletion use bounded indexes and preserve unresolved
     assert.deepEqual((await store.all("SELECT user_id FROM users ORDER BY user_id")).map(r => r.user_id), [202, 203]);
     assert.deepEqual((await store.all("SELECT id FROM operations ORDER BY id")).map(r => r.id),
       ["202:unfinished", "203:alert:campaign", "203:recent"]);
+  } finally { close(); }
+});
+
+test("erasure progresses across signed inbox rowids without a user-wide index", async () => {
+  const { store, close } = await fixture();
+  try {
+    const now = Date.now();
+    await store.run("INSERT INTO users(user_id,group_id) VALUES(201,'FIXTURE')");
+    await store.run("WITH RECURSIVE rows(n) AS (SELECT -300 UNION ALL SELECT n+1 FROM rows WHERE n<300) "
+      + "INSERT INTO inbox(update_id,user_id,payload,status,received_at) "
+      + "SELECT n,CASE WHEN n%3=0 THEN 201 ELSE 202 END,'{}','done',? FROM rows", now);
+    let main = 0, deleted = false;
+    for (let rounds = 0; rounds < 8 && !deleted; rounds++) {
+      deleted = await deleteAccount(store, 201, now, async () => { main++; });
+      if (!deleted) assert.equal((await store.user(201)).blocked, 1);
+    }
+    assert.equal(deleted, true);
+    assert.equal(main, 1);
+    assert.equal(await store.first("SELECT 1 FROM inbox WHERE user_id=201 LIMIT 1"), null);
+    assert.ok(await store.first("SELECT 1 FROM inbox WHERE user_id=202 LIMIT 1"));
   } finally { close(); }
 });
 

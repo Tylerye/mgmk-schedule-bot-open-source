@@ -201,8 +201,8 @@ export default {
         const { userId, channel, entry, accept, legacy, lang: requestedLang } = await readJson(request, 512);
         if (!Number.isSafeInteger(userId) || userId <= 0) return json({ ok: false }, 400);
         if (path === "/privacy/delete") {
-          const deleted = await deleteAccount(store, userId, now.getTime(), id => eraseMainAccount(env, id));
-          return json({ deleted }, deleted ? 200 : 409);
+          const deleted = await deleteAccount(store, userId, now.getTime(), id => eraseMainAccount(env, id), Number(env.ADMIN_USER_ID));
+          return json({ deleted }, deleted ? 200 : 202);
         }
         const user = await store.user(userId);
         const lang = user?.language ?? (requestedLang === "en" ? "en" : "ru");
@@ -214,7 +214,7 @@ export default {
         if (!pending) return json({ ok: true, idle: true });
         const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
         if (budget.mode === "stopped") return json({ ok: true, paused: true });
-        const deleted = await deleteAccount(store, pending.user_id, now.getTime(), id => eraseMainAccount(env, id));
+        const deleted = await deleteAccount(store, pending.user_id, now.getTime(), id => eraseMainAccount(env, id), Number(env.ADMIN_USER_ID));
         return json({ ok: true, deleted });
       }
       if (path === "/tick/retention" && env.PERSONAL_PRIVACY_V28 === "true") {
@@ -526,7 +526,7 @@ export default {
   },
   async scheduled(controller, env, context) {
     const tick = new Date(controller.scheduledTime ?? Date.now());
-    if (env.PERSONAL_PRIVACY_V28 === "true" && tick.getUTCMinutes() % 15 === 0)
+    if (env.PERSONAL_PRIVACY_V28 === "true" && tick.getUTCMinutes() % 5 === 0)
       context.waitUntil(internal(env, "/tick/privacy").catch(() => {
         console.warn(JSON.stringify({ event: "personal_privacy_deletion_deferred" }));
       }));

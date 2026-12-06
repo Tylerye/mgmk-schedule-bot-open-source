@@ -96,9 +96,9 @@ export async function eraseAccount() {
   render();
   try {
     const cleared = clearAccountCache();
-    await api("delete", { confirm: true });
+    const outcome = await api("delete", { confirm: true });
     await soon(cleared, 1000);
-    notice = "deleted";
+    if (outcome.deleted) notice = "deleted";
   } catch (error) { fail(error); }
   finally { syncing--; render(); }
 }

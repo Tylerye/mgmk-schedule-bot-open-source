@@ -19,6 +19,7 @@ import { discoverTeacherFiles } from "../src/source/teacher-drive.js";
 import { relayPersonalUpdate, relayPersonalSource } from "./personal-relay.js";
 import { miniAppApi } from "./miniapp-api.js";
 import { deleteMainAccount, privacyEnabled, telegramPrivacy } from "./account-privacy.js";
+import { retainMainInbox } from "./inbox-retention.js";
 
 import { backgroundPolicy } from '../src/background-policy.js';
 
@@ -699,6 +700,9 @@ export default {
   async scheduled(controller, env, context) {
     if (controller.cron === "* * * * *") {
       const tick = new Date(controller.scheduledTime ?? Date.now());
+      if (privacyEnabled(env) && tick.getUTCHours() % 4 === 0 && tick.getUTCMinutes() === 16)
+        context.waitUntil(retainMainInbox(env.DB, tick.getTime()).catch(() =>
+          console.warn(JSON.stringify({ event: "main_inbox_retention_deferred" }))));
       context.waitUntil(dispatchMaintenance(env, tick));
       return;
     }

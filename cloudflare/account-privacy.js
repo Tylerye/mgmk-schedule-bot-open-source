@@ -66,7 +66,8 @@ export async function telegramPrivacy(env, update) {
     return { stop: done?.deleted ? response("editMessageText", { chat_id: from.id, message_id: message.message_id,
       text: en ? "Your data was deleted. Open the Mini App to clear its cache on this phone" : "Твои данные удалены. Открой Mini App, чтобы очистить кеш на этом телефоне" })
       : response("answerCallbackQuery", { callback_query_id: callback.id, show_alert: true,
-        text: en ? "Try deleting again in a minute" : "Попробуй удалить данные еще раз через минуту" }) };
+        text: done ? (en ? "Deletion is still in progress" : "Удаление данных еще идет")
+          : (en ? "Try deleting again in a minute" : "Попробуй удалить данные еще раз через минуту") }) };
   }
   const action = collectPersonalUpdate(update, Number(env.BOT_TOKEN?.split(":", 1)[0]));
   const teacherButton = callback?.data?.startsWith("teacher:");
@@ -100,8 +101,6 @@ export async function deleteMainAccount(database, id) {
       ...["attention_members", "announcement_audience", "recruitment_members"].map(table => [`DELETE FROM ${table} WHERE user_id=?`, actor]),
       ...["attention_requests", "announcement_reminders", "recruitments", "event_reminders"].map(table =>
         [`UPDATE ${table} SET actor_id='0' WHERE actor_id=?`, actor]),
-      ["DELETE FROM telegram_inbox WHERE json_extract(payload,'$.message.from.id')=?", id],
-      ["DELETE FROM telegram_inbox WHERE json_extract(payload,'$.callback_query.from.id')=?", id],
       ["DELETE FROM runtime_locks WHERE name IN (?,?,?)", `ingress:${id}:10`, `ingress:${id}:60`, `ingress:album:${id}:60`],
     ];
     if (teacher) {

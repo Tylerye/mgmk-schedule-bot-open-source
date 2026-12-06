@@ -1,3 +1,5 @@
+import { rowidStart, walkRows } from "../rowid-retention.js";
+
 export const privacyVersion = 1;
 const DAY = 86_400_000;
 
@@ -28,11 +30,13 @@ export async function accountPrivacy(store, id, { now, channel, entry = false, a
 
 const settingNames = ["homework", "miniapp-v17", "rating-20261120-v1", "rating-update-20261123-v1"];
 
-function accountRows(id) {
+function accountRows(id, ownerId) {
   return [
-    ...["inbox", "cards"].map(table => [table, "user_id=?", id]),
+    ["cards", "user_id=?", id],
+    ["inbox", "user_id=? AND status='pending'", id],
+    ["inbox", "user_id=? AND status='uploading'", id],
     ...["jobs", "operations"].map(table => [table, "id>=? AND id<? AND user_id=?", `${id}:`, `${id};`, id]),
-    ["jobs", "user_id=? AND kind='owner_alert'", id],
+    ...(id === ownerId ? [["jobs", "id>=? AND id<? AND user_id=?", "owner:alert:", "owner:alert;", id]] : []),
     ["settings", "key IN (?,?,?,?)", ...settingNames.map(key => `${key}:${id}`)],
     ...["screen-v1", "commands-v1"].map(prefix =>
       ["settings", "key>=? AND key<?", `${prefix}:${id}:`, `${prefix}:${id};`]),
@@ -51,7 +55,7 @@ export function purgeAccountStatements(id) {
 
 export const eraseBatchSize = 64;
 
-export async function deleteAccount(store, id, now, deleteMain) {
+export async function deleteAccount(store, id, now, deleteMain, ownerId) {
   let deleted = false;
   await store.lock(id, now, async (_token, _work, complete) => {
     // Keep a retryable marker if either database is temporarily unavailable.
@@ -61,17 +65,29 @@ export async function deleteAccount(store, id, now, deleteMain) {
         + "ON CONFLICT(user_id) DO UPDATE SET deleting=1 WHERE deleting=0", id, now],
       ["UPDATE users SET paused=1,blocked=1,next_due=NULL WHERE user_id=? AND blocked=0", id],
     ]);
-    await deleteMain(id);
+    const progress = await store.first("SELECT main_erased,inbox_cursor,inbox_swept FROM privacy_accounts WHERE user_id=?", id);
+    if (!progress?.main_erased) {
+      await deleteMain(id);
+      await store.run("UPDATE privacy_accounts SET main_erased=1 WHERE user_id=?", id);
+    }
     // Let a previously admitted upload finish before dropping its reservation.
     // No new upload can reserve a slot after the deletion marker is written.
     if (await store.first("SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>? LIMIT 1",
       id, now - 120000)) return;
-    const targets = accountRows(id);
+    const targets = accountRows(id, ownerId);
     const found = targets.map(([table, where, ...params]) => [`SELECT 1 FROM ${table} WHERE ${where} LIMIT 1`, ...params]);
     const batch = targets.map(([table, where, ...params]) =>
       [`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${where} LIMIT ${eraseBatchSize})`, ...params]);
     // Keep requests small enough for D1 even for accounts with old histories.
     await store.batch(batch);
+    if (!progress?.inbox_swept) {
+      const erased = await walkRows({ all: store.all.bind(store), run: store.run.bind(store) },
+        { table: "inbox", where: "user_id=?", args: [id] },
+        { cursor: progress?.inbox_cursor ?? rowidStart, scanLimit: 256, deleteLimit: eraseBatchSize });
+      await store.run("UPDATE privacy_accounts SET inbox_cursor=?,inbox_swept=? WHERE user_id=?",
+        erased.next, Number(erased.exhausted), id);
+      if (!erased.exhausted) return;
+    }
     if ((await store.batch(found)).some(result => result.results.length)) return;
     await complete(profileRows(id));
     deleted = true;
