@@ -18,6 +18,7 @@ import { collectTeacherUpdate, enqueueTeacherUpdate, teacherMaintenance, storeTe
 import { discoverTeacherFiles } from "../src/source/teacher-drive.js";
 import { relayPersonalUpdate, relayPersonalSource } from "./personal-relay.js";
 import { miniAppApi } from "./miniapp-api.js";
+import { deleteMainAccount, privacyEnabled, telegramPrivacy } from "./account-privacy.js";
 
 import { backgroundPolicy } from '../src/background-policy.js';
 
@@ -203,10 +204,14 @@ async function handleWebhook(request, env, config, logger, context) {
     return json({ ok: true, ignored: true });
   if (Number.isSafeInteger(actor?.id) && actor.id>0 && !update.message?.new_chat_members && !update.message?.left_chat_member
     && !await admitInteractive(env, actor.id, Date.now(), { album: attachment?.mediaGroup })) return json({ ok: true, limited: true });
+  const account = privacyEnabled(env) && env.PERSONAL_ENABLED === "true" ? await telegramPrivacy(env, update) : {};
+  if (account.stop) return account.stop;
+  update = account.update ?? update;
+  const respond = result => result?.ok && account.notice ? account.notice : result;
   const ownerPersonal = env.PERSONAL_ENABLED === "true" && String(actor?.id) === String(config.adminUserId);
   if (ownerPersonal) {
     const personal = await relayPersonalUpdate(env, update, TEACHER_ACCOUNTS);
-    if (personal) return personal;
+    if (personal) return respond(personal);
   }
   if (env.TEACHERS_ENABLED === "true") {
     const teacherEntry = ownerPersonal && /^\/teacher(?:@\w+)?(?:\s|$)/iu.test(update.message?.text ?? "");
@@ -217,12 +222,12 @@ async function handleWebhook(request, env, config, logger, context) {
       await enqueueTeacherUpdate(env.DB, teacherUpdate);
       context.waitUntil(teacherMaintenance(env, config, logger, teacherUpdate.teacherId)
         .catch(error => logger.warn("teacher_update_deferred", { error: error.message })));
-      return json({ ok: true, queued: true });
+      return respond(json({ ok: true, queued: true }));
     }
   }
   if ((update.message?.chat ?? update.callback_query?.message?.chat)?.type === "private") {
     const personal = ownerPersonal ? null : await relayPersonalUpdate(env, update, TEACHER_ACCOUNTS);
-    return personal ?? json({ ok: true, ignored: true });
+    return respond(personal ?? json({ ok: true, ignored: true }));
   }
   const chatId = await configuredChat(env.DB);
   const attention = await collectAttentionUpdate({ update, chatId,
@@ -609,7 +614,7 @@ function nextLiveReconcileAt(state, config, now) {
 export default {
   async fetch(request, env, context) {
     const url = new URL(request.url);
-    if (/^\/app\/api\/(bootstrap|action|media|file|file-link|directory)$/u.test(url.pathname)) {
+    if (/^\/app\/api\/(bootstrap|action|media|file|file-link|directory|consent|delete)$/u.test(url.pathname)) {
       try { return await miniAppApi(request, env, url.pathname.split("/").at(-1)); }
       catch (error) { return json({ ok: false }, error instanceof InputError ? error.status : 503); }
     }
@@ -674,6 +679,14 @@ export default {
       }, failure || stale || teachers?.stale || personal?.ok === false || personal?.degraded ? 503 : 200);
     }
     if (request.method === "POST" && url.pathname === "/telegram/webhook") return await handleWebhook(request, env, config, logger, context);
+    if (url.pathname === "/internal/personal/privacy-delete") {
+      if (request.method !== "POST" || !env.PERSONAL_SHARED_SECRET
+        || request.headers.get("authorization") !== `Bearer ${env.PERSONAL_SHARED_SECRET}`) return json({ ok: false }, 403);
+      const { userId } = await readJson(request, 128);
+      if (!Number.isSafeInteger(userId) || userId <= 0) return json({ ok: false }, 400);
+      const deleted = await deleteMainAccount(env.DB, userId);
+      return json({ deleted }, deleted ? 200 : 409);
+    }
     if (url.pathname.startsWith("/internal/personal/")) return await relayPersonalSource(request, env, url.pathname);
     if (url.pathname.startsWith("/internal/maintenance/")) return await handleMaintenance(request, env, url.pathname, context);
     if (url.pathname.startsWith("/internal/jobs/")) return await handleJobRequest(request, env, url.pathname, context);

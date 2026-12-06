@@ -4,7 +4,7 @@ import { personalFixture } from './helpers/personal-fixture.js';
 import { enqueuePersonalUpdate, processPersonalInbox } from '../src/personal/inbox.js';
 import { deliverUser, diagnosticText } from '../src/personal/delivery.js';
 
-test('homework announcement survives a subscription change and repairs only confirmed sends', async t => {
+test('homework announcement respects pause and repairs only confirmed sends', async t => {
   const f = await personalFixture(); t.after(() => f.close());
   const now = Date.now(), campaign = 'updates-20261124-v14';
   await f.store.run('INSERT INTO users(user_id,paused) VALUES(100,1),(101,0),(102,0),(103,0)');
@@ -31,7 +31,8 @@ test('homework announcement survives a subscription change and repairs only conf
   } };
   for (const [offset,id] of [100,101,102,103].entries())
     await deliverUser(f.store, client, id, { now:new Date(now+offset*2000), mode:'saving' });
-  assert.deepEqual(calls, [['sendMessage',100,undefined],['editMessageText',101,42],['editMessageText',103,42]]);
+  assert.deepEqual(calls, [['editMessageText',101,42],['editMessageText',103,42]]);
+  assert.equal((await f.store.first("SELECT status FROM jobs WHERE id=?", '100:alert:' + campaign)).status, 'cancelled');
   assert.equal((await f.store.first("SELECT status FROM jobs WHERE id=?", '102:alert:theme-' + campaign)).status, 'cancelled');
   assert.equal((await f.store.first("SELECT status FROM jobs WHERE id=?", '103:alert:theme-' + campaign)).status, 'failed');
   assert.deepEqual(JSON.parse((await f.store.first("SELECT result FROM operations WHERE id=?", '101:theme-' + campaign + ':v2')).result), { custom_emoji: true });

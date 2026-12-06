@@ -1,0 +1,79 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { accountPrivacy, deleteAccount, purgeAccountStatements } from "../src/personal/privacy.js";
+import { dormantQuery, maintainPersonalRecords, retentionQueries } from "../src/personal/retention.js";
+import { personalFixture } from "./helpers/personal-fixture.js";
+
+const DAY = 86_400_000;
+const fixture = () => personalFixture([
+  "0005_partial_queue_indexes.sql", "0006_partial_diagnostics_indexes.sql",
+  "0007_inbox_uploading_index.sql", "0008_account_privacy.sql",
+]);
+
+test("consent is explicit and versioned, with one notice per entry surface for existing users", async () => {
+  const { store, close } = await fixture();
+  try {
+    const now = Date.now(), chat = { now, channel: "bot", entry: true };
+    assert.deepEqual(await accountPrivacy(store, 201, chat), { allowed: false, prompt: true });
+    assert.equal(await store.first("SELECT 1 FROM privacy_accounts WHERE user_id=201"), null);
+    assert.equal((await accountPrivacy(store, 201, { ...chat, accept: 1 })).accepted, true);
+    assert.equal((await accountPrivacy(store, 201, { ...chat, now: now + 5000, accept: 1 })).accepted, undefined);
+    assert.equal((await store.first("SELECT consented_at FROM privacy_accounts WHERE user_id=201")).consented_at, now);
+    assert.deepEqual(await accountPrivacy(store, 202, { ...chat, legacy: true }), { allowed: true, prompt: true });
+    assert.deepEqual(await accountPrivacy(store, 202, chat), { allowed: true });
+    assert.deepEqual(await accountPrivacy(store, 202, { ...chat, channel: "app" }), { allowed: true, prompt: true });
+    assert.deepEqual(await accountPrivacy(store, 202, { ...chat, channel: "app" }), { allowed: true });
+  } finally { close(); }
+});
+
+test("retention and account deletion use bounded indexes and preserve unresolved sends", async () => {
+  const { sqlite, store, close } = await fixture();
+  try {
+    const now = Date.now(), old = now - 181 * DAY;
+    const statements = [
+      ...retentionQueries(now).map(([table, key, select, ...params]) =>
+        [`DELETE FROM ${table} WHERE ${key} IN (${select})`, ...params]),
+      [dormantQuery, old, 0, 0, 24],
+      ...purgeAccountStatements(201),
+    ];
+    for (const [sql, ...args] of statements) {
+      const plan = sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...args).map(row => row.detail).join("\n");
+      assert.match(plan, /SEARCH/u, sql + "\n" + plan);
+      assert.doesNotMatch(plan, /SCAN (?:TABLE )?(?:inbox|jobs|operations|cards|users|settings|privacy_accounts)\b/u, plan);
+    }
+    await store.run("INSERT INTO users(user_id,paused) VALUES(201,1),(202,1),(203,0)");
+    await store.run("INSERT INTO privacy_accounts(user_id,last_active_at) VALUES(201,?),(202,?),(203,?)", old, old, old);
+    await store.run("INSERT INTO operations(id,user_id,method,status,started_at) VALUES "
+      + "('202:unfinished',202,'sendMessage','uncertain',?),('202:older',202,'sendMessage','succeeded',?),"
+      + "('203:alert:campaign',203,'sendMessage','succeeded',?),('203:recent',203,'sendMessage','succeeded',?)", old, old, old, now);
+    await store.run("INSERT INTO inbox(update_id,user_id,status,payload,received_at) VALUES (-1,203,'uploading','{}',?),(-2,203,'uploading','{}',?)",
+      now - 2 * 3600000, now);
+    const result = await maintainPersonalRecords(store, { now, enabled: true, dryRun: false });
+    assert.equal(result.uploading, 1);
+    assert.equal(result.operations, 1);
+    assert.equal(result.profiles, 1);
+    assert.deepEqual((await store.all("SELECT user_id FROM users ORDER BY user_id")).map(r => r.user_id), [202, 203]);
+    assert.deepEqual((await store.all("SELECT id FROM operations ORDER BY id")).map(r => r.id),
+      ["202:unfinished", "203:alert:campaign", "203:recent"]);
+  } finally { close(); }
+});
+
+test("a failed cross-database erase stops delivery and can be retried", async () => {
+  const { store, close } = await fixture();
+  try {
+    const now = Date.now();
+    await store.run("INSERT INTO users(user_id,group_id,next_due) VALUES(201,'FIXTURE',0)");
+    await store.setSetting("homework:201", { items: [{ text: "example" }] });
+    await store.setSetting("screen-v1:201:12", "receipt");
+    await store.setSetting("screen-v1:202:12", "another account");
+    await assert.rejects(deleteAccount(store, 201, now, async () => { throw Error("service unavailable"); }), /service unavailable/);
+    assert.equal((await store.user(201)).blocked, 1);
+    assert.deepEqual(await accountPrivacy(store, 201, { now, channel: "app", accept: 1 }), { allowed: false, deleting: true });
+    assert.equal(await deleteAccount(store, 201, now + 5, async id => assert.equal(id, 201)), true);
+    assert.equal(await store.user(201), null);
+    assert.equal(await store.setting("homework:201"), null);
+    assert.equal(await store.setting("screen-v1:201:12"), null);
+    assert.equal(await store.setting("screen-v1:202:12"), "another account");
+    assert.equal(await store.first("SELECT 1 FROM locks WHERE user_id=201"), null);
+  } finally { close(); }
+});

@@ -38,6 +38,75 @@ test("Telegram initData authenticates the signed identity and enforces length an
   }
 });
 
+test("v2.8 gates a first entry and deletes the authenticated account across both Workers", async () => {
+  const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
+  const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
+    PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook",
+    PERSONAL_PRIVACY_V28: "true", WORKER_PUBLIC_ORIGIN: "https://example.invalid", DRIVE_FOLDER_ID: "fixture_schedule_folder" };
+  const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
+    { ...base, name: "main", script: mainScript, bindings, d1Databases: { DB: "legacy" }, serviceBindings: { PERSONAL: "personal" } },
+    { ...base, name: "personal", script: personalScript, bindings, d1Databases: { DB: "personal" }, serviceBindings: { SELF: "personal", LEGACY: "main" } },
+  ] }));
+  try {
+    const [main, personal, db, mainDb] = await Promise.all([mf.getWorker("main"), mf.getWorker("personal"), mf.getD1Database("DB", "personal"), mf.getD1Database("DB", "main")]);
+    await Promise.all([main, personal].map(worker => worker.fetch("http://local/test/mode?mode=all")));
+    for (const [database, dir] of [[db, "personal/migrations"], [mainDb, "migrations"]]) {
+      for (const name of (await readdir(dir)).filter(name => name.endsWith(".sql")).sort()) {
+        const sql = (await readFile(dir + "/" + name, "utf8")).replace(/--[^\n]*/gu, "").replace(/;\s*END;/giu, "__END__;");
+        for (const part of sql.split(";")) if (part.trim()) await database.prepare(part.replaceAll("__END__", "; END;")).run();
+      }
+    }
+    const app = (path, body = {}, id = owner) => main.fetch("http://local/app/api/" + path, { method: "POST",
+      headers: { authorization: signed(id) }, body: JSON.stringify(body) });
+    const webhook = body => main.fetch("http://local/telegram/webhook", { method: "POST",
+      headers: { "x-telegram-bot-api-secret-token": "privacy-test-hook" }, body: JSON.stringify(body) });
+    const chat = id => ({ id, type: "private" });
+    const data = (id, text) => ({ message_id: 7, chat: chat(id), from: { id }, text });
+    const old = 200, other = 300;
+    await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?, 'OLD'),(?, 'OTHER')").bind(old, other).run();
+    const result = await app("bootstrap?v=1");
+    const choice = await result.json();
+    assert.equal(choice.status, "consent");
+    assert.equal(choice.collegeUrl, "https://drive.google.com/drive/folders/fixture_schedule_folder");
+    assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(owner).first(), null);
+    assert.equal(await db.prepare("SELECT 1 FROM privacy_accounts WHERE user_id=?").bind(owner).first(), null);
+    const prompt = await webhook({ update_id: 1, message: data(owner, "/start") }).then(r => r.json());
+    assert.equal(prompt.method, "sendMessage");
+    assert.equal(prompt.reply_markup.inline_keyboard[1][0].callback_data, "privacy:agree:1:start");
+    assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(owner).first(), null);
+    assert.equal((await app("consent", { version: 5 })).status, 409);
+    assert.equal((await app("consent", { version: choice.version })).status, 200);
+    const proof = await db.prepare("SELECT consent_version,consented_at FROM privacy_accounts WHERE user_id=?").bind(owner).first();
+    assert.equal(proof.consent_version, 1);
+    assert.ok(proof.consented_at > 0);
+    const existing = await app("bootstrap?v=1", {}, old).then(r => r.json());
+    assert.equal(existing.existing, true);
+    assert.equal((await app("bootstrap?v=1", {}, old).then(r => r.json())).status, "ready");
+    assert.equal((await db.prepare("SELECT group_id FROM users WHERE user_id=?").bind(old).first()).group_id, "OLD");
+    await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?,'OWNER')").bind(owner).run();
+    await db.prepare("INSERT INTO settings(key,value) VALUES (?, '{}'),(?, '5'),(?, '{}')")
+      .bind(`homework:${owner}`, `rating-20261120-v1:${owner}`, `homework:${other}`).run();
+    await mainDb.prepare("INSERT INTO attention_members(chat_id,user_id,name,active,observed_at) VALUES('group',?,'Example',1,0),('group',?,'Other',1,0)")
+      .bind(String(owner), String(other)).run();
+    assert.equal((await app("delete", { confirm: false })).status, 400);
+    const removed = await app("delete", { confirm: true, userId: other });
+    assert.deepEqual(await removed.json(), { deleted: true });
+    assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(owner).first(), null);
+    assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key=?").bind(`homework:${owner}`).first(), null);
+    assert.ok(await db.prepare("SELECT 1 FROM settings WHERE key=?").bind(`homework:${other}`).first());
+    assert.equal(await mainDb.prepare("SELECT 1 FROM attention_members WHERE user_id=?").bind(String(owner)).first(), null);
+    assert.ok(await mainDb.prepare("SELECT 1 FROM attention_members WHERE user_id=?").bind(String(other)).first());
+    assert.equal((await app("bootstrap?v=1").then(r => r.json())).status, "consent");
+    const confirm = await webhook({ update_id: 2, message: data(old, "/delete") }).then(r => r.json());
+    assert.equal(confirm.reply_markup.inline_keyboard[0][0].callback_data, "privacy:delete");
+    const done = await webhook({ update_id: 3, callback_query: { id: "delete-test", from: { id: old },
+      message: { message_id: 7, chat: chat(old) }, data: "privacy:delete" } }).then(r => r.json());
+    assert.equal(done.method, "editMessageText");
+    assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(old).first(), null);
+  } finally { await mf.dispose(); }
+});
+
 test("owner gets a web_app button and the ordinary menu serializes exactly as before", async () => {
   const config = { PERSONAL_MINIAPP: "owner", ADMIN_USER_ID: String(owner), MINIAPP_URL: appUrl };
   for (const language of ["ru", "en"]) {

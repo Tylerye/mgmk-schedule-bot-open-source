@@ -3,19 +3,24 @@ import { startNav, showShell, hasOverlay, redraw, currentTab, invalidateRoot } f
 import { schedule, followNewDay } from "./screens/schedule.js";
 import { study } from "./screens/study.js";
 import { find, clearDirectory } from "./screens/find.js";
-import { profile } from "./screens/profile.js";
-import { button, LargeTitle } from "./ui.js";
+import { profile, renderLegal } from "./screens/profile.js";
+import { button, Card, LargeTitle, make, Screen } from "./ui.js";
+import { legalWords } from "./legal.js";
+import { forgetPhotos } from "./media.js";
 import { forgetDevicePhotos, pruneDevicePhotos } from "./device-photos.js";
 
 const status = document.querySelector("#status"), progress = document.querySelector("#progress");
 let refreshing = false, foreground = false, notice = "loading", syncing = 0;
 let renderedData, renderedPending, renderedFlash;
+let consent, consentPolicy = false, cacheGeneration = 0;
+const page = new URLSearchParams(location.search);
+const policyOnly = page.get("policy") === "1";
 export const requestId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 const authorization = () => "tma " + initData;
 
 export async function api(route, body, { form, raw } = {}) {
   const started = performance.now();
-  const response = await fetch("./api/" + route + (route === "bootstrap" ? "?v=1" : ""), { method: "POST", cache: "no-store",
+  const response = await fetch("./api/" + route + (route === "bootstrap" ? "?v=1&lang=" + state.lang : ""), { method: "POST", cache: "no-store",
     headers: form ? { authorization: authorization() } : { authorization: authorization(), "content-type": "application/json" },
     body: form ?? JSON.stringify(body ?? {}), signal: AbortSignal.timeout(form ? 90000 : 12000) });
   // The owner's test mode shows where the last request spent its time.
@@ -39,18 +44,63 @@ export function accept(result) {
 }
 export function render() {
   document.documentElement.lang = state.lang;
-  status.textContent = state.flash || words()[notice] || "";
+  const policy = legalWords(state.lang);
+  status.textContent = state.flash || (notice === "deleted" || notice === "deleting" ? policy[notice] : words()[notice]) || "";
   status.hidden = !status.textContent;
   progress.hidden = !(state.pending || foreground || syncing);
   const all = renderedData !== state.data;
   const changed = all || renderedPending !== state.pending || renderedFlash !== state.flash;
   showShell(Boolean(state.data), {all, sheet:changed, paint:changed});
   renderedData = state.data; renderedPending = state.pending; renderedFlash = state.flash;
-  if (!state.data && notice !== "loading" && webApp) {
-    const cover = document.querySelector("#content");
+  if (policyOnly || (!state.data && notice !== "loading" && webApp)) {
+    const host = document.querySelector("#content");
+    const cover = policyOnly || consentPolicy || ["consent", "deleting", "deleted"].includes(notice) ? Screen() : host;
+    if (cover !== host) host.append(cover);
+    if (policyOnly || consentPolicy) {
+      if (consentPolicy) cover.append(button(words().back, "secondary", () => { consentPolicy = false; render(); }));
+      renderLegal(cover, "privacy");
+      return;
+    }
+    if (notice === "consent" && consent) {
+      const actions = make("div", null, "actions");
+      cover.append(LargeTitle(state.lang === "en" ? "About the bot and your data" : "О боте и данных"),
+        Card(...[policy.unofficial, policy.consent, policy.hosting, policy.age,
+          state.lang === "en" ? "You can delete your data in Profile or with /delete" : "Удалить данные можно в Профиле или командой /delete"]
+          .map(line => make("p", line, "doc-line"))), actions);
+      actions.append(button(policy.agree, "primary", acceptPrivacy),
+        button(policy.privacy.title, "secondary", () => { consentPolicy = true; render(); }));
+      if (consent.collegeUrl) actions.append(button(policy.college, "secondary", () => webApp.openLink(consent.collegeUrl)));
+      for (const control of cover.querySelectorAll("button")) control.disabled = Boolean(syncing);
+      return;
+    }
+    if (notice === "deleting") cover.append(button(policy.remove, "secondary", eraseAccount));
     if (notice === "no-group") cover.append(LargeTitle(words().choose));
     cover.append(button(words().close, "primary", () => webApp.close()));
   }
+}
+async function acceptPrivacy() {
+  if (!consent || syncing) return;
+  syncing++; state.flash = ""; render();
+  try {
+    const result = await api("consent", { version: consent.version });
+    consent = null;
+    applyBootstrap(result);
+  } catch (error) { fail(error); }
+  finally { syncing--; render(); }
+}
+
+export async function eraseAccount() {
+  if (syncing || state.pending) return;
+  syncing++;
+  state.data = null; state.flash = ""; consent = null; notice = "deleting";
+  render();
+  try {
+    const cleared = clearAccountCache();
+    await api("delete", { confirm: true });
+    await soon(cleared, 1000);
+    notice = "deleted";
+  } catch (error) { fail(error); }
+  finally { syncing--; render(); }
 }
 export function say(text) { state.flash = text; haptic("error"); render(); }
 export async function refreshAttachmentConflict(onRefresh) {
@@ -168,7 +218,7 @@ async function deviceKey() {
 }
 // A WebView that never answers IndexedDB must not hold the start.
 const soon = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(resolve, ms, null))]);
-const cacheKey = initData && /^\d+$/u.test(viewer) && validAge() ? deviceKey().catch(() => null) : null;
+let cacheKey = !policyOnly && initData && /^\d+$/u.test(viewer) && validAge() ? deviceKey().catch(() => null) : null;
 
 async function loadCache() {
   if (!cacheKey) return null;
@@ -185,30 +235,55 @@ async function loadCache() {
 
 async function saveCache(value) {
   if (!cacheKey) return;
+  const generation = cacheGeneration;
   try {
     const key = await cacheKey;
     if (!key) return;
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const payload = await crypto.subtle.encrypt({ name: "AES-GCM", iv, ...bound() }, key, bytes.encode(JSON.stringify({ at: Date.now(), value })));
+    if (generation !== cacheGeneration) return;
     localStorage.setItem(cacheName, JSON.stringify({ iv: base64(iv), payload: base64(payload) }));
   } catch { /* Storage is optional, including in Telegram Web. */ }
 }
 
 function discardCache() {
+  cacheGeneration++;
   try { localStorage.removeItem(cacheName); } catch { /* Storage is optional. */ }
   void forgetDevicePhotos();
+}
+async function clearAccountCache() {
+  discardCache();
+  clearDirectory();
+  forgetPhotos();
+  const key = cacheKey;
+  cacheKey = null;
+  try {
+    for (const name of Object.keys(localStorage)) {
+      if (name.startsWith("mgmk.split." + viewer + ".") || name.startsWith("mgmk.directory." + viewer + ".")
+        || name.startsWith("mgmk.directory.v2.") || ["mgmk.app.v0","mgmk.app.v1","mgmk.motion","mgmk.demo.now"].includes(name))
+        localStorage.removeItem(name);
+    }
+  } catch { /* Storage is optional. */ }
+  await Promise.all([
+    forgetDevicePhotos(),
+    soon((async () => { await key; await keyStore(store => store.delete("cache")); })().catch(() => {}), 800),
+  ]);
 }
 function applyBootstrap(result) {
   if (result.status === "ready") {
     accept(result); notice = null;
   } else {
     state.data = null; discardCache(); notice = result.status;
+    if (notice === "consent") {
+      consent = result;
+      if (!result.existing) void clearAccountCache();
+    } else if (notice === "deleting" || notice === "no-user") void clearAccountCache();
     state.lang = result.lang === "en" ? "en" : "ru";
   }
 }
 let bootDate, minute, timer, dateRefreshPending = false, paintedDate = today();
 async function refresh(quiet = false, rollover = false) {
-  if (refreshing || state.pending || syncing) return;
+  if (policyOnly || consent || notice === "deleted" || notice === "deleting" || refreshing || state.pending || syncing) return;
   if (!initData || !validAge()) {
     state.data = null; notice = initData ? "reopen" : "test"; render(); return;
   }
@@ -236,10 +311,15 @@ async function refresh(quiet = false, rollover = false) {
 }
 
 startNav({ schedule, study, find, profile });
-webApp?.ready(); webApp?.expand();
-state.data = await loadCache();
-if (state.data) state.lang = state.data.lang;
-void refresh();
+if (policyOnly) {
+  state.lang = page.get("lang") === "en" ? "en" : "ru";
+  notice = null; render();
+} else {
+  webApp?.ready(); webApp?.expand();
+  state.data = await loadCache();
+  if (state.data) state.lang = state.data.lang;
+  void refresh();
+}
 window.addEventListener("online", () => { if (!hasOverlay()) void refresh(); });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") tick(true);

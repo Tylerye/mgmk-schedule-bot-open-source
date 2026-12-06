@@ -1,14 +1,16 @@
 import { state, words, motionLevel, saveMotion, toggleDemo, demoMode, haptic, webApp } from "../model.js";
-import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, showToast } from "../ui.js";
+import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, showToast, confirmAction } from "../ui.js";
 import { back, invalidateRoot, push } from "../nav.js";
-import { act } from "../app.js";
+import { act, eraseAccount } from "../app.js";
 import { groupPicker } from "./find.js";
-import { AUTHOR_CONTACT, legal } from "../legal.js";
+import { AUTHOR_CONTACT, legal, legalWords } from "../legal.js";
 
 // The author is written to in Telegram itself, as with the bot's "Написать автору".
 const writeAuthor = () => {
   const url = "https://t.me/" + AUTHOR_CONTACT;
-  if (webApp?.openTelegramLink) webApp.openTelegramLink(url); else webApp?.openLink?.(url);
+  if (webApp?.openTelegramLink) webApp.openTelegramLink(url);
+  else if (webApp?.openLink) webApp.openLink(url);
+  else location.assign(url);
 };
 
 function BackButton() {
@@ -21,11 +23,16 @@ function BackButton() {
 // changes how the bot and the app behave lives in Settings.
 export function profile(parent) {
   const w = words(), settings = state.data.settings;
+  const copy = legalWords(state.lang);
   const group = locked(ListRow(w.group, groupPicker, state.data.group.label));
   if (!settings) group.disabled = true;
   parent.append(LargeTitle(w.profile), Card(group, ...(settings ? [ListRow(w.settings, () => push(settingsScreen))] : [])));
   parent.append(SectionHeader(w.about), Card(ListRow(w.contact, writeAuthor, w.contactHint),
     ...["privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title, () => push(view => legalScreen(view, kind))))));
+  parent.append(Card(make("p", copy.unofficial, "doc-line"),
+    ...(state.data.privacy ? [locked(button(copy.remove, "danger", async () => {
+      if (await confirmAction(copy.confirm, copy.remove)) await eraseAccount();
+    }))] : [])));
   parent.append(Footnote());
 }
 
@@ -64,8 +71,13 @@ function DocLine(line) {
 }
 
 function legalScreen(parent, kind) {
+  parent.append(BackButton());
+  renderLegal(parent, kind);
+}
+
+export function renderLegal(parent, kind) {
   const text = legal(state.lang, kind);
-  parent.append(BackButton(), LargeTitle(text.title, null, text.updated));
+  parent.append(LargeTitle(text.title, null, text.updated));
   for (const [heading, lines] of text.sections) {
     if (heading) parent.append(SectionHeader(heading));
     parent.append(Card(...lines.map(DocLine)));

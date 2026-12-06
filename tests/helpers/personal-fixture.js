@@ -5,10 +5,10 @@ import { beginDataset, stageSchedules, finishDataset, compactSchedule } from "..
 import { parseAllGroupSchedules } from "../../src/personal/parse.js";
 import { dayKey } from "../../src/dates.js";
 
-export async function personalFixture() {
+export async function personalFixture(extraMigrations = []) {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec(await readFile(new URL("../../personal/migrations/0001_personal.sql", import.meta.url), "utf8"));
-  for (const file of ["0002_security_limits.sql", "0003_security_accounting.sql", "0004_job_retention_index.sql"]) {
+  for (const file of ["0002_security_limits.sql", "0003_security_accounting.sql", "0004_job_retention_index.sql", ...extraMigrations]) {
     sqlite.exec(await readFile(new URL("../../personal/migrations/" + file, import.meta.url), "utf8"));
   }
   const db = { prepare(sql) {
@@ -16,7 +16,7 @@ export async function personalFixture() {
     return { bind(...args) { params = args; return this; },
       all() { const results = s.all(...params); return { results, meta: { rows_read: results.length, rows_written: /^\s*(?:INSERT|UPDATE)/iu.test(sql) ? results.length : 0 } }; },
       run() {
-        if (/^SELECT\b|\bRETURNING token$/iu.test(sql)) return this.all();
+        if (/^SELECT\b|\bRETURNING\b/iu.test(sql)) return this.all();
         const result = s.run(...params); return { meta: { ...result, rows_written: Number(result.changes), rows_read: 1 } };
       } };
   }, async batch(statements) { sqlite.exec("BEGIN"); try { const r = statements.map(s => s.run()); sqlite.exec("COMMIT"); return r; }

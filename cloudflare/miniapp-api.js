@@ -5,6 +5,8 @@ import { attachmentKeyValid, collectHomeworkMedia, mediaKey } from "../src/perso
 import { InputError, readJson } from "./request-json.js";
 import { openUpload } from "./miniapp-upload.js";
 import { attachmentFingerprint, attachmentIndexValid, makeFileLink, verifyFileLink } from "./miniapp-file-link.js";
+import { accountRequest, collegeScheduleUrl, privacyEnabled } from "./account-privacy.js";
+import { privacyVersion } from "../src/personal/privacy.js";
 
 const jsonHeaders = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const fail = status => new Response('{"ok":false}', { status, headers: jsonHeaders });
@@ -66,7 +68,10 @@ async function handle(request, env, route, timing) {
   const linked = route === "file" && request.method === "GET" && url.searchParams.has("signature");
   const proof = linked ? await verifyFileLink(url.searchParams, env.PERSONAL_SHARED_SECRET, owner) : null;
   const id = linked ? (proof ? owner : null) : await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
-  if (!miniAppAllowed(mode, id, env.ADMIN_USER_ID) || (route !== "bootstrap" && String(id) !== String(env.ADMIN_USER_ID))) return fail(403);
+  const accountRoute = route === "consent" || route === "delete";
+  const privacy = privacyEnabled(env);
+  if (accountRoute && !privacy) return fail(404);
+  if (!miniAppAllowed(mode, id, env.ADMIN_USER_ID) || (!accountRoute && route !== "bootstrap" && String(id) !== String(env.ADMIN_USER_ID))) return fail(403);
   if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
   if (!(await env.MINIAPP_USER.limit({ key: String(id) })).success) return fail(429);
   timing.push("auth;dur=" + (Date.now() - started));
@@ -79,7 +84,38 @@ async function handle(request, env, route, timing) {
     if (!response.ok) throw new InputError([400,403,404,409,413,422].includes(response.status) ? response.status : 503, "personal");
     return response;
   };
-  const bootstrap = async v => new Response((await personal("miniapp/bootstrap", { v })).body, { headers: jsonHeaders });
+  if (route === "delete") {
+    const input = await readJson(request, 128);
+    if (input.confirm !== true) return fail(400);
+    const outcome = await accountRequest(env, "delete", { userId: id });
+    return outcome?.deleted ? Response.json({ deleted: true }, { headers: jsonHeaders }) : fail(503);
+  }
+  const account = async (entry, accept) => {
+    const result = await accountRequest(env, "entry", {
+      userId: id, channel: "app", entry, accept, lang: url.searchParams.get("lang"),
+    });
+    if (!result) throw new InputError(503, "privacy");
+    return result;
+  };
+  const bootstrap = async v => {
+    const result = await personal("miniapp/bootstrap", { v });
+    return privacy ? Response.json({ ...await result.json(), privacy: true }, { headers: jsonHeaders })
+      : new Response(result.body, { headers: jsonHeaders });
+  };
+  if (route === "consent") {
+    const input = await readJson(request, 128);
+    if (input.version !== privacyVersion) return fail(409);
+    if (!(await account(false, input.version)).allowed) return fail(409);
+    return bootstrap(1);
+  }
+  if (privacy) {
+    const result = await account(route === "bootstrap");
+    if (route === "bootstrap" && (result.prompt || !result.allowed)) {
+      return Response.json({ ok: true, status: result.deleting ? "deleting" : "consent", lang: result.lang,
+        version: privacyVersion, existing: result.allowed, collegeUrl: collegeScheduleUrl(env) }, { headers: jsonHeaders });
+    }
+    if (!result.allowed) return fail(403);
+  }
   if (route === "bootstrap") return bootstrap(url.searchParams.get("v") === "1" ? 1 : 0);
   if (route === "media") {
     const length = Number(request.headers.get("content-length"));
@@ -93,7 +129,7 @@ async function handle(request, env, route, timing) {
       const type = uploadType({ ...file, size: input.estimated === null ? 1 : Math.max(1,input.estimated-2) });
       const update_id = await appUpdateId(id, input.requestId);
       if (!type || !itemIdValid(itemId) || !update_id || !uploadMatchesType(file,input.sample)) return fail(400);
-      const admission = await (await personal("miniapp/upload", { itemId, type, update_id })).json();
+      const admission = await (await personal("miniapp/upload", { itemId, type, update_id, requirePrivacy: privacy })).json();
       if (admission.complete) return bootstrap(1);
       const photo = type === "p";
       const upload = input.body(String(id), photo ? "photo" : "document", admission.caption, (photo ? 10 : 20) * MiB);
@@ -113,7 +149,7 @@ async function handle(request, env, route, timing) {
       }
       const result = message && collectHomeworkMedia(message);
       if (!result || result.media.t !== type) return fail(502);
-      await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media });
+      await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media, requirePrivacy: privacy });
       return bootstrap(1);
     } finally { void input.cancel(); }
   }
@@ -154,6 +190,6 @@ async function handle(request, env, route, timing) {
   }
   const action = appAction(input), update_id = await appUpdateId(id, input.requestId);
   if (!action || !update_id) return fail(400);
-  await personal("inbox", { ...action, update_id, source: "miniapp" });
+  await personal("inbox", { ...action, update_id, source: "miniapp", requirePrivacy: privacy });
   return bootstrap(1);
 }

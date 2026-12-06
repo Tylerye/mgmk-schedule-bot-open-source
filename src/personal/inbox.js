@@ -27,9 +27,11 @@ export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
     + "WHERE NOT EXISTS(SELECT 1 FROM inbox WHERE update_id=?) "
     + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE status='pending' LIMIT 1 OFFSET 499) "
     + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='pending' LIMIT 1 OFFSET 4) "
-    + "AND (SELECT rows FROM security_storage_counts WHERE name='inbox')<100000" + activeDraft,
+    + "AND (SELECT rows FROM security_storage_counts WHERE name='inbox')<100000" + activeDraft
+    + (update.requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0)" : ""),
   update.update_id, update.userId, JSON.stringify(update), now, update.update_id, update.userId,
-  ...(awaitingText ? [update.userId, `homework:${update.userId}`, expiry, now] : []));
+  ...(awaitingText ? [update.userId, `homework:${update.userId}`, expiry, now] : []),
+  ...(update.requirePrivacy ? [update.userId] : []));
   // D1 includes the storage-counter trigger in changes (normally 2).
   // A duplicate changes no rows; trigger writes must not defer a new tap.
   return Number(inserted.meta?.changes ?? 0) > 0;
@@ -47,6 +49,9 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     const app = update.source === "miniapp";
     const reject = (status = "rejected") => store.run("UPDATE inbox SET status=?,payload='{}',completed_at=? WHERE update_id=?",
       status, now.getTime(), row.update_id);
+    if (update.requirePrivacy && !await store.first("SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0", row.user_id)) {
+      await reject(); return;
+    }
     if (app && (!user || user.blocked || !user.group_id)) { await reject(); return; }
     if (!user) {
       await store.run("INSERT OR IGNORE INTO users(user_id) VALUES(?)", row.user_id);

@@ -19,6 +19,8 @@ import { directoryView } from "../src/personal/miniapp-directory.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
 import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
+import { accountPrivacy, deleteAccount } from "../src/personal/privacy.js";
+import { maintainPersonalRecords } from "../src/personal/retention.js";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const logger = { info() {}, warn() {}, error() {} }; // Do not log user payloads.
@@ -39,6 +41,14 @@ async function internal(env, path) {
   const r = await env.SELF.fetch(`https://personal.internal${path}`, { method: "POST", headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}` }, body: "{}" });
   if (!r.ok) throw new Error(`Personal lane failed: ${r.status}`);
   return r.json();
+}
+async function eraseMainAccount(env, userId) {
+  if (!env.LEGACY) throw new Error("Main service unavailable");
+  const result = await env.LEGACY.fetch("https://legacy.internal/internal/personal/privacy-delete", {
+    method: "POST", headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}`, "content-type": "application/json" },
+    body: JSON.stringify({ userId }),
+  });
+  if (!result.ok || !(await result.json()).deleted) throw new Error("Main deletion deferred");
 }
 async function kick(env, { inbox = true, delivery = true, due = false, fanout = false, deadline = Date.now() + FINISH_PUMP_MS } = {}) {
   // Bounded orchestration: each inbox/user runs in a separate HTTP invocation
@@ -187,6 +197,32 @@ export default {
     const now = new Date();
     let started = false;
     try {
+      if (path === "/privacy/entry" || path === "/privacy/delete") {
+        const { userId, channel, entry, accept, legacy, lang: requestedLang } = await readJson(request, 512);
+        if (!Number.isSafeInteger(userId) || userId <= 0) return json({ ok: false }, 400);
+        if (path === "/privacy/delete") {
+          const deleted = await deleteAccount(store, userId, now.getTime(), id => eraseMainAccount(env, id));
+          return json({ deleted }, deleted ? 200 : 409);
+        }
+        const user = await store.user(userId);
+        const lang = user?.language ?? (requestedLang === "en" ? "en" : "ru");
+        const result = await accountPrivacy(store, userId, { now: now.getTime(), channel, entry, accept, legacy: legacy || Boolean(user) });
+        return json({ ...result, lang });
+      }
+      if (path === "/tick/privacy" && env.PERSONAL_PRIVACY_V28 === "true") {
+        const pending = await store.first("SELECT user_id FROM privacy_accounts WHERE deleting=1 ORDER BY user_id LIMIT 1");
+        if (!pending) return json({ ok: true, idle: true });
+        const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
+        if (budget.mode === "stopped") return json({ ok: true, paused: true });
+        const deleted = await deleteAccount(store, pending.user_id, now.getTime(), id => eraseMainAccount(env, id));
+        return json({ ok: true, deleted });
+      }
+      if (path === "/tick/retention" && env.PERSONAL_PRIVACY_V28 === "true") {
+        const budget = await store.budget(now, 1, { lane: "background" }); started = true;
+        if (budget.mode !== "normal") return json({ ok: true, paused: true });
+        const result = await maintainPersonalRecords(store, { now: now.getTime(), enabled: true, dryRun: false, ownerId: Number(env.ADMIN_USER_ID) });
+        return json({ ok: true, ...result });
+      }
       if (["/miniapp/bootstrap", "/miniapp/directory", "/miniapp/file", "/miniapp/upload", "/miniapp/upload-rejected"].includes(path)) {
         const mode = miniAppMode(env.PERSONAL_MINIAPP);
         if (mode === "off") return json({ ok: false }, 404);
@@ -233,8 +269,10 @@ export default {
           const reservationId = crypto.randomUUID();
           const reservation = await store.run("INSERT OR IGNORE INTO inbox(update_id,user_id,status,payload,received_at,completed_at) "
             + "SELECT ?,?,'uploading',?,?,? WHERE (SELECT rows FROM security_storage_counts WHERE name='inbox')<100000 "
-            + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>?)",
-            input.update_id, userId, JSON.stringify({ id: Number(item.id), reservationId }), now.getTime(), now.getTime(), userId, now.getTime()-120000);
+            + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>?)"
+            + (input.requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0)" : ""),
+            input.update_id, userId, JSON.stringify({ id: Number(item.id), reservationId }), now.getTime(), now.getTime(), userId, now.getTime()-120000,
+            ...(input.requirePrivacy ? [userId] : []));
           if (!reservation.meta.changes) return json({ ok: false }, 409);
           const caption = item.media?.length ? "" : homeworkMediaCaption(item, user);
           return json({ caption, reservationId });
@@ -487,7 +525,16 @@ export default {
     } finally { if (started) await store.flushBudget(now); }
   },
   async scheduled(controller, env, context) {
-    if (!backgroundPolicy(new Date(controller.scheduledTime ?? Date.now())).run) return;
+    const tick = new Date(controller.scheduledTime ?? Date.now());
+    if (env.PERSONAL_PRIVACY_V28 === "true" && tick.getUTCMinutes() % 15 === 0)
+      context.waitUntil(internal(env, "/tick/privacy").catch(() => {
+        console.warn(JSON.stringify({ event: "personal_privacy_deletion_deferred" }));
+      }));
+    if (env.PERSONAL_PRIVACY_V28 === "true" && tick.getUTCHours() % 4 === 0 && tick.getUTCMinutes() === 15)
+      context.waitUntil(internal(env, "/tick/retention").catch(() => {
+        console.warn(JSON.stringify({ event: "personal_retention_lane_error" }));
+      }));
+    if (!backgroundPolicy(tick).run) return;
     // A delayed trigger still gets the previous recovery window. On-time
     // triggers can use most of the minute without adding another lease.
     const deadline = Math.max((controller.scheduledTime ?? Date.now()) + CRON_PUMP_MS, Date.now() + FINISH_PUMP_MS);

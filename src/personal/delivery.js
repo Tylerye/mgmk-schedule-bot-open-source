@@ -276,6 +276,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const job = catchUp ? await store.pendingJob(id, now.getTime(), jobMode) : work.job;
     if (!job) return;
     const payload = JSON.parse(job.payload);
+    if (job.kind === "alert" && payload.manual && !user.paused && await store.first(
+      "SELECT 1 FROM inbox WHERE user_id=? AND status='pending' AND json_extract(payload,'$.action')='pause' LIMIT 1", id)) return;
     const miniAppReminder = job.kind === 'alert' && job.date === miniAppReminderCampaign;
     const miniAppPoll = miniAppReminder || (job.kind === 'alert' && job.date === miniAppCampaign);
     if (miniAppReminder && (user.paused || await store.first(
@@ -287,7 +289,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     if (miniAppPoll) Object.assign(payload, miniAppNotice(user.language, undefined, { reminder: miniAppReminder }));
     const homeworkNotice = job.kind === "alert" && payload.manual === true && [homeworkCampaign, homeworkThemeJob].includes(job.date);
     const oldGroupUnpin = job.kind === "unpin" && payload.groupChange === true;
-    if ((oldGroupUnpin && user.pin_message_id === payload.messageId)
+    if ((user.paused && job.kind === "alert") || (oldGroupUnpin && user.pin_message_id === payload.messageId)
       || (job.epoch !== user.epoch && !oldGroupUnpin && !["rating-response", "owner_alert"].includes(job.kind) && !homeworkNotice && !(job.kind === "alert" && [miniAppCampaign, "rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !payload.manual)) { await finishJob(store, job, "cancelled"); return; }
     if (mode === "stopped" || (mode !== "normal" && !payload.manual)) return;
     const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply' || job.kind === 'rating-response' || job.date === surveyFormatJob, strictTheme: homeworkNotice, checkCardTheme, clock });

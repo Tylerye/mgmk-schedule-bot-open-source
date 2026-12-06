@@ -3,6 +3,7 @@ import { make, button, confirmAction, icon } from "./ui.js";
 import { modalLayer, overlay } from "./nav.js";
 import { accept, act, api, fail, refreshAttachmentConflict, render, requestId, say, settled } from "./app.js";
 import { devicePhoto, keepPhoto } from "./device-photos.js";
+import { legalWords } from "./legal.js";
 
 export function pickFiles(kind, multiple, onPick) {
   const input = make("input");
@@ -103,6 +104,7 @@ export function attachments(item, busy) {
   };
   add(words().addPhoto, "p", limits.p - photos);
   add(words().addFile, "d", limits.d - files);
+  if ([...row.children].some(control => !control.disabled)) box.append(make("p", legalWords(state.lang).rules, "card-note"));
   box.append(row);
   return box;
 }
@@ -228,7 +230,7 @@ export async function uploadAll(item, entries) {
 
 // Photo viewer: full screen, swipe sideways, swipe down or ✕ / Back to close.
 export function forgetPhotos(item) {
-  for (const [key, entry] of photoUrls) if (entry.item === item.id) {
+  for (const [key, entry] of photoUrls) if (!item || entry.item === item.id) {
     photoUrls.delete(key);
     entry.promise.then(value => { if (value) URL.revokeObjectURL(value); }).catch(() => {});
   }

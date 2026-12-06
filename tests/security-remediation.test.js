@@ -54,13 +54,13 @@ test('bounded source reads cancel stalled bodies instead of waiting indefinitely
 test('retention is opt-in, bounded and never removes receipts or uncertain work; job revisions never repeat',async()=>{
  const {personalFixture}=await import('./helpers/personal-fixture.js');
  const {maintainPersonalRecords}=await import('../src/personal/retention.js');
- const f=await personalFixture();try{
+ const f=await personalFixture(["0008_account_privacy.sql"]);try{
   const now=Date.now();await f.store.run('INSERT INTO users(user_id) VALUES(101)');
   const user=await f.store.user(101);
   await f.store.enqueue(user,'commands','ru');
   const first=await f.store.first('SELECT revision FROM jobs');
   await f.store.run("UPDATE jobs SET status='done',completed_at=?",now-40*86400000);
-  await f.store.run("INSERT INTO operations(id,user_id,method,status,result,started_at) VALUES('receipt',101,'sendMessage','succeeded',?,0)",JSON.stringify({message_id:7}));
+  await f.store.run("INSERT INTO operations(id,user_id,method,status,result,started_at) VALUES('101:alert:release:receipt',101,'sendMessage','succeeded',?,0)",JSON.stringify({message_id:7}));
   await f.store.run("INSERT INTO operations(id,user_id,method,status,started_at) VALUES('uncertain',101,'sendMessage','uncertain',0)");
   const before=await maintainPersonalRecords(f.store,{now});assert.equal(before.applied,false);
   assert.equal((await f.store.first('SELECT COUNT(*) n FROM jobs')).n,1);

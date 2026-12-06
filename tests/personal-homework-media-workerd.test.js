@@ -237,7 +237,8 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
       assert.equal((await state()).afterLesson, mode);
     }
     matrix.settings = costs(beforeSettings, await readCosts());
-    assert.ok(matrix.settings.personal <= 75, JSON.stringify(matrix.settings));
+    // One new user index entry per incoming update makes erasure an index lookup.
+    assert.ok(matrix.settings.personal <= 78, JSON.stringify(matrix.settings));
     await gate();
     const beforeMove = await readCosts(), moveCalls = calls.length;
     await tap("hw:move:" + big.id);
@@ -263,7 +264,7 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     assert.deepEqual(sentCaptions.slice(1), Array(19).fill(undefined));
     matrix.view = costs(beforeView, await readCosts());
     statementCosts.view = breakdown(beforeView, await readCosts());
-    assert.ok(matrix.view.main <= 3 && matrix.view.personal <= 30, JSON.stringify(matrix.view));
+    assert.ok(matrix.view.main <= 3 && matrix.view.personal <= 33, JSON.stringify(matrix.view));
     await gate();
     transientSend = true;
     const retryStart = calls.length;
