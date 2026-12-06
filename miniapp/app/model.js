@@ -175,6 +175,8 @@ const languages = {
     nextPhoto: "Следующее фото",
     settings: "Настройки",
     about: "О приложении",
+    contact: "Написать автору",
+    contactHint: "идея или ошибка",
   },
   en: {
     schedule: "Timetable",
@@ -319,6 +321,8 @@ const languages = {
     nextPhoto: "Next photo",
     settings: "Settings",
     about: "About",
+    contact: "Message the author",
+    contactHint: "idea or bug",
   },
 };
 

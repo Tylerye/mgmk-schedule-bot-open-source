@@ -80,7 +80,7 @@ function openDetail(key, item) {
     backButton.append(icon("back"), make("span", words().back));
     tools.append(backButton, star);
     parent.append(tools);
-    painted = make("div"); parent.append(painted); show();
+    painted = make("div", null, "day-host"); parent.append(painted); show();
   }
   function show() {
     if (!painted) return;

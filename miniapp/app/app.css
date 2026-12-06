@@ -68,6 +68,7 @@ img,nav { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none
 .footnote .timing { font-size:11px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
 .doc-line { padding:var(--s2) 0; font-size:15px; line-height:1.45 }
 .doc-line + .doc-line { border-top:1px solid var(--line) }
+.inline-link { display:inline; color:var(--link); font-weight:600; touch-action:manipulation }
 
 /* Buttons */
 .primary,.secondary,.danger { display:inline-flex; align-items:center; justify-content:center; gap:var(--s2); min-height:44px; padding:0 var(--s4); border-radius:var(--r-m); font-weight:600 }
@@ -142,9 +143,10 @@ textarea:focus { border-color:var(--accent); outline:none }
 #island button { z-index:1; display:grid; justify-items:center; gap:2px; padding:7px 0 6px; font-size:11px; font-weight:600; line-height:1.15; color:var(--hint); transition:color 160ms }
 #island button[aria-current] { color:var(--link) }
 #island svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; pointer-events:none }
-.glider { position:absolute; left:0; top:0; bottom:0; width:calc(100% / var(--tabs)); border-radius:20px; background:var(--tint); transition:scale 160ms var(--ease); will-change:transform; backface-visibility:hidden }
-/* While held, the glider lifts a little and the label under the finger lights up */
-.dragging .glider { scale:1.04 }
+.glider { position:absolute; left:0; top:0; bottom:0; width:calc(100% / var(--tabs)); border-radius:20px; background:var(--tint); transition:transform 260ms var(--ease); will-change:transform; backface-visibility:hidden }
+.rich .glider { transition:transform 380ms cubic-bezier(.3,1.3,.5,1) }
+.dragging .glider { transition:none }
+/* While held, the label under the finger lights up */
 #island.dragging button[aria-current]:not(.under) { color:var(--hint) }
 #island button.under { color:var(--link) }
 .keyboard #island { visibility:hidden }
@@ -178,6 +180,10 @@ textarea:focus { border-color:var(--accent); outline:none }
 .rich .wave-fill svg { animation-duration:1.4s }
 /* The day view fills the screen, so the empty space under a short day swipes too */
 .day-view { display:flex; flex-direction:column; min-height:100% }
+/* In Search the day sits under the back button: the rest of the screen is its swipe area */
+.screen:has(> .day-host) { display:flex; flex-direction:column }
+.day-host { flex:1 0 auto; display:flex; flex-direction:column }
+.day-host > .day-view { flex:1 0 auto; min-height:0 }
 .day-pager { position:relative; flex:1 0 auto; overflow:hidden; touch-action:pan-y }
 .week-strip { touch-action:pan-y }
 .swipe-hint { display:flex; align-items:center; justify-content:center; gap:var(--s2); width:100%; min-height:36px; border-radius:var(--r-full); background:var(--fill); color:var(--hint); font-size:13px; font-weight:600 }

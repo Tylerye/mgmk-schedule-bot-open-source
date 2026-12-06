@@ -1,9 +1,15 @@
-import { state, words, motionLevel, saveMotion, toggleDemo, demoMode, haptic } from "../model.js";
+import { state, words, motionLevel, saveMotion, toggleDemo, demoMode, haptic, webApp } from "../model.js";
 import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, showToast } from "../ui.js";
 import { back, invalidateRoot, push } from "../nav.js";
 import { act } from "../app.js";
 import { groupPicker } from "./find.js";
-import { legal } from "../legal.js";
+import { AUTHOR_CONTACT, legal } from "../legal.js";
+
+// The author is written to in Telegram itself, as with the bot's "Написать автору".
+const writeAuthor = () => {
+  const url = "https://t.me/" + AUTHOR_CONTACT;
+  if (webApp?.openTelegramLink) webApp.openTelegramLink(url); else webApp?.openLink?.(url);
+};
 
 function BackButton() {
   const el = button(null, "back", back);
@@ -18,7 +24,8 @@ export function profile(parent) {
   const group = locked(ListRow(w.group, groupPicker, state.data.group.label));
   if (!settings) group.disabled = true;
   parent.append(LargeTitle(w.profile), Card(group, ...(settings ? [ListRow(w.settings, () => push(settingsScreen))] : [])));
-  parent.append(SectionHeader(w.about), Card(...["privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title, () => push(view => legalScreen(view, kind))))));
+  parent.append(SectionHeader(w.about), Card(ListRow(w.contact, writeAuthor, w.contactHint),
+    ...["privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title, () => push(view => legalScreen(view, kind))))));
   parent.append(Footnote());
 }
 
@@ -48,12 +55,20 @@ function settingsScreen(parent) {
     motion);
 }
 
+// The author's @username in a line opens the chat with them.
+function DocLine(line) {
+  const p = make("p", null, "doc-line"), mention = "@" + AUTHOR_CONTACT, at = line.indexOf(mention);
+  if (at < 0) { p.textContent = line; return p; }
+  p.append(line.slice(0, at), button(mention, "inline-link", writeAuthor), line.slice(at + mention.length));
+  return p;
+}
+
 function legalScreen(parent, kind) {
   const text = legal(state.lang, kind);
   parent.append(BackButton(), LargeTitle(text.title, null, text.updated));
   for (const [heading, lines] of text.sections) {
     if (heading) parent.append(SectionHeader(heading));
-    parent.append(Card(...lines.map(line => make("p", line, "doc-line"))));
+    parent.append(Card(...lines.map(DocLine)));
   }
 }
 

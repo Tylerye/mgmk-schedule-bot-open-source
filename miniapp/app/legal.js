@@ -1,7 +1,7 @@
 // Privacy policy and terms of the bot and the app. They repeat the facts of
 // "О боте и данных" in the bot; change both together.
 // The same author contact as AUTHOR_USERNAME in src/personal/view.js.
-const AUTHOR_CONTACT = "your_username";
+export const AUTHOR_CONTACT = "your_username";
 
 const ru = {
   privacy: {
