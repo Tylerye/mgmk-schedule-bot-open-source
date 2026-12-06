@@ -1,7 +1,7 @@
 import { state, words, findTask, today, nowTime, fold, dateLabel, haptic } from "../model.js";
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
-import { act, actSeries, render, requestId, say } from "../app.js";
+import { act, actSeries, refreshAttachmentConflict, render, requestId, say } from "../app.js";
 import { attachments, draftThumb, forgetPhotos, pickFiles, storedPhoto, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
 
@@ -116,9 +116,13 @@ function subjectStep(parent, draft, choose) {
 export function editTask(id) {
   const item = findTask(id), w = words();
   // Every change, attachments included, stays in the draft until "Save".
-  const draft = { subject: null, stage: item ? "task" : "subject", date: item?.date ?? "", text: item?.text ?? "", files: [], drop: new Set(), query: "", ids: new Map() };
+  const draft = { subject: null, stage: item ? "task" : "subject", date: item?.date ?? "", text: item?.text ?? "", files: [], drop: new Map(), query: "", ids: new Map() };
   let body;
   state.flash = "";
+  function clearRemovalMarks() {
+    draft.drop.clear();
+    for (const id of draft.ids.keys()) if (id.startsWith('["hw:dropmedia:')) draft.ids.delete(id);
+  }
   function repaint() { body.replaceChildren(); draw(body); }
   function draw(parent) {
     if (draft.stage === "subject") {
@@ -171,20 +175,21 @@ export function editTask(id) {
     };
     if (!item) steps.push(once({ action:"hw:add", subject:draft.subject.key, date:draft.date || null, text:value }));
     else {
+      if ([...draft.drop.values()].some(key => !key)) return refreshAttachmentConflict(clearRemovalMarks);
       if (value !== current.text) steps.push(once({ action:"hw:set", id:item.id, text:value }));
       if (draft.date && draft.date !== current.date) steps.push(once({ action:"hw:move:" + item.id + ":" + draft.date }));
       // The server renumbers attachments after each removal. Going from the end
       // keeps the lower marks valid, and a confirmed removal leaves the draft,
       // so a retry never reuses a number that now points at a kept file.
-      for (const index of [...draft.drop].sort((a,b) => b - a))
-        steps.push({ ...once({ action:"hw:dropmedia:" + item.id + ":" + index }), applied: () => { draft.drop.delete(index); forgetPhotos(item); } });
+      for (const [index, key] of [...draft.drop].sort(([a],[b]) => b - a))
+        steps.push({ ...once({ action:"hw:dropmedia:" + item.id + ":" + index + ":" + key }), applied: () => { draft.drop.delete(index); forgetPhotos(item); } });
     }
     await actSeries(steps, async () => {
       const saved = item ? findTask(id) : state.data.homework.find(t => !before.has(t.id));
       closeSheet(true);
       if (saved && !item) openTask(saved.id);
       if (saved && draft.files.length) await uploadAll(saved, draft.files);
-    });
+    }, { onConflict: clearRemovalMarks });
   }
   Sheet(item ? w.edit : w.newTask, parent => {
     body = make("div", null, "editor"); draw(body); parent.append(body);
@@ -205,9 +210,9 @@ function draftMedia(item, draft, repaint) {
     return row;
   };
   let previews = 0;
-  const kept = (item?.media ?? []).filter(file => !draft.drop.has(file.index));
+  const kept = (item?.media ?? []).filter(file => !draft.drop.has(file.index) || draft.drop.get(file.index) !== file.key);
   for (const file of kept) {
-    const remove = change(() => draft.drop.add(file.index));
+    const remove = change(() => draft.drop.set(file.index, file.key));
     if (file.type === "photo") grid.append(draftThumb(storedPhoto(item, file.index, previews++ < 4), w.addPhoto, remove));
     else grid.append(fileRow(file.name ?? w.files(1), remove));
   }

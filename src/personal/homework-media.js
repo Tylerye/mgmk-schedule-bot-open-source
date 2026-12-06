@@ -7,6 +7,17 @@ export function homeworkMediaAllowed(mode, id, ownerId) {
 
 export const mediaKey = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,512}$/u.test(value);
 export const mediaGroupKey = value => typeof value === "string" && /^[0-9A-Za-z_-]{1,64}$/u.test(value);
+export const attachmentKeyValid = value => typeof value === "string" && /^[a-f0-9]{24}$/u.test(value);
+
+const utf8 = new TextEncoder();
+export async function homeworkAttachmentKey(file) {
+  const kind = file.t === "p" ? "photo" : "document";
+  const unique = mediaKey(file.u);
+  // Keep the existing photo cache keys. Older stored files may only have file_id.
+  const source = `mgmk-${kind}${unique ? "" : "-legacy"}:${unique ? file.u : file.id}`;
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(source)));
+  return Array.from(hash.subarray(0, 12), byte => byte.toString(16).padStart(2, "0")).join("");
+}
 
 export function validHomeworkMedia({ media, mediaGroup, caption }) {
   return media && typeof media === "object" && (media.t === "p" || media.t === "d")

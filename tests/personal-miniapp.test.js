@@ -231,11 +231,29 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.equal(await verifyFileLink(signedUrl.searchParams, shared, 200, now), null);
 
   seed.media = [{ t: "p", id: "one", u: "1" }, { t: "d", id: "two", u: "2", n: "task.pdf" }];
-  const dropped = await pair("hw:dropmedia", () => chat("hw:clearmedia:11"), () => action("hw:dropmedia:11:0"));
-  assert.deepEqual(dropped.homework[0].media, [{ type: "file", name: "task.pdf", index: 0 }]);
-  assert.equal((await action("hw:dropmedia:11:1")).status, 422);
+  await reset();
+  const [firstPhoto, document] = (await ok(await api("bootstrap?v=1", {}))).homework[0].media;
+  assert.match(firstPhoto.key, /^[a-f0-9]{24}$/u);
+  assert.match(document.key, /^[a-f0-9]{24}$/u);
+  assert.notEqual(firstPhoto.key, document.key);
+  const dropFirst = "hw:dropmedia:11:0:" + firstPhoto.key;
+  const remaining = [{ ...document, index: 0 }];
+  const dropped = await pair("hw:dropmedia", () => chat("hw:clearmedia:11"), () => action(dropFirst));
+  assert.deepEqual(dropped.homework[0].media, remaining);
+  assert.equal((await action("hw:dropmedia:11:0")).status, 400);
+  assert.equal((await action("hw:dropmedia:11:0:bad-key")).status, 400);
+
+  await reset();
+  await ok(await chat("hw:dropmedia:11:0"));
+  const homeworkAfterChat = await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value");
+  assert.equal((await action(dropFirst, {}, "request_stale_attachment")).status, 409);
+  assert.equal((await action(dropFirst, {}, "request_stale_attachment")).status, 409);
+  assert.equal((await api("file-link", { itemId: 11, index: 0, key: firstPhoto.key })).status, 409);
+  assert.equal(await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value"), homeworkAfterChat);
+  assert.deepEqual((await ok(await api("bootstrap?v=1", {}))).homework[0].media, remaining);
+  assert.deepEqual((await ok(await action("hw:dropmedia:11:0:" + document.key))).homework[0].media, []);
   await storeHomework({ items: [{ ...seed, text: "", media: seed.media.slice(0, 1) }] });
-  assert.equal((await action("hw:dropmedia:11:0")).status, 422);
+  assert.equal((await action(dropFirst)).status, 422);
   seed.media = [];
   await reset();
   uploadMode.value = "rejected";

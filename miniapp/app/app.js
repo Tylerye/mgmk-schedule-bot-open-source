@@ -5,7 +5,7 @@ import { study } from "./screens/study.js";
 import { find, clearDirectory } from "./screens/find.js";
 import { profile } from "./screens/profile.js";
 import { button, LargeTitle } from "./ui.js";
-import { forgetDevicePhotos, pruneDevicePhotos } from "./media.js";
+import { forgetDevicePhotos, pruneDevicePhotos } from "./device-photos.js";
 
 const status = document.querySelector("#status"), progress = document.querySelector("#progress");
 let refreshing = false, foreground = false, notice = "loading", syncing = 0;
@@ -53,6 +53,21 @@ export function render() {
   }
 }
 export function say(text) { state.flash = text; haptic("error"); render(); }
+export async function refreshAttachmentConflict(onRefresh) {
+  const before = state.data;
+  try {
+    const result = await api("bootstrap");
+    if (state.data === before) {
+      applyBootstrap(result);
+      onRefresh?.();
+    }
+  } catch (error) {
+    if (state.data === before && [403,404].includes(error?.status)) {
+      state.data = null; discardCache(); notice = "test";
+    }
+  }
+  say(words().retry);
+}
 export function fail(error, { badRequest = words().failed, conflict = words().retry } = {}) {
   const status = error?.status;
   state.flash = status === 413 ? words().tooBig : status === 400 ? badRequest : status === 409 ? conflict
@@ -96,6 +111,7 @@ export async function actSeries(steps, done, options) {
   state.flash = null;
   render();
   let ok = false;
+  let action;
   await exclusive(async () => {
     try {
       // Each confirmed step is reported at once, so a caller can resume a
@@ -103,12 +119,16 @@ export async function actSeries(steps, done, options) {
       for (const { applied, ...step } of steps) {
         // A step may bring its own requestId, kept across retries, so a reply
         // lost on the way never applies the same change twice.
+        action = step.action;
         accept(await api("action", { requestId: requestId(), ...step }));
         applied?.();
       }
       haptic("success");
       ok = true;
-    } catch (error) { fail(error, options); }
+    } catch (error) {
+      if (error?.status === 409 && action?.startsWith("hw:dropmedia:")) await refreshAttachmentConflict(options?.onConflict);
+      else fail(error, options);
+    }
     finally { state.pending = null; }
   });
   if (ok) await done?.();
@@ -178,6 +198,14 @@ function discardCache() {
   try { localStorage.removeItem(cacheName); } catch { /* Storage is optional. */ }
   void forgetDevicePhotos();
 }
+function applyBootstrap(result) {
+  if (result.status === "ready") {
+    accept(result); notice = null;
+  } else {
+    state.data = null; discardCache(); notice = result.status;
+    state.lang = result.lang === "en" ? "en" : "ru";
+  }
+}
 let bootDate, minute, timer, dateRefreshPending = false, paintedDate = today();
 async function refresh(quiet = false, rollover = false) {
   if (refreshing || state.pending || syncing) return;
@@ -191,12 +219,7 @@ async function refresh(quiet = false, rollover = false) {
   try {
     const result = await api("bootstrap");
     if (state.data !== before || state.pending || syncing || (quiet && (hasOverlay() || document.activeElement?.matches("textarea,input")))) return;
-    if (result.status !== "ready") {
-      state.data = null; discardCache(); notice = result.status;
-      state.lang = result.lang === "en" ? "en" : "ru";
-    } else {
-      accept(result); notice = null;
-    }
+    applyBootstrap(result);
     bootDate = /^\d{4}-\d{2}-\d{2}T/u.test(result.now ?? "") ? result.now.slice(0,10) : requestedDate;
     dateRefreshPending = today() !== bootDate;
   } catch (error) {

@@ -1,6 +1,6 @@
 import { collectHomeworkMedia, validHomeworkMedia } from "./homework-media.js";
 
-const homeworkAction = /^hw(?::(?:list|pick):\d{1,2}|:after:(?:list|settings)|:subject:[a-f0-9]{16}|:(?:show|edit|done|reopen|remove|delete|move|cancel|change|addmedia|removemedia|clearmedia|showmedia):\d{1,16}|:save:\d{1,16}(?::\d{4}-\d{2}-\d{2})?|:(?:date|move):\d{1,16}:\d{4}-\d{2}-\d{2}|:day:\d{4}-\d{2}-\d{2}(?::\d{1,2})?)?$/u;
+const homeworkAction = /^hw(?::(?:list|pick):\d{1,2}|:after:(?:list|settings)|:subject:[a-f0-9]{16}|:(?:show|edit|done|reopen|remove|delete|move|cancel|change|addmedia|removemedia|clearmedia|showmedia):\d{1,16}|:dropmedia:[1-9]\d{0,15}:(?:0|[1-9]\d?)|:save:\d{1,16}(?::\d{4}-\d{2}-\d{2})?|:(?:date|move):\d{1,16}:\d{4}-\d{2}-\d{2}|:day:\d{4}-\d{2}-\d{2}(?::\d{1,2})?)?$/u;
 const homeworkPrompt = /^(?:Запиши ДЗ|Замени текст ДЗ|Write homework|Replace homework text) · .+\n/u;
 const manualHomeworkPrompt = /\n\n(?:<b>)?(?:Смахни сообщение|Swipe this message|Напиши здесь в чате|Type in this chat|Напиши задание или отправь|Write the assignment)/u;
 export const homeworkTextLimit = 1000;

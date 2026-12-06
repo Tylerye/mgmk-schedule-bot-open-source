@@ -7,7 +7,7 @@ import { lessonHeading } from "../chat-theme.js";
 import { button, personalDateLabel, screenText, t } from "./view.js";
 import { homeworkTextLimit } from "./update.js";
 import { canAttach } from "./miniapp-actions.js";
-import { homeworkMediaLimits, mediaCounts, mediaRequests, mediaSummary } from "./homework-media.js";
+import { homeworkAttachmentKey, homeworkMediaLimits, mediaCounts, mediaRequests, mediaSummary } from "./homework-media.js";
 
 const zone = "Europe/Minsk";
 const limit = 100;
@@ -213,7 +213,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   const screen = (text, rows = [], withMenu = false) => ({
     text: header + "\n\n" + text, keyboard: { inline_keyboard: [...rows, withMenu ? [back, main] : [back]] },
   });
-  const [_, requested = "list", arg, value] = update.action.split(":");
+  const [_, requested = "list", arg, value, attachmentKey] = update.action.split(":");
   const app = update.source === "miniapp";
   const toggleAfterLesson = requested === "after" && (arg === "settings" || app);
   let state = savedState ?? await readHomework(store, user.user_id);
@@ -235,7 +235,8 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   const { items } = state;
   const draft = state.draft?.until > now.getTime() && state.draft?.group === user.group_id ? state.draft : null;
   const entry = items.find(item => String(item.id) === String(update.id ?? arg));
-  if (app && !toggleAfterLesson && action !== "add" && (!entry || entry.group !== user.group_id)) return { invalid: true };
+  if (app && !toggleAfterLesson && action !== "add" && (!entry || entry.group !== user.group_id))
+    return action === "dropmedia" && attachmentKey ? { conflict: true } : { invalid: true };
   const persist = async nextDraft => {
     const normalized = await normalize({ ...state, draft: nextDraft });
     statements.push(["INSERT INTO settings(key,value) VALUES(?,?) "
@@ -471,9 +472,13 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
       : tr("Добавь текст, чтобы сохранить задание без вложений", "Add text to keep the assignment without attachments"),
     entry.text ? [[itemButton(tr("Да, удалить вложения", "Yes, remove attachments"), "hw:clearmedia:" + entry.id,
       { style: "danger", icon: "homework" })]] : []);
-  const dropMedia = app && action === "dropmedia";
+  const dropMedia = action === "dropmedia";
+  const index = dropMedia ? Number(value) : -1;
+  if (mediaEnabled && dropMedia && attachmentKey) {
+    const file = entry.media?.[index];
+    if (!file || await homeworkAttachmentKey(file) !== attachmentKey) return { conflict: true };
+  }
   if (mediaEnabled && (action === "clearmedia" || dropMedia) && entry.media?.length) {
-    const index = Number(value);
     if (dropMedia && (!entry.media[index] || (entry.media.length === 1 && !entry.text))) return expired();
     if (!dropMedia && !entry.text) return expired();
     if (dropMedia && entry.media.length > 1) entry.media = entry.media.filter((_, position) => position !== index);

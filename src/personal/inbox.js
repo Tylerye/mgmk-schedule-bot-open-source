@@ -45,7 +45,8 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     if (first.update_id !== row.update_id) { earlier = first.update_id; return; }
     let user = await store.user(row.user_id);
     const app = update.source === "miniapp";
-    const reject = () => store.run("UPDATE inbox SET status='rejected',payload='{}',completed_at=? WHERE update_id=?", now.getTime(), row.update_id);
+    const reject = (status = "rejected") => store.run("UPDATE inbox SET status=?,payload='{}',completed_at=? WHERE update_id=?",
+      status, now.getTime(), row.update_id);
     if (app && (!user || user.blocked || !user.group_id)) { await reject(); return; }
     if (!user) {
       await store.run("INSERT OR IGNORE INTO users(user_id) VALUES(?)", row.user_id);
@@ -142,6 +143,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       const refreshDates = new Set();
       const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates, homeworkMedia);
       if (app && view.invalid) { await reject(); return; }
+      if (app && view.conflict) { await reject("conflict"); return; }
       if (refreshDates.size) await refreshExistingCards([...refreshDates]);
       if (action === "hw:after:settings")
         reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu, view.afterLesson));

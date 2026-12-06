@@ -1,7 +1,8 @@
 import { state, atLeast, findTask, photosOf, haptic, webApp, words } from "./model.js";
 import { make, button, confirmAction, icon } from "./ui.js";
 import { modalLayer, overlay } from "./nav.js";
-import { accept, act, api, fail, render, requestId, say, settled } from "./app.js";
+import { accept, act, api, fail, refreshAttachmentConflict, render, requestId, say, settled } from "./app.js";
+import { devicePhoto, keepPhoto } from "./device-photos.js";
 
 export function pickFiles(kind, multiple, onPick) {
   const input = make("input");
@@ -10,31 +11,6 @@ export function pickFiles(kind, multiple, onPick) {
   input.accept = kind === "p" ? "image/jpeg,image/png,image/webp,image/heic" : ".pdf,.docx,.xlsx,.pptx,.txt";
   input.addEventListener("change", () => onPick([...input.files]));
   input.click();
-}
-// Photos opened once stay on the phone (Cache Storage, by the server's photo
-// key), so the next visit shows them without a request. The cache is wiped
-// with the app cache and keeps only photos of current homework.
-const photoStore = "mgmk-photos";
-const deviceUrl = key => new Request(new URL("./device/photo/" + encodeURIComponent(key), location.href));
-async function devicePhoto(key) {
-  try { return await (await (await caches.open(photoStore)).match(deviceUrl(key)))?.blob() ?? null; } catch { return null; }
-}
-async function keepPhoto(key, blob) {
-  try { await (await caches.open(photoStore)).put(deviceUrl(key), new Response(blob, { headers: { "content-type": blob.type || "image/jpeg" } })); }
-  catch { /* Optional: quota, private mode or no Cache Storage. */ }
-}
-export async function forgetDevicePhotos() {
-  try { await caches.delete(photoStore); } catch { /* Nothing kept. */ }
-}
-let pruned = false;
-export async function pruneDevicePhotos(homework) {
-  if (pruned) return;
-  pruned = true;
-  try {
-    const keep = new Set(homework.flatMap(item => (item.media ?? []).map(file => file.key).filter(Boolean)).map(key => deviceUrl(key).url));
-    const cache = await caches.open(photoStore);
-    for (const request of await cache.keys()) if (!keep.has(request.url)) await cache.delete(request);
-  } catch { /* Optional. */ }
 }
 // One entry per photo for the session. A phone-only lookup (no request) can
 // later be upgraded to a download.
@@ -47,7 +23,7 @@ function photoUrl(item, index, network = true) {
     const kept = file?.key ? await devicePhoto(file.key) : null;
     if (kept) return URL.createObjectURL(kept);
     if (!network) return null;
-    const blob = await (await api("file", { itemId: String(item.id), index }, { raw: true })).blob();
+    const blob = await (await api("file", { itemId: String(item.id), index, key: file?.key }, { raw: true })).blob();
     if (file?.key) void keepPhoto(file.key, blob);
     return URL.createObjectURL(blob);
   };
@@ -131,8 +107,9 @@ export function attachments(item, busy) {
   return box;
 }
 
-function dropMedia(item, index) {
-  return act({ action: "hw:dropmedia:" + item.id + ":" + index }, () => {
+function dropMedia(item, file) {
+  if (!file.key) return refreshAttachmentConflict();
+  return act({ action: "hw:dropmedia:" + item.id + ":" + file.index + ":" + file.key }, () => {
     forgetPhotos(item);
   }, { badRequest: words().dropSoon });
 }
@@ -140,7 +117,7 @@ function dropMedia(item, index) {
 // Documents open through a short-lived link that Telegram downloads itself.
 async function downloadFile(item, file) {
   try {
-    const { url } = await api("file-link", { itemId: String(item.id), index: file.index });
+    const { url } = await api("file-link", { itemId: String(item.id), index: file.index, key: file.key });
     if (atLeast("8.0") && webApp.downloadFile) webApp.downloadFile({ url, file_name: file.name ?? "file" });
     else webApp?.openLink?.(url);
   } catch { say(words().fileInChat); }
@@ -164,7 +141,7 @@ async function previewFile(item, file) {
   overlay(close);
   closeButton.focus({preventScroll:true});
   try {
-    const response = await api("file",{itemId:String(item.id),index:file.index},{raw:true});
+    const response = await api("file",{itemId:String(item.id),index:file.index,key:file.key},{raw:true});
     if (/\.pdf$/iu.test(file.name)) {
       const { viewPdf } = await import("./pdf-preview.js");
       if (closed) return;
@@ -285,8 +262,8 @@ function openViewer(id, start) {
     photoUrl(item, files[next].index).then(url => { if (position === next) image.src = url; }).catch(() => { count.textContent = words().failed; });
   }
   bottom.append(button(words().remove, "danger", async () => {
-    const index = files[position].index;
-    if (await confirmAction(words().sureOne,words().remove) && layer.isConnected) { close(); await dropMedia(item, index); }
+    const file = files[position];
+    if (await confirmAction(words().sureOne,words().remove) && layer.isConnected) { close(); await dropMedia(item, file); }
   }));
   const dots = make("div", null, "viewer-dots");
   const prevButton = button(null, "viewer-arrow prev", () => show(position - 1)), nextButton = button(null, "viewer-arrow next", () => show(position + 1));

@@ -10,7 +10,7 @@ import { pilotAllowed } from "../cloudflare/personal-relay.js";
 import { manualJobsOnly } from '../src/personal/quota.js';
 import { backgroundPolicy } from '../src/background-policy.js';
 import { deliveryHealth } from '../src/personal/delivery.js';
-import { albumDelay, homeworkMediaAllowed } from "../src/personal/homework-media.js";
+import { albumDelay, attachmentKeyValid, homeworkAttachmentKey, homeworkMediaAllowed } from "../src/personal/homework-media.js";
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
 import { homeworkReleaseCampaign, miniAppBetaCampaign } from "../src/personal/releases.js";
 import { miniAppAllowed, miniAppMenuUrl, miniAppMode } from "../src/personal/miniapp-access.js";
@@ -216,6 +216,10 @@ export default {
           if (path === "/miniapp/file") {
             if (!Number.isInteger(input.index) || input.index < 0) return json({ ok: false }, 400);
             const file = item.media?.[input.index];
+            if (input.key !== undefined) {
+              if (!attachmentKeyValid(input.key)) return json({ ok: false }, 400);
+              if (!file || await homeworkAttachmentKey(file) !== input.key) return json({ ok: false }, 409);
+            }
             return file ? json({ id: file.id, type: file.t, name: file.n }) : json({ ok: false }, 404);
           }
           if (paused || !Number.isSafeInteger(input.update_id) || input.update_id >= 0) return json({ ok: false }, 409);
@@ -250,6 +254,7 @@ export default {
         const prior = await store.first("SELECT status FROM inbox WHERE update_id=? AND user_id=?", update.update_id, update.userId);
         if (prior?.status === "done") return json({ ok: true });
         if (prior?.status === "rejected") return json({ ok: false }, 422);
+        if (prior?.status === "conflict") return json({ ok: false }, 409);
       }
       if (!app && update?.action === "hw:media") {
         if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, update.userId, env.ADMIN_USER_ID))

@@ -4,6 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { legal } from "../miniapp/app/legal.js";
+import { devicePhoto, keepPhoto, pruneDevicePhotos } from "../miniapp/app/device-photos.js";
 import { AUTHOR_USERNAME } from "../src/personal/view.js";
 
 const app = join(dirname(fileURLToPath(import.meta.url)), "..", "miniapp", "app");
@@ -30,6 +31,52 @@ test("the start cache no longer depends on the launch signature", async () => {
   assert.doesNotMatch(source, /digest\([^)]*initData/u);
   assert.match(source, /additionalData: bytes\.encode\("mgmk-v2:" \+ viewer\)/u);
   assert.match(source, /generateKey\(\{ name: "AES-GCM", length: 256 \}, false/u);
+});
+
+test("each fresh homework list removes deleted photos without overlapping cache writes", async t => {
+  const entries = new Map();
+  let readingKeys = false, overlapping = false, enumerations = 0;
+  const listingStarted = Promise.withResolvers(), resumeListing = Promise.withResolvers();
+  const cache = {
+    async keys() {
+      overlapping ||= readingKeys;
+      readingKeys = true;
+      if (++enumerations === 2) {
+        listingStarted.resolve();
+        await resumeListing.promise;
+      }
+      readingKeys = false;
+      return [...entries.keys()].map(url => new Request(url));
+    },
+    async match(request) { return entries.get(request.url)?.clone(); },
+    async put(request, response) { overlapping ||= readingKeys; entries.set(request.url, response); },
+    async delete(request) { overlapping ||= readingKeys; return entries.delete(request.url); },
+  };
+  const globals = { location: { href: "https://example.invalid/app/" }, caches: { open: async () => cache } };
+  for (const [name, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true });
+    t.after(() => previous ? Object.defineProperty(globalThis, name, previous) : delete globalThis[name]);
+  }
+  const photo = key => ({ type: "photo", key });
+  const snapshot = (...media) => [{ media }];
+  const blob = new Blob(["photo"], { type: "image/jpeg" });
+  await pruneDevicePhotos(snapshot(photo("first"), photo("second")));
+  await keepPhoto("first", blob);
+  await keepPhoto("second", blob);
+  assert.ok(await devicePhoto("first"));
+
+  const afterDelete = pruneDevicePhotos(snapshot(photo("second")));
+  await listingStarted.promise;
+  const nextSnapshot = pruneDevicePhotos(snapshot(photo("second"), { type: "file", key: "first" }));
+  const lateDownload = keepPhoto("first", blob);
+  resumeListing.resolve();
+  await Promise.all([afterDelete, nextSnapshot, lateDownload]);
+  assert.equal(await devicePhoto("first"), null);
+  assert.ok(await devicePhoto("second"));
+  assert.equal(entries.size, 1);
+  assert.equal(enumerations, 3);
+  assert.equal(overlapping, false);
 });
 
 test("the upload reservation finds an active upload by index, not by scanning inbox", async () => {

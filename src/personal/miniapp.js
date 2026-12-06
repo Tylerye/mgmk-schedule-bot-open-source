@@ -2,7 +2,7 @@ import { displayGroup } from "./catalog.js";
 import { addDays } from "../dates.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { earliestHomework, homeworkCalendar, homeworkDates, listSubjects, normalizeHomework, projectHomework, readHomework } from "./homework.js";
-import { homeworkMediaLimits, mediaCounts } from "./homework-media.js";
+import { homeworkAttachmentKey, homeworkMediaLimits, mediaCounts } from "./homework-media.js";
 import { subjectDisplay, subjectKey } from "./subjects.js";
 import { plannedDay, weekRange } from "./week.js";
 
@@ -81,19 +81,6 @@ function boundedJson(result, today) {
   return encode();
 }
 
-// A photo keeps its key while attachments around it are removed and
-// renumbered, so the app can keep it on the phone. The key is a hash: the
-// Telegram file ids themselves never reach the client.
-async function photoKeys(items) {
-  const keys = new Map();
-  for (const item of items) for (const file of item.media ?? []) {
-    if (file.t !== "p" || typeof file.u !== "string" || keys.has(file.u)) continue;
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode("mgmk-photo:" + file.u)));
-    keys.set(file.u, Array.from(hash.subarray(0, 12), byte => byte.toString(16).padStart(2, "0")).join(""));
-  }
-  return keys;
-}
-
 export async function miniAppView(store, id, now, v1 = false) {
   const user = v1 ? await store.user(id) : await store.first("SELECT group_id,language,blocked FROM users WHERE user_id=?", id);
   const lang = user?.language === "en" ? "en" : "ru";
@@ -131,14 +118,14 @@ export async function miniAppView(store, id, now, v1 = false) {
   days.sort((a, b) => a.date.localeCompare(b.date));
   const normalized = normalizeHomework(groupState, user, calendar, now);
   const projected = projectHomework(normalized, user, calendar).items;
-  const keys = v1 ? await photoKeys(projected) : null;
-  const homework = projected.map(item => ({
+  const homework = (await Promise.all(projected.map(async item => ({
     subject: short(subjectDisplay(item.subject).label), date: item.date ?? null, preliminary: Boolean(item.preliminary),
     id: item.id, text: short(item.text, 2000) ?? "", done: Boolean(item.done),
     ...(v1 && { dates: datesFor(subjectKey(item.subject)) }),
-    media: v1 ? (item.media ?? []).map((file, index) => ({ index, type: file.t === "p" ? "photo" : "file", ...(file.n && { name: file.n }),
-      ...(file.t === "p" && keys.has(file.u) && { key: keys.get(file.u) }) })) : mediaCounts(item.media),
-  })).sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "9999").localeCompare(b.date ?? "9999"));
+    media: v1 ? await Promise.all((item.media ?? []).map(async (file, index) => ({
+      index, type: file.t === "p" ? "photo" : "file", ...(file.n && { name: file.n }), key: await homeworkAttachmentKey(file),
+    }))) : mediaCounts(item.media),
+  })))).sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "9999").localeCompare(b.date ?? "9999"));
   const minsk = new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 19) + "+03:00";
   return boundedJson({ ok: true, status: "ready", lang, now: minsk,
     ...(v1 && { settings: { sound: Boolean(user.sound), changes: Boolean(user.changes), paused: Boolean(user.paused),

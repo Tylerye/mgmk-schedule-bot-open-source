@@ -1,7 +1,7 @@
 import { miniAppIdentity } from "./miniapp-auth.js";
 import { miniAppAllowed, miniAppMode } from "../src/personal/miniapp-access.js";
 import { appAction, appUpdateId, itemIdValid } from "../src/personal/miniapp-actions.js";
-import { collectHomeworkMedia, mediaKey } from "../src/personal/homework-media.js";
+import { attachmentKeyValid, collectHomeworkMedia, mediaKey } from "../src/personal/homework-media.js";
 import { InputError, readJson } from "./request-json.js";
 import { openUpload } from "./miniapp-upload.js";
 import { attachmentFingerprint, attachmentIndexValid, makeFileLink, verifyFileLink } from "./miniapp-file-link.js";
@@ -125,9 +125,9 @@ async function handle(request, env, route, timing) {
     return new Response((await personal("miniapp/directory", { kind, id: target, week })).body, { headers: jsonHeaders });
   }
   if (route === "file" || route === "file-link") {
-    const { itemId, index } = input;
-    if (!itemIdValid(itemId) || !attachmentIndexValid(index)) return fail(400);
-    const file = await (await personal("miniapp/file", { itemId, index: Number(index) })).json();
+    const { itemId, index, key } = input;
+    if (!itemIdValid(itemId) || !attachmentIndexValid(index) || (key !== undefined && !attachmentKeyValid(key))) return fail(400);
+    const file = await (await personal("miniapp/file", { itemId, index: Number(index), key })).json();
     if (!mediaKey(file.id)) return fail(404);
     if (route === "file-link") return Response.json({
       url: await makeFileLink(url.origin, env.PERSONAL_SHARED_SECRET, id, itemId, index, file.id),
