@@ -173,6 +173,8 @@ const languages = {
     photoOf: (i, n) => i + " из " + n,
     prev: "Предыдущее фото",
     nextPhoto: "Следующее фото",
+    settings: "Настройки",
+    about: "О приложении",
   },
   en: {
     schedule: "Timetable",
@@ -315,6 +317,8 @@ const languages = {
     photoOf: (i, n) => i + " of " + n,
     prev: "Previous photo",
     nextPhoto: "Next photo",
+    settings: "Settings",
+    about: "About",
   },
 };
 

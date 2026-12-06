@@ -5,17 +5,21 @@ import { study } from "./screens/study.js";
 import { find, clearDirectory } from "./screens/find.js";
 import { profile } from "./screens/profile.js";
 import { button, LargeTitle } from "./ui.js";
+import { forgetDevicePhotos, pruneDevicePhotos } from "./media.js";
 
 const status = document.querySelector("#status"), progress = document.querySelector("#progress");
-let refreshing = false, foreground = false, notice = "loading";
+let refreshing = false, foreground = false, notice = "loading", syncing = 0;
 let renderedData, renderedPending, renderedFlash;
 export const requestId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 const authorization = () => "tma " + initData;
 
 export async function api(route, body, { form, raw } = {}) {
+  const started = performance.now();
   const response = await fetch("./api/" + route + (route === "bootstrap" ? "?v=1" : ""), { method: "POST", cache: "no-store",
     headers: form ? { authorization: authorization() } : { authorization: authorization(), "content-type": "application/json" },
     body: form ?? JSON.stringify(body ?? {}), signal: AbortSignal.timeout(form ? 90000 : 12000) });
+  // The owner's test mode shows where the last request spent its time.
+  state.timing = { route, total: Math.round(performance.now() - started), server: response.headers.get("server-timing") ?? "" };
   if (!response.ok) throw Object.assign(new Error("api"), { status: response.status });
   return raw ? response : response.json();
 }
@@ -31,12 +35,13 @@ export function accept(result) {
   state.data = result;
   state.lang = result.lang === "en" ? "en" : "ru";
   void saveCache(result);
+  void pruneDevicePhotos(result.homework);
 }
 export function render() {
   document.documentElement.lang = state.lang;
   status.textContent = state.flash || words()[notice] || "";
   status.hidden = !status.textContent;
-  progress.hidden = !(state.pending || foreground);
+  progress.hidden = !(state.pending || foreground || syncing);
   const all = renderedData !== state.data;
   const changed = all || renderedPending !== state.pending || renderedFlash !== state.flash;
   showShell(Boolean(state.data), {all, sheet:changed, paint:changed});
@@ -57,7 +62,33 @@ export function fail(error, { badRequest = words().failed, conflict = words().re
 
 // One request at a time, a stable requestId per attempt; the reply is the
 // fresh bootstrap, so the screen always shows the server state.
-export const act = (body, done, options) => actSeries([body], done, options);
+// Requests run strictly one after another through this chain.
+let queue = Promise.resolve();
+function exclusive(run) {
+  const result = queue.then(run);
+  queue = result.catch(() => {});
+  return result;
+}
+export const settled = () => queue;
+export const act = (body, done, options) => options?.background ? actBackground(body, done, options) : actSeries([body], done, options);
+
+// A quick change the screen has already shown (a done mark, a switch): the
+// app stays usable while the server confirms it; a failure calls `undo` and
+// the server state is shown again.
+function actBackground(body, done, { undo, ...options }) {
+  syncing++;
+  // Clearing an empty notice would redraw the screen from the old data and
+  // undo what the user just saw change.
+  if (state.flash) state.flash = null;
+  render();
+  return exclusive(async () => {
+    try {
+      accept(await api("action", { ...body, requestId: requestId() }));
+      await done?.();
+    } catch (error) { undo?.(); fail(error, options); }
+    finally { syncing--; render(); }
+  });
+}
 
 export async function actSeries(steps, done, options) {
   if (state.pending) return;
@@ -65,57 +96,89 @@ export async function actSeries(steps, done, options) {
   state.flash = null;
   render();
   let ok = false;
-  try {
-    // Each confirmed step is reported at once, so a caller can resume a
-    // half-done series without repeating what the server already applied.
-    for (const { applied, ...step } of steps) {
-      accept(await api("action", { ...step, requestId: requestId() }));
-      applied?.();
-    }
-    haptic("success");
-    ok = true;
-  } catch (error) { fail(error, options); }
-  finally { state.pending = null; }
+  await exclusive(async () => {
+    try {
+      // Each confirmed step is reported at once, so a caller can resume a
+      // half-done series without repeating what the server already applied.
+      for (const { applied, ...step } of steps) {
+        accept(await api("action", { ...step, requestId: requestId() }));
+        applied?.();
+      }
+      haptic("success");
+      ok = true;
+    } catch (error) { fail(error, options); }
+    finally { state.pending = null; }
+  });
   if (ok) await done?.();
   render();
 }
 
-const cacheName = "mgmk.app.v1";
+// The last answer is kept on this device, so the app opens at once with it and
+// refreshes in the background. The AES key is created here, cannot be
+// exported and stays in IndexedDB; the record is bound to the Telegram account
+// that saved it. A refused launch (403/404) or another status wipes it.
+const cacheName = "mgmk.app.v2", cacheDays = 14;
 const bytes = new TextEncoder();
 const base64 = value => btoa(Array.from(new Uint8Array(value), byte => String.fromCharCode(byte)).join(""));
 const decode64 = value => Uint8Array.from(atob(value), letter => letter.charCodeAt(0));
 const authDate = Number(new URLSearchParams(initData).get("auth_date")) * 1000;
 const validAge = () => Number.isFinite(authDate) && Date.now() >= authDate - 300000 && Date.now() <= authDate + 86400000;
-const cacheKey = initData && validAge() && crypto.subtle.digest("SHA-256", bytes.encode("mgmk-v1:" + initData))
-  .then(hash => crypto.subtle.importKey("raw", hash, "AES-GCM", false, ["encrypt", "decrypt"]));
+const viewer = String(webApp?.initDataUnsafe?.user?.id ?? "");
+const bound = () => ({ additionalData: bytes.encode("mgmk-v2:" + viewer) });
+function keyStore(run) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("mgmk", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("keys");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction("keys", "readwrite"), request = run(tx.objectStore("keys"));
+      tx.oncomplete = () => { db.close(); resolve(request.result); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  });
+}
+async function deviceKey() {
+  const saved = await keyStore(store => store.get("cache"));
+  if (saved instanceof CryptoKey) return saved;
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  await keyStore(store => store.put(key, "cache"));
+  return key;
+}
+// A WebView that never answers IndexedDB must not hold the start.
+const soon = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(resolve, ms, null))]);
+const cacheKey = initData && /^\d+$/u.test(viewer) && validAge() ? deviceKey().catch(() => null) : null;
 
 async function loadCache() {
   if (!cacheKey) return null;
   try {
-    try { localStorage.removeItem("mgmk.app.v0"); } catch { /* Old cache only. */ }
+    try { localStorage.removeItem("mgmk.app.v0"); localStorage.removeItem("mgmk.app.v1"); } catch { /* Old caches only. */ }
     const item = JSON.parse(localStorage.getItem(cacheName));
-    if (!item || item.payload.length > 120000) return null;
-    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode64(item.iv) }, await cacheKey, decode64(item.payload));
-    const value = JSON.parse(new TextDecoder().decode(plain));
-    return value.status === "ready" ? value : null;
+    const key = await soon(cacheKey, 800);
+    if (!key || !item || item.payload.length > 120000) return null;
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode64(item.iv), ...bound() }, key, decode64(item.payload));
+    const { at, value } = JSON.parse(new TextDecoder().decode(plain));
+    return value?.status === "ready" && Date.now() - at < cacheDays * 86400000 ? value : null;
   } catch { return null; }
 }
 
 async function saveCache(value) {
   if (!cacheKey) return;
   try {
+    const key = await cacheKey;
+    if (!key) return;
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const payload = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await cacheKey, bytes.encode(JSON.stringify(value)));
+    const payload = await crypto.subtle.encrypt({ name: "AES-GCM", iv, ...bound() }, key, bytes.encode(JSON.stringify({ at: Date.now(), value })));
     localStorage.setItem(cacheName, JSON.stringify({ iv: base64(iv), payload: base64(payload) }));
   } catch { /* Storage is optional, including in Telegram Web. */ }
 }
 
 function discardCache() {
   try { localStorage.removeItem(cacheName); } catch { /* Storage is optional. */ }
+  void forgetDevicePhotos();
 }
 let bootDate, minute, timer, dateRefreshPending = false, paintedDate = today();
 async function refresh(quiet = false, rollover = false) {
-  if (refreshing || state.pending) return;
+  if (refreshing || state.pending || syncing) return;
   if (!initData || !validAge()) {
     state.data = null; notice = initData ? "reopen" : "test"; render(); return;
   }
@@ -125,7 +188,7 @@ async function refresh(quiet = false, rollover = false) {
   if (!quiet) { foreground = true; notice = before ? null : "loading"; render(); }
   try {
     const result = await api("bootstrap");
-    if (state.data !== before || state.pending || (quiet && (hasOverlay() || document.activeElement?.matches("textarea,input")))) return;
+    if (state.data !== before || state.pending || syncing || (quiet && (hasOverlay() || document.activeElement?.matches("textarea,input")))) return;
     if (result.status !== "ready") {
       state.data = null; discardCache(); notice = result.status;
       state.lang = result.lang === "en" ? "en" : "ru";
@@ -135,7 +198,7 @@ async function refresh(quiet = false, rollover = false) {
     bootDate = /^\d{4}-\d{2}-\d{2}T/u.test(result.now ?? "") ? result.now.slice(0,10) : requestedDate;
     dateRefreshPending = today() !== bootDate;
   } catch (error) {
-    if (state.data !== before || state.pending) return;
+    if (state.data !== before || state.pending || syncing) return;
     if ([403,404].includes(error.status)) { state.data = null; discardCache(); notice = "test"; }
     else if (!quiet) notice = error.status === 429 ? "busy" : "offline";
     else return;

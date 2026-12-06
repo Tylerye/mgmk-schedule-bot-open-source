@@ -11,23 +11,61 @@ export function pickFiles(kind, multiple, onPick) {
   input.addEventListener("change", () => onPick([...input.files]));
   input.click();
 }
+// Photos opened once stay on the phone (Cache Storage, by the server's photo
+// key), so the next visit shows them without a request. The cache is wiped
+// with the app cache and keeps only photos of current homework.
+const photoStore = "mgmk-photos";
+const deviceUrl = key => new Request(new URL("./device/photo/" + encodeURIComponent(key), location.href));
+async function devicePhoto(key) {
+  try { return await (await (await caches.open(photoStore)).match(deviceUrl(key)))?.blob() ?? null; } catch { return null; }
+}
+async function keepPhoto(key, blob) {
+  try { await (await caches.open(photoStore)).put(deviceUrl(key), new Response(blob, { headers: { "content-type": blob.type || "image/jpeg" } })); }
+  catch { /* Optional: quota, private mode or no Cache Storage. */ }
+}
+export async function forgetDevicePhotos() {
+  try { await caches.delete(photoStore); } catch { /* Nothing kept. */ }
+}
+let pruned = false;
+export async function pruneDevicePhotos(homework) {
+  if (pruned) return;
+  pruned = true;
+  try {
+    const keep = new Set(homework.flatMap(item => (item.media ?? []).map(file => file.key).filter(Boolean)).map(key => deviceUrl(key).url));
+    const cache = await caches.open(photoStore);
+    for (const request of await cache.keys()) if (!keep.has(request.url)) await cache.delete(request);
+  } catch { /* Optional. */ }
+}
+// One entry per photo for the session. A phone-only lookup (no request) can
+// later be upgraded to a download.
 const photoUrls = new Map();
-async function photoUrl(item, index) {
-  const key = item.id + ":" + index;
-  if (!photoUrls.has(key)) photoUrls.set(key, (async () => {
-    const response = await api("file", { itemId: String(item.id), index }, { raw: true });
-    return URL.createObjectURL(await response.blob());
-  })().catch(error => { photoUrls.delete(key); throw error; }));
-  return photoUrls.get(key);
+function photoUrl(item, index, network = true) {
+  const file = (item.media ?? []).find(entry => entry.index === index), key = file?.key ?? item.id + ":" + index;
+  const known = photoUrls.get(key);
+  if (known && (known.network || !network)) return known.promise;
+  const load = async () => {
+    const kept = file?.key ? await devicePhoto(file.key) : null;
+    if (kept) return URL.createObjectURL(kept);
+    if (!network) return null;
+    const blob = await (await api("file", { itemId: String(item.id), index }, { raw: true })).blob();
+    if (file?.key) void keepPhoto(file.key, blob);
+    return URL.createObjectURL(blob);
+  };
+  const promise = (known ? known.promise.catch(() => null) : Promise.resolve(null))
+    .then(prior => prior ?? load())
+    .then(url => { if (!url && photoUrls.get(key)?.promise === promise) photoUrls.delete(key); return url; },
+      error => { if (photoUrls.get(key)?.promise === promise) photoUrls.delete(key); throw error; });
+  photoUrls.set(key, { promise, network, item: item.id });
+  return promise;
 }
 
-export const storedPhoto = (item, index) => photoUrl(item, index);
+export const storedPhoto = (item, index, network = true) => photoUrl(item, index, network);
 // A thumbnail with a corner cross. Without a source it shows only its place.
 export function draftThumb(source, label, remove) {
   const tile = make("div", null, "thumb"), image = make("img");
   image.alt = ""; image.decoding = "async";
   tile.append(image);
-  if (source) Promise.resolve(source).then(url => { image.src = url; }).catch(() => tile.classList.add("broken"));
+  if (source) Promise.resolve(source).then(url => { if (url) image.src = url; }).catch(() => tile.classList.add("broken"));
   const drop = button(null, "thumb-x", remove);
   drop.append(icon("close"));
   drop.setAttribute("aria-label", words().removeAttachment + " · " + label);
@@ -43,8 +81,8 @@ export function attachments(item, busy) {
   const uploading = state.pending?.total && state.pending.item === item.id ? state.pending : null;
   if (state.pending?.total) box.append(make("p", words().uploading(state.pending.index, state.pending.total), "upload-note"));
   const grid = make("div", null, "thumbs");
-  // Every preview is a request against the 20/min Mini App limit: load four,
-  // the rest on tap (cached for the session once opened).
+  // Every download is a request against the 20/min Mini App limit: four load
+  // from the network, the others only if the phone already has them.
   let previews = 0;
   for (const [position, file] of photosOf(item).entries()) {
     const tile = make("div", null, "thumb"), open = button(null, "thumb-open", () => openViewer(item.id, position));
@@ -54,9 +92,10 @@ export function attachments(item, busy) {
     image.decoding = "async";
     open.append(image);
     tile.append(open);
-    if (previews++ < 4 || photoUrls.has(item.id + ":" + file.index))
-      photoUrl(item, file.index).then(url => { image.src = url; }).catch(() => tile.classList.add("broken"));
-    else open.append(make("span", String(position + 1), "thumb-number"));
+    const number = make("span", String(position + 1), "thumb-number");
+    open.append(number);
+    photoUrl(item, file.index, previews++ < 4).then(url => { if (url) { image.src = url; number.remove(); } })
+      .catch(() => tile.classList.add("broken"));
     grid.append(tile);
   }
   // Photos on their way show at once from the phone, dimmed until they land.
@@ -208,9 +247,9 @@ export async function uploadAll(item, entries) {
 
 // Photo viewer: full screen, swipe sideways, swipe down or ✕ / Back to close.
 export function forgetPhotos(item) {
-  for (const [key, url] of photoUrls) if (key.startsWith(item.id + ":")) {
+  for (const [key, entry] of photoUrls) if (entry.item === item.id) {
     photoUrls.delete(key);
-    url.then(value => URL.revokeObjectURL(value)).catch(() => {});
+    entry.promise.then(value => { if (value) URL.revokeObjectURL(value); }).catch(() => {});
   }
 }
 function openViewer(id, start) {

@@ -1,29 +1,71 @@
-import { state, words, motionLevel, saveMotion, toggleDemo, haptic } from "../model.js";
-import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, locked, showToast } from "../ui.js";
-import { invalidateRoot } from "../nav.js";
+import { state, words, motionLevel, saveMotion, toggleDemo, demoMode, haptic } from "../model.js";
+import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, showToast } from "../ui.js";
+import { back, invalidateRoot, push } from "../nav.js";
 import { act } from "../app.js";
 import { groupPicker } from "./find.js";
+import { legal } from "../legal.js";
 
+function BackButton() {
+  const el = button(null, "back", back);
+  el.append(icon("back"), make("span", words().back));
+  return el;
+}
+
+// Profile keeps who you are (the group) and the documents; everything that
+// changes how the bot and the app behave lives in Settings.
 export function profile(parent) {
   const w = words(), settings = state.data.settings;
   const group = locked(ListRow(w.group, groupPicker, state.data.group.label));
-  parent.append(LargeTitle(w.profile), SectionHeader(w.study), Card(group));
-  if (!settings) { group.disabled = true; return; }
-  const modes = [["keep",w.keep],["done",w.markDoneMode],["delete",w.deleteMode]];
-  const after = Card(make("p", w.afterLesson, "card-label"), Segmented(modes, settings.afterLesson, mode => act({action:"hw:after:" + mode})));
-  parent.append(after);
+  if (!settings) group.disabled = true;
+  parent.append(LargeTitle(w.profile), Card(group, ...(settings ? [ListRow(w.settings, () => push(settingsScreen))] : [])));
+  parent.append(SectionHeader(w.about), Card(...["privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title, () => push(view => legalScreen(view, kind))))));
+  parent.append(Footnote());
+}
+
+function settingsScreen(parent) {
+  const w = words(), settings = state.data.settings;
+  parent.append(BackButton(), LargeTitle(w.settings));
+  if (!settings) return;
   const switches = Card();
-  for (const [name,key] of [["sound","sound"],["changes","changes"],["autoPin","auto_pin"],["paused","paused"]]) {
-    const row = locked(button(null,"toggle",() => act({action:"toggle:" + key})));
-    row.setAttribute("role","switch"); row.setAttribute("aria-checked",String(settings[name]));
-    row.append(make("span",w[name]),make("i",null,"switch")); switches.append(row);
+  for (const [name, key] of [["sound","sound"],["changes","changes"],["autoPin","auto_pin"],["paused","paused"]]) {
+    const row = locked(button(null, "toggle", () => {
+      // The switch moves at once; a failed save redraws it from the server state.
+      row.setAttribute("aria-checked", String(row.getAttribute("aria-checked") !== "true"));
+      haptic("select");
+      void act({ action: "toggle:" + key }, null, { background: true });
+    }));
+    row.setAttribute("role", "switch"); row.setAttribute("aria-checked", String(settings[name]));
+    row.append(make("span", w[name]), make("i", null, "switch")); switches.append(row);
   }
+  const modes = [["keep",w.keep],["done",w.markDoneMode],["delete",w.deleteMode]];
+  const after = Card(make("p", w.afterLesson, "card-label"),
+    Segmented(modes, settings.afterLesson, mode => act({ action: "hw:after:" + mode }, null, { background: true })));
   const motion = Card(make("p", w.motion, "card-label"),
     Segmented([["off",w.motionOff],["on",w.motionOn],["rich",w.motionRich]], motionLevel(), value => { saveMotion(value); haptic("select"); }),
     make("p", w.motionHint, "card-note"));
-  // Five taps on the footnote switch the owner's test mode (an endless class).
+  parent.append(SectionHeader(w.notifications), switches, SectionHeader(w.homework), after, SectionHeader(w.app),
+    Card(make("p", w.language, "card-label"), Segmented([["ru","Русский"],["en","English"]], settings.language, v => act({ action: "lang:" + v }))),
+    motion);
+}
+
+function legalScreen(parent, kind) {
+  const text = legal(state.lang, kind);
+  parent.append(BackButton(), LargeTitle(text.title, null, text.updated));
+  for (const [heading, lines] of text.sections) {
+    if (heading) parent.append(SectionHeader(heading));
+    parent.append(Card(...lines.map(line => make("p", line, "doc-line"))));
+  }
+}
+
+// Five taps on the footnote switch the owner's test mode (an endless class).
+// In that mode the footnote also shows how long the last request took.
+function Footnote() {
+  const w = words(), timing = demoMode() && state.timing;
+  const footnote = button(null, "footnote");
+  footnote.append(make("span", state.lang === "en" ? "МГМК · Timetable" : "МГМК · Расписание"));
+  if (timing) footnote.append(make("small", timing.route + " · " + timing.total + " ms" + (timing.server ? " · " + timing.server : ""), "timing"));
   let taps = 0, reset;
-  const footnote = button(state.lang === "en" ? "МГМК · Timetable" : "МГМК · Расписание", "footnote", () => {
+  footnote.addEventListener("click", () => {
     clearTimeout(reset); reset = setTimeout(() => { taps = 0; }, 1500);
     if (++taps < 5) return;
     taps = 0;
@@ -31,7 +73,5 @@ export function profile(parent) {
     haptic("success"); invalidateRoot("schedule");
     showToast(on ? w.demoOn : w.demoOff);
   });
-  parent.append(SectionHeader(w.notifications), switches, SectionHeader(w.app),
-    Card(make("p", w.language, "card-label"), Segmented([["ru","Русский"],["en","English"]],settings.language,v => act({action:"lang:" + v}))),
-    motion, footnote);
+  return footnote;
 }

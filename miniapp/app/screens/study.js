@@ -1,21 +1,33 @@
-import { state, words, findTask, today, nowTime, fold, dateLabel } from "../model.js";
+import { state, words, findTask, today, nowTime, fold, dateLabel, haptic } from "../model.js";
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
-import { act, actSeries, say } from "../app.js";
+import { act, actSeries, render, say } from "../app.js";
 import { attachments, draftThumb, forgetPhotos, pickFiles, storedPhoto, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
 
 let filter = "active";
-// Both directions can be undone for five seconds: done and back to active.
-function toggle(item, done) {
-  const group = state.data.group.id, finishing = !item.done;
-  return act({ action: (finishing ? "hw:done:" : "hw:reopen:") + item.id }, () => {
-    done?.();
-    showToast(words()[finishing ? "doneToast" : "reopenToast"], words().undo, () => {
-      if (state.pending || state.data?.group.id !== group || findTask(item.id)?.done !== finishing) return;
-      void act({ action: (finishing ? "hw:reopen:" : "hw:done:") + item.id });
-    });
+// The mark changes at once and the server confirms it in the background; a
+// failure puts the task back. Both directions can be undone for five seconds.
+function mark(id, group, done) {
+  if (state.data?.group.id !== group || !findTask(id)) return;
+  state.data = { ...state.data, homework: state.data.homework.map(task => task.id === id ? { ...task, done } : task) };
+}
+function send(id, group, done, onFail) {
+  void act({ action: (done ? "hw:done:" : "hw:reopen:") + id }, null, { background: true, undo: () => { onFail?.(); mark(id, group, !done); } });
+}
+function toggle(item, after) {
+  const group = state.data.group.id, finishing = !item.done, id = item.id;
+  mark(id, group, finishing);
+  haptic("success");
+  after?.();
+  render();
+  const dismiss = showToast(words()[finishing ? "doneToast" : "reopenToast"], words().undo, () => {
+    if (state.data?.group.id !== group || findTask(id)?.done !== finishing) return;
+    mark(id, group, !finishing);
+    render();
+    send(id, group, !finishing);
   });
+  send(id, group, finishing, dismiss);
 }
 function TaskRow(item) {
   const row = make("div", null, "task-row");
@@ -188,7 +200,7 @@ function draftMedia(item, draft, repaint) {
   const kept = (item?.media ?? []).filter(file => !draft.drop.has(file.index));
   for (const file of kept) {
     const remove = change(() => draft.drop.add(file.index));
-    if (file.type === "photo") grid.append(draftThumb(previews++ < 4 ? storedPhoto(item, file.index) : null, w.addPhoto, remove));
+    if (file.type === "photo") grid.append(draftThumb(storedPhoto(item, file.index, previews++ < 4), w.addPhoto, remove));
     else grid.append(fileRow(file.name ?? w.files(1), remove));
   }
   for (const entry of draft.files) {

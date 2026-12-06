@@ -7,6 +7,21 @@
   <title>МГМК</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script type="module" src="./app.js"></script>
+  <!-- Every static module is requested at once instead of import by import. -->
+  <link rel="modulepreload" href="./model.js">
+  <link rel="modulepreload" href="./nav.js">
+  <link rel="modulepreload" href="./ui.js">
+  <link rel="modulepreload" href="./media.js">
+  <link rel="modulepreload" href="./legal.js">
+  <link rel="modulepreload" href="./subjects.js">
+  <link rel="modulepreload" href="./subgroups.js">
+  <link rel="modulepreload" href="./specialties.js">
+  <link rel="modulepreload" href="./recent-classes.js">
+  <link rel="modulepreload" href="./screens/schedule.js">
+  <link rel="modulepreload" href="./screens/day.js">
+  <link rel="modulepreload" href="./screens/study.js">
+  <link rel="modulepreload" href="./screens/find.js">
+  <link rel="modulepreload" href="./screens/profile.js">
   <link rel="stylesheet" href="./app.css">
 </head>
 <body>

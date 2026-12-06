@@ -189,7 +189,10 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
     const current = JSON.parse(await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value"));
     return chat("hw:save:" + current.draft.id);
   }, upload, { draft: { group, subject: item.subject, edit: 11, editMode: "media", until: now + 600000, promptUpdate: 1 } });
-  assert.deepEqual(attached.homework[0].media, [{ type: "photo", index: 0 }]);
+  assert.equal(attached.homework[0].media.length, 1);
+  const [photo] = attached.homework[0].media;
+  assert.deepEqual({ ...photo, key: undefined }, { type: "photo", index: 0, key: undefined });
+  assert.match(photo.key, /^[0-9a-f]{24}$/u);
   assert.doesNotMatch(JSON.stringify(attached), /private_upload|unique_upload/);
   await ok(await upload());
   assert.deepEqual(traffic, ["sendPhoto"]);
@@ -382,6 +385,7 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
       const response = await call();
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.match(response.headers.get("server-timing"), /^auth;dur=\d+, bootstrap;dur=\d+$/u);
       const body = await response.text(), data = JSON.parse(body);
       assert.equal(data.group.id, group);
       assert.equal(data.week.from, date);

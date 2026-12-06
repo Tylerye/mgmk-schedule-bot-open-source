@@ -81,15 +81,41 @@ function measure() {
   islandLeft = rect.left + island.clientLeft;
   slot = island.clientWidth / buttons.length;
 }
-function position(value) { glider.style.transform = "translate3d(" + value * 100 + "%,0,0)"; }
-// Tabs switch at once, like native tab bars. The glider is a compositor-only
-// transform on its own layer, so painting the screen does not stall it.
+// The glider is a compositor-only transform on its own layer (Web Animations),
+// so building the next screen does not stall it. On the way it stretches a
+// little, like Telegram's tab bar, and settles with a soft spring.
+const SPRING = CSS.supports?.("transition-timing-function", "linear(0, 1)")
+  ? "linear(0, .11 4%, .38 10%, .66 17%, .86 25%, .97 33%, 1.03 41%, 1.045 48%, 1.04 56%, 1.02 66%, 1.005 78%, 1)"
+  : "cubic-bezier(.25,1.25,.4,1)";
+let gliderAt = 0, gliderMove;
+const gliderTransform = (value, stretch = 1) => "translate3d(" + value * 100 + "%,0,0)" + (stretch !== 1 ? " scaleX(" + stretch.toFixed(3) + ")" : "");
+// Where the glider is on screen right now, also in the middle of a slide.
+function gliderNow() {
+  if (!gliderMove || gliderMove.playState !== "running" || !glider.offsetWidth) return gliderAt;
+  return new DOMMatrixReadOnly(getComputedStyle(glider).transform).m41 / glider.offsetWidth;
+}
+function position(value, animate = false) {
+  const from = gliderNow();
+  gliderMove?.cancel(); gliderMove = null;
+  gliderAt = value;
+  glider.style.transform = gliderTransform(value);
+  const distance = Math.abs(value - from);
+  if (!animate || lowMotion() || distance < .01) return;
+  const duration = timing(Math.round(300 + Math.min(3, distance) * 40));
+  const stretch = 1 + Math.min(.22, distance * .12);
+  gliderMove = glider.animate([
+    { transform: gliderTransform(from), easing: "cubic-bezier(.3,0,.2,1)" },
+    { transform: gliderTransform(from + (value - from) * .55, stretch), offset: .4, easing: SPRING },
+    { transform: gliderTransform(value) },
+  ], { duration });
+}
+// Tabs switch at once, like native tab bars.
 let swapFrame;
 export function switchTab(name, { root = false, quiet = false } = {}) {
   if (hasOverlay() || state.pending || !roots[name]) return;
   requested = name;
   const same = active === name;
-  position(index(name));
+  position(index(name), true);
   selectButton(name);
   if (!same && !quiet) haptic("select");
   if (state.flash) { state.flash = ""; document.querySelector("#status").hidden = true; }
@@ -324,30 +350,56 @@ export function startNav(renderers) {
   webApp?.BackButton?.onClick(back);
   if (atLeast("7.7")) webApp.disableVerticalSwipes?.();
 }
-let drag, suppressClick = false;
+// Holding the island and sliding moves the glider with the finger. Moves are
+// drawn once per frame with the newest (and, where the browser offers it,
+// predicted) finger position, so the glider does not lag behind the finger.
+// It stretches with the speed and resists a little past the edges.
+let drag, suppressClick = false, dragFrame = 0;
 const bounded = n => Math.max(0, Math.min(buttons.length - 1, n));
+const slotAt = x => bounded(Math.floor((x - islandLeft) / slot));
+function under(n) { buttons.forEach((el, i) => el.classList.toggle("under", i === n)); }
+function drawDrag() {
+  dragFrame = 0;
+  if (!drag?.moved) return;
+  const raw = (drag.x - islandLeft) / slot - .5, last = buttons.length - 1;
+  const value = raw < 0 ? raw / 3 : raw > last ? last + (raw - last) / 3 : raw;
+  const [a, b] = [drag.samples[0], drag.samples.at(-1)];
+  const speed = a && b && b[0] > a[0] ? Math.abs(b[1] - a[1]) / (b[0] - a[0]) : 0;
+  gliderAt = value;
+  glider.style.transform = gliderTransform(value, 1 + Math.min(.18, speed * .1));
+}
 island.onpointerdown = e => {
   if (!e.isPrimary || e.button !== 0 || !slot) return;
-  drag = { start: e.clientX, moved: false, target:index(active) };
+  drag = { start: e.clientX, x: e.clientX, moved: false, target: index(active), samples: [] };
 };
 island.onpointermove = e => {
   if (!drag || !e.isPrimary) return;
   if (!drag.moved && Math.abs(e.clientX - drag.start) <= 8) return;
-  drag.moved = true;
-  island.setPointerCapture(e.pointerId);
-  island.classList.add("dragging");
-  const next = bounded(Math.floor((e.clientX - islandLeft) / slot));
-  if (drag.target !== next) { haptic("select"); drag.target = next; }
-  position(bounded((e.clientX - islandLeft) / slot - .5));
+  if (!drag.moved) {
+    drag.moved = true;
+    island.setPointerCapture(e.pointerId);
+    island.classList.add("dragging");
+    gliderMove?.cancel(); gliderMove = null;
+  }
+  const predicted = e.getPredictedEvents?.().at(-1);
+  drag.x = predicted?.clientX ?? e.clientX;
+  drag.samples.push([e.timeStamp, e.clientX]);
+  while (drag.samples.length > 2 && e.timeStamp - drag.samples[0][0] > 80) drag.samples.shift();
+  const next = slotAt(e.clientX);
+  if (drag.target !== next) { haptic("select"); drag.target = next; under(next); }
+  if (!dragFrame) dragFrame = requestAnimationFrame(drawDrag);
 };
 function endDrag(e, commit) {
   if (!drag) return;
   if (drag.moved) {
     suppressClick = true;
     setTimeout(() => { suppressClick = false; }, 0);
+    cancelAnimationFrame(dragFrame); dragFrame = 0;
     island.classList.remove("dragging");
-    if (commit) switchTab(buttons[bounded(Math.floor((e.clientX - islandLeft) / slot))].dataset.tab, {quiet:true});
-    else position(index(requested));
+    under(-1);
+    glider.style.transform = gliderTransform(gliderAt);
+    if (commit) switchTab(buttons[slotAt(e.clientX)].dataset.tab, {quiet:true});
+    else position(index(requested), true);
   }
   drag = null;
 }

@@ -1,4 +1,4 @@
-import { capital, demoMode, format, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
+import { capital, demoMode, format, haptic, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
 import { Banner, button, EmptyState, icon, make } from "../ui.js";
 import { closeSheet, invalidateRoot, lowMotion, Sheet } from "../nav.js";
 import { subjectId, subjectLabel } from "../subjects.js";
@@ -311,12 +311,14 @@ function labelled(day) {
   }) });
   return named.get(day);
 }
+const EASE = "cubic-bezier(.2,.8,.25,1)";
 export function DayPager(days, cursor, { own = false, heading, view = "group" } = {}) {
   const shell = make("div", null, "day-view");
   const map = new Map(days.map(d => [d.date, labelled(d)]));
   const fallback = date => map.get(date) ?? { date, events: [], source: "none" };
   const tasks = own ? state.data.homework.filter(t => !t.done) : [];
   const group = own ? state.data.group.id : null;
+  let enter = 0;
   function select(date) { cursor.date = date; draw(); }
   function draw() {
     const date = cursor.date ?? defaultDay(days), current = fallback(date);
@@ -331,12 +333,23 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
     pager.append(slide);
     const now = own && (date === today() || demoMode()) ? NowCard(current, group, slide) : null;
     const hint = own && keys.length > 1 && !swipeKnown() ? SwipeHint() : null;
-    shell.replaceChildren(DayHeader(date, heading, current.preliminary), WeekStrip(date, select, map), ...(hint ? [hint] : []), ...(now ? [now] : []), pager);
+    const strip = WeekStrip(date, select, map);
+    shell.replaceChildren(DayHeader(date, heading, current.preliminary), strip, ...(hint ? [hint] : []), ...(now ? [now] : []), pager);
+    weekSwipe(strip, date, keys);
+    // A new week slides in from the side it was swiped to.
+    if (enter && !lowMotion()) {
+      const from = { transform: "translateX(" + enter * 24 + "%)", opacity: 0 }, to = { transform: "none", opacity: 1 };
+      strip.animate([from, to], { duration: 220, easing: EASE });
+      slide.animate([from, to], { duration: 220, easing: EASE });
+    }
+    enter = 0;
+    // The whole screen below the title turns the day, not only the list of
+    // classes: a short day leaves empty space that must swipe too.
     let touch, neighbor, target, finishing = false;
-    pager.onpointerdown = e => {
-      if (!finishing && e.isPrimary && e.clientX > 28) touch = { x: e.clientX, y: e.clientY, dx: 0 };
+    shell.onpointerdown = e => {
+      if (!finishing && e.isPrimary && e.clientX > 28 && !e.target.closest(".week-strip")) touch = { x: e.clientX, y: e.clientY, dx: 0 };
     };
-    pager.onpointermove = e => {
+    shell.onpointermove = e => {
       if (!touch || !e.isPrimary) return;
       const dx = e.clientX - touch.x;
       if (!touch.dx && Math.abs(e.clientY - touch.y) > Math.max(8, Math.abs(dx))) { touch = null; return; }
@@ -353,7 +366,7 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
       }
       touch.dx = next ? dx : 0;
       if (!next) { slide.style.transform = ""; return; }
-      try { if (!pager.hasPointerCapture(e.pointerId)) pager.setPointerCapture(e.pointerId); } catch { /* Released pointer. */ }
+      try { if (!shell.hasPointerCapture(e.pointerId)) shell.setPointerCapture(e.pointerId); } catch { /* Released pointer. */ }
       slide.style.transform = "translateX(" + dx + "px)";
       neighbor.style.transform = "translateX(calc(" + (dx < 0 ? "100%" : "-100%") + " + " + dx + "px))";
     };
@@ -366,11 +379,61 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
       if (lowMotion()) { finish(); return; }
       finishing = true;
       const duration = 180, dir = dx < 0 ? 1 : -1;
-      neighbor.animate([{ transform: neighbor.style.transform }, { transform: "translateX(" + (advance ? 0 : dir * 100) + "%)" }], { duration, fill: "forwards", easing: "cubic-bezier(.2,.8,.25,1)" });
-      slide.animate([{ transform: slide.style.transform }, { transform: "translateX(" + (advance ? -dir * 100 : 0) + "%)" }], { duration, fill: "forwards", easing: "cubic-bezier(.2,.8,.25,1)" }).onfinish = finish;
+      neighbor.animate([{ transform: neighbor.style.transform }, { transform: "translateX(" + (advance ? 0 : dir * 100) + "%)" }], { duration, fill: "forwards", easing: EASE });
+      slide.animate([{ transform: slide.style.transform }, { transform: "translateX(" + (advance ? -dir * 100 : 0) + "%)" }], { duration, fill: "forwards", easing: EASE }).onfinish = finish;
     }
-    pager.onpointerup = () => release(true);
-    pager.onpointercancel = () => release(false);
+    shell.onpointerup = () => release(true);
+    shell.onpointercancel = () => release(false);
+  }
+  // The week strip follows the finger and turns the week: the same weekday
+  // of the next or previous week, or its first loaded day. Without a loaded
+  // week it only stretches a little and comes back.
+  function weekSwipe(strip, date, keys) {
+    const weekOf = value => offsetDate(value, -((noon(value).getUTCDay() + 6) % 7));
+    const targetWeek = step => {
+      const wanted = offsetDate(date, step * 7), monday = weekOf(wanted);
+      if (keys.includes(wanted)) return wanted;
+      return keys.find(key => weekOf(key) === monday) ?? null;
+    };
+    let drag = null, settling = false;
+    strip.onpointerdown = e => { if (e.isPrimary && !settling) drag = { x: e.clientX, y: e.clientY, dx: 0, moved: false }; };
+    strip.onpointermove = e => {
+      if (!drag || !e.isPrimary) return;
+      const dx = e.clientX - drag.x;
+      if (!drag.moved) {
+        if (Math.abs(e.clientY - drag.y) > Math.max(8, Math.abs(dx))) { drag = null; return; }
+        if (Math.abs(dx) <= 8) return;
+        drag.moved = true;
+        try { strip.setPointerCapture(e.pointerId); } catch { /* Released pointer. */ }
+      }
+      drag.target = targetWeek(dx < 0 ? 1 : -1);
+      drag.dx = dx;
+      strip.style.transform = "translateX(" + (drag.target ? dx : dx / 4) + "px)";
+      strip.style.opacity = String(drag.target ? 1 - Math.min(.5, Math.abs(dx) / strip.offsetWidth) : 1);
+    };
+    const release = commit => {
+      const gesture = drag; drag = null;
+      if (!gesture?.moved) return;
+      // The finger moved: the tap must not also pick the day under it.
+      const swallow = e => { e.stopPropagation(); e.preventDefault(); };
+      strip.addEventListener("click", swallow, { capture: true, once: true });
+      setTimeout(() => strip.removeEventListener("click", swallow, { capture: true }), 0);
+      const advance = commit && gesture.target && Math.abs(gesture.dx) > Math.min(60, innerWidth * .15);
+      const dir = gesture.dx < 0 ? 1 : -1;
+      const from = { transform: strip.style.transform || "none", opacity: strip.style.opacity || "1" };
+      strip.style.transform = ""; strip.style.opacity = "";
+      const turn = () => { haptic("select"); enter = dir; select(gesture.target); };
+      if (lowMotion()) { if (advance) turn(); return; }
+      if (!advance) { strip.animate([from, { transform: "none", opacity: 1 }], { duration: 200, easing: EASE }); return; }
+      // A backgrounded WebView may never finish the animation; the week still turns.
+      settling = true;
+      let turned = false;
+      const once = () => { if (!turned) { turned = true; settling = false; turn(); } };
+      setTimeout(once, 400);
+      strip.animate([from, { transform: "translateX(" + -dir * 40 + "%)", opacity: 0 }], { duration: 140, easing: EASE, fill: "forwards" }).onfinish = once;
+    };
+    strip.onpointerup = () => release(true);
+    strip.onpointercancel = () => release(false);
   }
   draw();
   return shell;
