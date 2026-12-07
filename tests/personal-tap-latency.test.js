@@ -250,7 +250,9 @@ test("workerd shows the /start menu before its card and serves the next tap firs
     assert.equal(bench.telegram[0]?.method, "sendMessage");
     assert.equal(bench.telegram[0].date, undefined, "the menu goes out before a timetable card");
     assert.equal((await bench.tap(10, "tomorrow")).response.method, "answerCallbackQuery");
-    await bench.drain();
+    const d1 = await bench.drain();
+    // One delivery loop serves the card tail; a second request wakes it.
+    assert.ok(d1.personal.invocations["/delivery/:id"] <= 7, JSON.stringify(d1.personal.invocations));
     assert.equal(await bench.db.prepare("SELECT status FROM inbox WHERE update_id=10").first("status"), "done");
     const methods = bench.telegram.map(call => call.method);
     assert.deepEqual(methods.slice(0, 3), ["sendMessage", "editMessageText", "sendMessage"]);

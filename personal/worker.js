@@ -135,21 +135,43 @@ async function runUserLanes(env, users, path, startedAt, parallel = 4, startWind
   if (failed) console.warn(JSON.stringify({ event: "personal_delivery_lane_error", failed }));
 }
 
+// One interactive delivery loop per user in an isolate. A second request
+// wakes the running loop instead of racing it for the same lease.
+const interactiveLoops = new Map();
 async function deliverInteractive(env, id) {
+  const key = String(id), running = interactiveLoops.get(key);
+  if (running) { running.again = true; running.wake?.(); return; }
+  const loop = { again: false, wake: null };
+  interactiveLoops.set(key, loop);
+  const pause = ms => new Promise(resolve => {
+    const timer = setTimeout(done, ms);
+    function done() { clearTimeout(timer); loop.wake = null; resolve(); }
+    loop.wake = done;
+  });
+  try {
+    do {
+      loop.again = false;
+      await deliverInteractiveRounds(env, id, loop, pause);
+    } while (loop.again);
+  } finally { interactiveLoops.delete(key); }
+}
+
+async function deliverInteractiveRounds(env, id, loop, pause) {
   // Keep CPU-isolated delivery invocations, but service the person who tapped
   // immediately instead of putting them behind four other users and a Cron.
   let busyRetries = 0;
   for (let round = 0; round < 6; round++) {
+    loop.again = false;
     const result = await internal(env, `/delivery/${id}`);
     if (!result.pending || result.stopped || result.paused) return;
     if (result.busy) {
       if (busyRetries >= 2) return;
-      await wait(busyRetries++ === 0 ? 140 : 320);
+      await pause(busyRetries++ === 0 ? 140 : 320);
       continue;
     }
     const delay = Math.max(100, (result.nextDue ?? Date.now()) - Date.now());
-    if (delay > 1500) return;
-    await wait(delay);
+    if (delay > 1500 && !loop.again) return;
+    await pause(loop.again ? 0 : delay);
   }
 }
 
