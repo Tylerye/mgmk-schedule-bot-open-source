@@ -203,6 +203,11 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.equal(v1.settings.language, "ru");
   assert.ok(v1.subjects.some(s => s.label === item.subject));
   assert.equal((await ok(await api("directory", { kind: "teacher" }))).status, "ready");
+  // A directory cache miss is charged to the daily budget (reservation and flush).
+  const charged = await writes() - before;
+  assert.ok(charged > 0 && charged <= 4, String(charged));
+  assert.equal((await ok(await api("directory", { kind: "teacher" }))).status, "ready");
+  assert.equal(await writes() - before, charged, "a cached directory answer writes nothing");
   // Every signed account reads only its own homework: the owner's item is not found for another user.
   assert.equal((await api("file", { itemId: 11, index: 0 }, 200)).status, 404);
   await db.prepare("INSERT INTO settings(key,value) VALUES('homework:200',?)").bind(JSON.stringify({
@@ -210,7 +215,7 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   })).run();
   assert.equal((await api("file", { userId: 200, itemId: 99, index: 0 })).status, 404);
   assert.equal((await action("diagnostics")).status, 400);
-  assert.equal(await writes(), before);
+  assert.equal(await writes(), before + charged);
 
   const pairs = {};
   async function pair(name, chatFn, appFn, overrides) {

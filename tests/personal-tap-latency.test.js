@@ -277,3 +277,35 @@ test("workerd closes an inbox update stuck for half an hour without a reply", as
     assert.equal(result.pending, false);
   } finally { await bench.dispose(); }
 });
+
+test("workerd keeps a tap refused by the budget out of the queue entirely", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 5 });
+  try {
+    await bench.db.exec("CREATE TRIGGER probe_inbox AFTER INSERT ON inbox BEGIN INSERT INTO settings(key,value) VALUES('probe:'||NEW.update_id,'1'); END");
+    const day = new Date().toISOString().slice(0, 10);
+    await bench.db.prepare("INSERT INTO budgets(day,requests,rows_read,rows_written) VALUES(?,0,0,999999) "
+      + "ON CONFLICT(day) DO UPDATE SET rows_written=999999").bind(day).run();
+    assert.equal((await bench.tap(51, "tomorrow")).status, 503);
+    await bench.drain();
+    assert.equal(await bench.db.prepare("SELECT 1 FROM settings WHERE key='probe:51'").first(), null);
+    assert.equal(await bench.db.prepare("SELECT 1 FROM inbox WHERE update_id=51").first(), null);
+  } finally { await bench.dispose(); }
+});
+
+test("workerd Cron serves a free user past a busy one and leaves the busy user's old update", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 5 });
+  try {
+    const old = Date.now() - 31 * 60000;
+    await bench.db.prepare("INSERT INTO users(user_id) VALUES(300) ON CONFLICT DO NOTHING").run();
+    await bench.db.prepare("INSERT INTO locks(user_id,token,expires_at) VALUES(300,'busy',?) ON CONFLICT(user_id) DO UPDATE SET token='busy',expires_at=excluded.expires_at")
+      .bind(Date.now() + 60000).run();
+    await bench.db.prepare("INSERT INTO inbox(update_id,user_id,payload,received_at) VALUES(61,300,?,?),(62,100,?,?)").bind(
+      JSON.stringify({ update_id: 61, userId: 300, action: "today" }), old,
+      JSON.stringify({ update_id: 62, userId: 100, action: "today" }), Date.now()).run();
+    await bench.personalPost("/tick/inbox");
+    await bench.drain();
+    const status = id => bench.db.prepare("SELECT status FROM inbox WHERE update_id=?").bind(id).first("status");
+    assert.equal(await status(62), "done", "the free user is served");
+    assert.equal(await status(61), "pending", "an old update under a live lease is left to its holder");
+  } finally { await bench.dispose(); }
+});

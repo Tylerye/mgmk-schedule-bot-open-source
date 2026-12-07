@@ -158,9 +158,47 @@ function dates(from, to) {
 
 const minskNow = now => new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 19) + "+03:00";
 
+// The heavy reads below scan every group's snapshot for the span. Their result
+// depends only on the published versions and the weekly plans, so an isolate
+// keeps it until either changes (checked with one small query per request).
+const SOURCE_TTL_MS = 10 * 60000, SOURCE_LIMIT = 120;
+const sourceCache = new Map();
+export class DirectoryBusy extends Error {}
+export function clearDirectoryCache() { sourceCache.clear(); }
+
+function hash(text) {
+  let value = 2166136261;
+  for (let i = 0; i < text.length; i++) value = Math.imul(value ^ text.charCodeAt(i), 16777619);
+  return (value >>> 0).toString(36) + ":" + text.length;
+}
+
+async function sourceVersion(store) {
+  const row = await store.first("SELECT (SELECT group_concat(date||'='||dataset_id||'@'||generation,',') FROM active_versions) published,"
+    + "(SELECT value FROM settings WHERE key='weekly:manifest') plans");
+  return (row?.published ?? "") + "|" + hash(row?.plans ?? "");
+}
+
+async function sources(store, from, to, needle, planNeedle, options = {}) {
+  const context = options.context ?? {};
+  context.version ??= await sourceVersion(store);
+  const key = JSON.stringify([context.version, from, to, needle, planNeedle, Boolean(options.allPlans)]);
+  const at = Date.now(), hit = sourceCache.get(key);
+  if (hit && at - hit.at < SOURCE_TTL_MS) {
+    sourceCache.delete(key); sourceCache.set(key, hit);
+    return hit.value;
+  }
+  // A miss reads many rows: it is counted in the daily budget and refused
+  // when the budget is exhausted rather than risking the account read limit.
+  if (context.charge && !await context.charge()) throw new DirectoryBusy("budget");
+  const value = await readSources(store, from, to, needle, planNeedle, options);
+  sourceCache.set(key, { at, value });
+  while (sourceCache.size > SOURCE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
+  return value;
+}
+
 // Published snapshots for the span (all groups or those containing needle)
 // plus, only when some day has no PDF yet, the weekly plans. Two SQL at most.
-async function sources(store, from, to, needle, planNeedle, { allPlans = false } = {}) {
+async function readSources(store, from, to, needle, planNeedle, { allPlans = false } = {}) {
   const rows = await store.all("SELECT a.date,s.payload FROM active_versions a LEFT JOIN snapshots s "
     + "ON s.dataset_id=a.dataset_id AND instr(s.payload,?)>0 WHERE a.date BETWEEN ? AND ? ORDER BY a.date",
   needle, from, to);
@@ -241,11 +279,11 @@ function freeRooms(entries, time) {
   return { state: time < first ? "before" : at === time ? "lessons" : "break", time, at, rooms: free.slice(0, MAX_ITEMS) };
 }
 
-async function listView(store, kind, now) {
+async function listView(store, kind, now, context) {
   const today = dateInTimezone(now, ZONE);
   if (kind === "group") return { ok: true, status: "ready", kind, items: await groupList(store) };
   const date = await basisDay(store, today);
-  const { byDate, plans } = await sources(store, date, date, "", "", { allPlans: true });
+  const { byDate, plans } = await sources(store, date, date, "", "", { allPlans: true, context });
   const entries = byDate.get(date) ?? [];
   const variants = [...entries.flatMap(({ schedule }) => lessons(schedule).flatMap(lesson => lesson.variants ?? [])), ...planVariants(plans)];
   if (kind === "teacher") {
@@ -266,11 +304,16 @@ function dayShell(date, entries, published) {
   return { date, source: published.has(date) ? "pdf" : entries.length ? "plan" : "none", preliminary };
 }
 
-export async function directoryView(store, userId, query = {}, now = new Date()) {
+export async function directoryView(store, userId, query = {}, now = new Date(), { charge } = {}) {
+  try { return await view(store, userId, query, now, { charge }); }
+  catch (error) { if (error instanceof DirectoryBusy) return { ok: false, status: "busy" }; throw error; }
+}
+
+async function view(store, userId, query, now, context) {
   const kind = query?.kind;
   if (!["group", "teacher", "room"].includes(kind)) return { ok: false, status: "bad-request" };
   const id = typeof query.id === "string" ? clean(query.id).slice(0, 180) : "";
-  if (!id) return listView(store, kind, now);
+  if (!id) return listView(store, kind, now, context);
   const span = range(now, query.week === true);
   const base = { ok: true, kind, id, now: minskNow(now), today: span.today, week: { from: span.start, to: span.end } };
 
@@ -295,7 +338,7 @@ export async function directoryView(store, userId, query = {}, now = new Date())
     if (!key || !/^[^|]+\|[^|]*$/u.test(key)) return { ...base, status: "not-found", label: id, days: [] };
     const [surname, initials] = key.split("|");
     const needle = surnameNeedle(surname);
-    const { published, byDate } = await sources(store, span.start, span.end, needle, needle);
+    const { published, byDate } = await sources(store, span.start, span.end, needle, needle, { context });
     const days = dates(span.start, span.end).map(date => {
       const entries = byDate.get(date) ?? [];
       return { ...dayShell(date, entries, published), events: matchingEvents(entries, variant => teacherMatches(variant.teacher, key)) };
@@ -310,7 +353,7 @@ export async function directoryView(store, userId, query = {}, now = new Date())
   const room = roomLabel(id);
   const roomKey = fold(room);
   const needle = roomNeedle(room);
-  const { published, byDate } = await sources(store, span.start, span.end, needle, needle);
+  const { published, byDate } = await sources(store, span.start, span.end, needle, needle, { context });
   const days = dates(span.start, span.end).map(date => {
     const entries = byDate.get(date) ?? [];
     return { ...dayShell(date, entries, published), events: matchingEvents(entries, variant => splitRooms(variant.room).some(part => fold(part) === roomKey)) };

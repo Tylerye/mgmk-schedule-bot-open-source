@@ -72,6 +72,19 @@ test("a refused global Telegram slot records no send intent or chat stamp", asyn
   assert.equal((await f.store.user(100)).last_api_at, now.getTime());
 });
 
+test("a slot claimed with the lease is not reused once stale or under cooldown", async t => {
+  const f = await personalFixture(); t.after(() => f.close()); await f.store.run("INSERT INTO users(user_id) VALUES(100)");
+  const user = await f.store.user(100), at = Date.now();
+  await f.store.run("INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at", at + 30000);
+  let calls = 0;
+  const client = { async call() { calls++; return true; } };
+  const stale = await telegramOperation(f.store, client, user, "edit", "editMessageText", { text: "x" }, at, { preclaimed: at - 700, queuedEdit: true });
+  assert.ok(stale.retryAt >= at + 30000, JSON.stringify(stale));
+  assert.equal(calls, 0, "a stale preclaim goes back through rate_gate");
+  assert.equal((await telegramOperation(f.store, client, user, "edit", "editMessageText", { text: "x" }, at, { preclaimed: Date.now(), queuedEdit: true })).done, true);
+  assert.equal(calls, 1, "a fresh preclaim sends without another claim");
+});
+
 test("durable send intent: timeout/restart is uncertain, 429 waits, 403 blocks, safe edit retry", async t => {
   const f = await personalFixture(); t.after(() => f.close()); await f.store.run("INSERT INTO users(user_id) VALUES(100)");
   const user = await f.store.user(100); let calls = 0;

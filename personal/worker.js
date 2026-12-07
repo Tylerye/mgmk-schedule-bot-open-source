@@ -30,6 +30,9 @@ const CRON_PUMP_MS = 50000;
 const FINISH_SETTLE_MS = 29000;
 const DELIVERY_WAVE_USERS = 44;
 const STALE_INBOX_MS = 30 * 60000;
+// The update enters the queue only when the budget reservation before it in
+// the same batch changed its row: a refused tap is never visible to Cron.
+const admitAfterReserve = ([sql, ...args]) => [sql + " AND changes()=1", ...args];
 const DELIVERY_LANES = 6;
 // Seek to each distinct priority so sparse queues can use the due bound.
 const pendingPriorities = "WITH RECURSIVE priorities(priority) AS ("
@@ -304,7 +307,12 @@ export default {
         }
         if (path === "/miniapp/directory") {
           if (!["teacher","group","room"].includes(input.kind)) return json({ ok: false }, 400);
-          return json(await directoryView(store, userId, input, now));
+          // Only a cache miss reads the snapshots; it is charged to the daily budget.
+          const result = await directoryView(store, userId, input, now, { charge: async () => {
+            const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
+            return budget.mode !== "stopped";
+          } });
+          return json(result, result.status === "busy" ? 429 : 200);
         }
         if (path === "/miniapp/file" || path === "/miniapp/upload") {
           if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, userId, env.ADMIN_USER_ID)
@@ -398,7 +406,7 @@ export default {
       }
       const botInbox = path === "/inbox" && !app;
       const budget = await store.budget(now, path === "/tick" ? 2 : 1, {
-        with: botInbox ? [enqueueStatement(update, now.getTime())] : [],
+        with: botInbox ? [admitAfterReserve(enqueueStatement(update, now.getTime()))] : [],
         service: path === "/health",
         router: ["/tick", "/tick/inbox", "/tick/delivery", "/tick/due", "/tick/fanout"].includes(path),
         userWork: /^\/(inbox|delivery|due)\/-?\d+$/u.test(path),
@@ -519,20 +527,25 @@ export default {
           await env.LEGACY.fetch("https://legacy.internal/internal/personal/recover", { method: "POST", headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}` } });
         }
       } else if (path === "/tick/inbox") {
-        const oldest = "SELECT * FROM inbox WHERE status='pending' ORDER BY update_id LIMIT 1";
-        let row = await store.first(oldest);
+        // Cron serves the oldest update of a user nobody is serving now. A busy
+        // user no longer stops the pass, and a lease holder's update is left
+        // to it, including by the cleanup below.
+        const free = "status='pending' AND NOT EXISTS(SELECT 1 FROM locks l WHERE l.user_id=inbox.user_id AND l.expires_at>?)";
+        const oldest = () => store.first("SELECT * FROM inbox WHERE " + free + " ORDER BY update_id LIMIT 1", now.getTime());
+        let row = await oldest();
         // An update that could not be processed for half an hour is closed
         // without a reply: retrying it kept every Cron busy (07.12.2026).
         const stale = now.getTime() - STALE_INBOX_MS;
         if (row && row.received_at < stale) {
-          await store.run("UPDATE inbox SET status='rejected',payload='{}',completed_at=? WHERE status='pending' AND received_at<?", now.getTime(), stale);
-          row = await store.first(oldest);
+          await store.run("UPDATE inbox SET status='rejected',payload='{}',completed_at=? WHERE update_id IN "
+            + "(SELECT update_id FROM inbox WHERE " + free + " AND received_at<? ORDER BY update_id LIMIT 20)", now.getTime(), now.getTime(), stale);
+          row = await oldest();
         }
         const result = row && await internal(env, `/inbox/${row.update_id}`);
         // A busy update is woken by its lease holder or the next Cron; the
         // pump does not spin on it.
         return json({ ok: true, delivery: Boolean(result?.delivery),
-          pending: Boolean(row && !result?.busy && await store.first("SELECT 1 FROM inbox WHERE status='pending' LIMIT 1")) });
+          pending: Boolean(row && !result?.busy && await store.first("SELECT 1 FROM inbox WHERE " + free + " LIMIT 1", now.getTime())) });
       } else if (inboxRow) {
         return json(await processInboxRow(store, env, inboxRow, now, context));
       } else if (path === "/tick/fanout") {

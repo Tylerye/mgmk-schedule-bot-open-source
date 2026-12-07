@@ -91,11 +91,36 @@ function openDetail(key, item) {
     painted.replaceChildren(DayPager(own ? state.data.week.days : result.days || [], cursor, {own,heading:display(key,{...item,label}),view:key}));
   }
   push(paint);
-  if (key !== "group" || item.id !== state.data.group.id)
-    api("directory",{kind:key,id:item.id,week:true}).then(value => {
-      result = value;
-      if (key === "group" && value.label) syncSaved("group", [{ id: item.id, label: value.label }]);
-    }, e => { error = e.status === 429 ? "busy" : "offline"; }).finally(show);
+  if (key === "group" && item.id === state.data.group.id) return;
+  // A schedule opened today shows at once from the saved copy. A copy older
+  // than five minutes is refreshed in the background; a new PDF appears then.
+  const copy = detailCopy(key, item.id);
+  if (copy) { result = copy.value; show(); }
+  if (copy && Date.now() - copy.at < DETAIL_FRESH_MS) return;
+  api("directory",{kind:key,id:item.id,week:true}).then(value => {
+    result = value;
+    keepDetail(key, item.id, value);
+    if (key === "group" && value.label) syncSaved("group", [{ id: item.id, label: value.label }]);
+  }, e => { if (!result) error = e.status === 429 ? "busy" : "offline"; }).finally(show);
+}
+const DETAIL_FRESH_MS = 5 * 60000, DETAIL_LIMIT = 30, detailIndex = "mgmk.detail.v1.index";
+const detailKey = (key, id) => "mgmk.detail.v1." + key + "." + id;
+function detailCopy(key, id) {
+  try {
+    const item = JSON.parse(localStorage.getItem(detailKey(key, id)));
+    return item?.date === today() && item.lang === state.lang && Number.isFinite(item.at) && Array.isArray(item.value?.days) ? item : null;
+  } catch { return null; }
+}
+function keepDetail(key, id, value) {
+  if (!Array.isArray(value?.days)) return;
+  try {
+    const name = detailKey(key, id);
+    const index = (JSON.parse(localStorage.getItem(detailIndex)) || []).filter(entry => entry !== name && typeof entry === "string");
+    index.unshift(name);
+    for (const old of index.splice(DETAIL_LIMIT)) localStorage.removeItem(old);
+    localStorage.setItem(name, JSON.stringify({ date: today(), lang: state.lang, at: Date.now(), value }));
+    localStorage.setItem(detailIndex, JSON.stringify(index));
+  } catch { /* Optional cache. */ }
 }
 const isFavorite = (key, id) => saved("favorites").some(other => other.kind === key && other.id === id);
 function starred(el, on) {

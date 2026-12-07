@@ -54,6 +54,10 @@ const claimSql = "INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) ON CON
 // An inline tap claims its global slot in the same batch as its user lease.
 export const telegramSlotStatement = (claimedAt, [condition, ...args] = ["1"]) => ["INSERT INTO rate_gate(key,next_at) SELECT 'telegram',? WHERE "
   + condition + " ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at WHERE rate_gate.next_at<=? RETURNING next_at", claimedAt + 84, ...args, claimedAt];
+// A slot claimed with the lease is used only while it is fresh and no 429
+// cooldown was seen since; otherwise the send claims again through rate_gate.
+const PRECLAIM_FRESH_MS = 600;
+let cooldownUntil = 0;
 async function claimTelegramSlot(store, user, interval, now, clock, deadline = Infinity) {
   let claimedAt;
   for (let attempt = 0; ; attempt++) {
@@ -98,7 +102,9 @@ export async function telegramOperation(store, client, user, key, method, body, 
       + " ON CONFLICT(id) DO UPDATE SET status='started',started_at=excluded.started_at", id, user.user_id, method, at]] : []),
     ...(command ? [] : [["UPDATE users SET last_api_at=? WHERE user_id=? AND " + claimed, at, user.user_id]]),
   ];
-  let slot = Number.isFinite(preclaimed) && (user.last_api_at ?? 0) + interval <= preclaimed ? { claimedAt: preclaimed } : null;
+  const sendAt = clock?.() ?? Date.now();
+  let slot = Number.isFinite(preclaimed) && (user.last_api_at ?? 0) + interval <= preclaimed
+    && sendAt - preclaimed <= PRECLAIM_FRESH_MS && sendAt >= cooldownUntil ? { claimedAt: preclaimed } : null;
   let recorded = false;
   const first = clock?.() ?? now;
   if (!slot && !deferEditStamp && (user.last_api_at ?? 0) + interval <= first) {
@@ -149,6 +155,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
     }
     if (error.errorCode === 429) {
       const retryAt = (clock?.() ?? now) + Math.max(1, Number(error.parameters?.retry_after) || 30) * 1000;
+      cooldownUntil = Math.max(cooldownUntil, retryAt);
       await store.batch([["UPDATE rate_gate SET next_at=MAX(next_at,?) WHERE key='telegram'", retryAt], ...(journal ? [["UPDATE operations SET status='retry' WHERE id=?", id]] : [])]);
       const count = await store.setting("429", 0);
       await store.setSetting("429", count + 1);
@@ -251,6 +258,7 @@ async function deliverHomeworkMedia(store, client, user, job, requests, now, clo
       if (error.errorCode === 400 && cursor < end) { cursor = end - 1; continue; }
       if (error.errorCode === 429) {
         const retryAt = (clock?.() ?? now) + Math.max(1, Number(error.parameters?.retry_after) || 30) * 1000;
+      cooldownUntil = Math.max(cooldownUntil, retryAt);
         const rejected = await store.setting("429", 0);
         await store.setSetting("429", rejected + 1);
         return defer(cursor, retryAt, [["UPDATE rate_gate SET next_at=MAX(next_at,?) WHERE key='telegram'", retryAt]]);

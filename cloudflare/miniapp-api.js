@@ -81,7 +81,7 @@ async function handle(request, env, route, timing) {
       headers: { authorization: "Bearer " + env.PERSONAL_SHARED_SECRET, "content-type": "application/json" },
       body: JSON.stringify({ ...data, userId: id }) });
     timing.push(path.split("/").at(-1).replace(/[^a-z-]/gu, "") + ";dur=" + (Date.now() - at));
-    if (!response.ok) throw new InputError([400,403,404,409,413,422].includes(response.status) ? response.status : 503, "personal");
+    if (!response.ok) throw new InputError([400,403,404,409,413,422,429].includes(response.status) ? response.status : 503, "personal");
     return response;
   };
   if (route === "delete") {

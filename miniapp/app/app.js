@@ -275,7 +275,7 @@ async function clearAccountCache() {
   try {
     for (const name of Object.keys(localStorage)) {
       if (name.startsWith("mgmk.split." + viewer + ".") || name.startsWith("mgmk.directory." + viewer + ".")
-        || name.startsWith("mgmk.directory.v2.") || ["mgmk.app.v0","mgmk.app.v1","mgmk.motion","mgmk.demo.now"].includes(name))
+        || name.startsWith("mgmk.directory.v2.") || name.startsWith("mgmk.detail.") || ["mgmk.app.v0","mgmk.app.v1","mgmk.motion","mgmk.demo.now"].includes(name))
         localStorage.removeItem(name);
     }
   } catch { /* Storage is optional. */ }

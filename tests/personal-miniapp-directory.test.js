@@ -1,16 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { directoryView } from "../src/personal/miniapp-directory.js";
+import { clearDirectoryCache, directoryView } from "../src/personal/miniapp-directory.js";
 
 test("one room spelled in two cases is one list entry whose card keeps every class", async () => {
+  clearDirectoryCache();
   const db = new DatabaseSync(":memory:");
   try {
-    db.exec("CREATE TABLE active_versions(date TEXT, dataset_id TEXT);"
+    db.exec("CREATE TABLE active_versions(date TEXT, dataset_id TEXT, generation INTEGER DEFAULT 1);"
       + "CREATE TABLE snapshots(dataset_id TEXT, payload TEXT);"
       + "CREATE TABLE settings(key TEXT, value TEXT)");
     const date = "2026-11-11";
-    db.prepare("INSERT INTO active_versions VALUES (?, ?)").run(date, "sample");
+    db.prepare("INSERT INTO active_versions(date,dataset_id) VALUES (?, ?)").run(date, "sample");
     const insert = db.prepare("INSERT INTO snapshots VALUES (?, ?)");
     for (const [group, room, number, start, end] of [
       ["11А", "120А", 1, "08:15", "09:00"],
