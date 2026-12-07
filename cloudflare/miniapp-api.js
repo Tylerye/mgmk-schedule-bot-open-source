@@ -1,5 +1,5 @@
 import { miniAppIdentity } from "./miniapp-auth.js";
-import { miniAppAllowed, miniAppMember, miniAppMode, miniAppTesters } from "../src/personal/miniapp-access.js";
+import { miniAppAllowed, miniAppMode } from "../src/personal/miniapp-access.js";
 import { appAction, appUpdateId, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { attachmentKeyValid, collectHomeworkMedia, mediaKey } from "../src/personal/homework-media.js";
 import { InputError, readJson } from "./request-json.js";
@@ -64,18 +64,14 @@ async function handle(request, env, route, timing) {
   if (mode === "off" || env.PERSONAL_ENABLED !== "true") return fail(404);
   if (request.method !== "POST" && !(route === "file" && request.method === "GET")) return fail(405);
   const url = new URL(request.url);
-  const owner = Number(env.ADMIN_USER_ID);
   const linked = route === "file" && request.method === "GET" && url.searchParams.has("signature");
-  // A file link is signed for one member; try the owner and each tester.
-  let id = null, proof = null;
-  if (linked) {
-    for (const member of [owner, ...miniAppTesters(env.PERSONAL_MINIAPP_TESTERS).map(Number)])
-      if ((proof = await verifyFileLink(url.searchParams, env.PERSONAL_SHARED_SECRET, member))) { id = member; break; }
-  } else id = await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
+  // A download link carries the account it was signed for.
+  const proof = linked ? await verifyFileLink(url.searchParams, env.PERSONAL_SHARED_SECRET) : null;
+  const id = linked ? (proof ? Number(proof.user) : null) : await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
   const accountRoute = route === "consent" || route === "delete";
   const privacy = privacyEnabled(env);
   if (accountRoute && !privacy) return fail(404);
-  if (!miniAppAllowed(mode, id, env.ADMIN_USER_ID, env.PERSONAL_MINIAPP_TESTERS) || (!accountRoute && route !== "bootstrap" && !miniAppMember(env, id))) return fail(403);
+  if (!miniAppAllowed(mode, id, env.ADMIN_USER_ID)) return fail(403);
   if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
   if (!(await env.MINIAPP_USER.limit({ key: String(id) })).success) return fail(429);
   timing.push("auth;dur=" + (Date.now() - started));
