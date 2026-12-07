@@ -11,6 +11,11 @@ MIT в LICENSE распространяется на собственный ко
 | pdfjs-dist | 5.4.149 | Apache-2.0 |
 | wrangler (инструмент разработки) | 4.146.0 | MIT OR Apache-2.0 |
 
+Mini App включает кириллическое и латинское подмножества Onest из
+[@fontsource-variable/onest 5.3.1](https://www.npmjs.com/package/@fontsource-variable/onest/v/5.3.1).
+Copyright 2021 The Onest Project Authors. Лицензия SIL Open Font License 1.1.
+Полный текст находится в [miniapp/app/fonts/OFL.txt](miniapp/app/fonts/OFL.txt).
+
 Архив исходников не содержит node_modules или собранных библиотек.
 `npm ci` устанавливает зависимости вместе с их собственными лицензиями.
 При распространении сборок или Docker-образов сохраняйте применимые LICENSE

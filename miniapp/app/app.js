@@ -4,10 +4,26 @@ import { schedule, followNewDay } from "./screens/schedule.js";
 import { study } from "./screens/study.js";
 import { find, clearDirectory } from "./screens/find.js";
 import { profile, renderLegal } from "./screens/profile.js";
-import { button, Card, LargeTitle, make, Screen } from "./ui.js";
+import { button, Card, icon, LargeTitle, make, Screen } from "./ui.js";
 import { legalWords } from "./legal.js";
 import { forgetPhotos } from "./media.js";
 import { forgetDevicePhotos, pruneDevicePhotos } from "./device-photos.js";
+
+function applyScheme() {
+  const scheme = webApp?.colorScheme;
+  if (scheme === "light" || scheme === "dark") {
+    document.documentElement.style.colorScheme = scheme;
+  }
+  if (!webApp?.isVersionAtLeast?.("6.1")) return;
+  const rgb = /^rgb\(\s*(\d+)[, ]+\s*(\d+)[, ]+\s*(\d+)\s*\)$/u.exec(getComputedStyle(document.body).backgroundColor);
+  if (!rgb) return;
+  const hex = "#" + rgb.slice(1).map(channel => Number(channel).toString(16).padStart(2, "0")).join("");
+  try { webApp.setHeaderColor?.(hex); } catch { /* Older clients. */ }
+  try { webApp.setBackgroundColor?.(hex); } catch { /* Older clients. */ }
+  try { webApp.setBottomBarColor?.(hex); } catch { /* Older clients. */ }
+}
+applyScheme();
+webApp?.onEvent?.("themeChanged", applyScheme);
 
 const status = document.querySelector("#status"), progress = document.querySelector("#progress");
 let refreshing = false, foreground = false, notice = "loading", syncing = 0;
@@ -62,8 +78,10 @@ export function render() {
       return;
     }
     if (notice === "consent" && consent) {
-      const actions = make("div", null, "actions");
-      cover.append(LargeTitle(policy.about), Card(...policy.consent.map(line => make("p", line, "doc-line"))), actions);
+      const actions = make("div", null, "actions consent-actions"), mark = make("div", null, "consent-mark");
+      mark.append(icon("gear"));
+      cover.classList.add("consent-screen");
+      cover.append(mark, LargeTitle(policy.about), Card(...policy.consent.map(line => make("p", line, "doc-line"))), actions);
       actions.append(button(policy.agree, "primary", acceptPrivacy),
         button(policy.privacy.title, "secondary", () => { consentPolicy = true; render(); }));
       if (consent.collegeUrl) actions.append(button(policy.college, "secondary", () => webApp.openLink(consent.collegeUrl)));

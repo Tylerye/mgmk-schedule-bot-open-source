@@ -87,7 +87,7 @@ export function renderLegal(parent, kind) {
   }
 }
 
-// Five taps on the footnote switch the owner's test mode (an endless class).
+// Five taps on the footnote switch the owner's local test schedule.
 // In that mode the footnote also shows how long the last request took.
 function Footnote() {
   const w = words(), timing = demoMode() && state.timing;

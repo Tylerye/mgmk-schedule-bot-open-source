@@ -1,4 +1,4 @@
-import { capital, demoMode, format, haptic, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
+import { capital, format, haptic, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
 import { Banner, button, EmptyState, icon, make } from "../ui.js";
 import { closeSheet, invalidateRoot, lowMotion, Sheet } from "../nav.js";
 import { subjectId, subjectLabel } from "../subjects.js";
@@ -82,8 +82,7 @@ function LessonRow(event, time, tasks, group, changed, places = new Map(), kind 
   if (event.slot?.length > 1) return SlotRow(event, time, kind);
   const w = words(), active = time && event.start <= time && time < event.end;
   const row = make("article", null, "lesson" + (active ? " active" : time && event.end <= time ? " past" : ""));
-  const when = make("div", null, "when"), body = make("div", null, "lesson-body");
-  when.append(make("time", event.start), make("time", event.end));
+  const when = LessonTime(event), body = make("div", null, "lesson-body");
   const view = lessonView(event, group);
   const several = view.variants.length > 1, uniform = sameSubject({ variants: view.variants });
   const head = make("div", null, "lesson-head");
@@ -115,6 +114,22 @@ function LessonRow(event, time, tasks, group, changed, places = new Map(), kind 
   row.append(when, body);
   return row;
 }
+function LessonTime(event) {
+  const when = make("div", null, "when");
+  if (event.number > 0) when.append(make("b", String(event.number), "num"));
+  when.append(make("time", event.start), make("time", event.end));
+  return when;
+}
+
+function StatusDay([first, ...rest]) {
+  const card = make("section", null, "status-day"), mark = make("div", null, "status-mark");
+  const text = make("div", null, "status-text");
+  mark.append(icon("gear"));
+  text.append(make("strong", first), make("small", words().allDay),
+    ...rest.map(note => make("p", note, "status-note")));
+  card.append(mark, text);
+  return card;
+}
 // A full-width bar in the text column of the class, so it lines up with the
 // subject and the room. Several tasks say how many and open a short list.
 function HomeworkLink(own) {
@@ -140,8 +155,7 @@ function taskList(own) {
 function SlotRow(event, time, kind) {
   const w = words(), active = time && event.start <= time && time < event.end;
   const row = make("article", null, "lesson" + (active ? " active" : time && event.end <= time ? " past" : ""));
-  const when = make("div", null, "when"), body = make("div", null, "lesson-body"), head = make("div", null, "lesson-head");
-  when.append(make("time", event.start), make("time", event.end));
+  const when = LessonTime(event), body = make("div", null, "lesson-body"), head = make("div", null, "lesson-head");
   head.append(make("strong", [...new Set(event.slot.map(item => item.subject))].join(" / "), "subject"));
   const groups = new Set(event.slot.flatMap(item => item.groups ?? []));
   body.append(head, make("p", w.groupCount(groups.size), "meta"));
@@ -211,7 +225,13 @@ function WeekStrip(date, select, map) {
   return row;
 }
 function dayList(item, tasks, group, changed, view) {
-  const w = words(), box = make("div", null, "day-list"), note = dayBanner(item);
+  const w = words(), box = make("div", null, "day-list");
+  if (!item.events.length && item.notes?.length && !item.degraded) {
+    box.classList.add("status-list");
+    box.append(StatusDay(item.notes));
+    return box;
+  }
+  const note = dayBanner(item);
   if (note) box.append(note);
   const time = item.date === today() ? nowTime() : null;
   if (!item.events.length) box.append(EmptyState(item.source !== "none" ? w.emptyDay
@@ -238,17 +258,34 @@ function dayList(item, tasks, group, changed, view) {
   return box;
 }
 const clockOf = total => String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0");
-// Owner test mode: an endless 45-minute class that restarts on its own.
-// Times stay within the day: a class ending at midnight ends at "24:00", so
-// string comparison with the current time still works.
-function demoLessons(time) {
-  const now = minutes(time), start = now - now % 45, w = words(), clock = total => total >= 1440 ? "24:00" : clockOf(total);
-  const lessons = [{ type: "lesson", number: 0, start: clockOf(start), end: clock(start + 45), subject: w.demoSubject, room: "", teacher: w.demoMeta, variants: [], demo: true }];
-  if (start + 100 <= 1440) lessons.push({ type: "lesson", number: -1, start: clockOf(start + 55), end: clock(start + 100), subject: w.demoSubject, room: "", teacher: "", variants: [], demo: true });
-  return lessons;
+
+// These synthetic days are created only for rendering the Schedule tab.
+function demoDays(date, time) {
+  const now = minutes(time), start = now - now % 45, w = words();
+  const next = offsetDate(date, 1), practice = sunday(next) ? offsetDate(next, 1) : next;
+  const events = [
+    { type: "lesson", number: 1, start: start - 55, end: start - 10, subject: w.demoMath },
+    { type: "lesson", number: 0, start, end: start + 45, subject: w.demoSubject },
+    { type: "lesson", number: 3, start: start + 55, end: start + 100, subject: w.demoHistory },
+    { type: "lunch", start: start + 100, end: start + 130 },
+    { type: "lesson", number: 4, start: start + 130, end: start + 175, subject: w.demoLater },
+  ].filter(event => event.end > 0 && (event.type === "lunch" ? event.end <= 1440 : event.start < 1440))
+    .map(event => ({ ...(event.type === "lesson" ? { room: "301", teacher: w.demoMeta, variants: [] } : {}), ...event,
+      start: clockOf(Math.max(0, event.start)), end: clockOf(Math.min(1440, event.end)) }));
+  return [{ date, source: "demo", events }, { date: practice, source: "demo", events: [], notes: [w.demoPractice] }];
+}
+
+function Count(text, duration) {
+  const box = make("span", null, "now-time"), at = text.indexOf(duration);
+  if (at < 0) { box.textContent = text; return box; }
+  const before = text.slice(0, at).trim(), after = text.slice(at + duration.length).trim();
+  if (before) box.append(make("small", before), " ");
+  box.append(make("b", duration));
+  if (after) box.append(" ", make("small", after));
+  return box;
 }
 function NowCard(day, group, slide) {
-  const w = words(), time = nowTime(), lessons = demoMode() ? demoLessons(time) : lessonsOf(day);
+  const w = words(), time = nowTime(), lessons = lessonsOf(day);
   const at = lessons.findIndex(lesson => lesson.end > time), event = lessons[at];
   if (!event) return null;
   const view = lessonView(event, group), chosen = view.own ?? event, running = event.start <= time;
@@ -258,7 +295,7 @@ function NowCard(day, group, slide) {
   const head = make("div", null, "now-head"), left = minutes(running ? event.end : event.start) - minutes(time);
   const previous = lessons[at - 1], inBreak = !running && previous && previous.end <= time;
   head.append(make("span", running ? w.now : inBreak ? w.breakNow : w.inMinutes(left), "now-label"),
-    make("span", running ? w.left(left) : inBreak ? w.inMinutes(left) : event.start, "now-time"));
+    running ? Count(w.left(left), w.duration(left)) : inBreak ? Count(w.inMinutes(left), w.duration(left)) : make("span", event.start, "now-time"));
   card.append(head);
   if (view.split && !view.own) {
     card.append(make("strong", sameSubject(view.split) ? event.subject : [...new Set(view.split.variants.map(v => v.subject))].join(" / ")),
@@ -312,16 +349,18 @@ function labelled(day) {
   return named.get(day);
 }
 const EASE = "cubic-bezier(.2,.8,.25,1)";
-export function DayPager(days, cursor, { own = false, heading, view = "group" } = {}) {
+export function DayPager(days, cursor, { own = false, demo = false, heading, view = "group" } = {}) {
   const shell = make("div", null, "day-view");
   const map = new Map(days.map(d => [d.date, labelled(d)]));
+  const demoDate = own && demo ? today() : null;
+  if (demoDate) for (const day of demoDays(demoDate, nowTime())) map.set(day.date, day);
   const fallback = date => map.get(date) ?? { date, events: [], source: "none" };
   const tasks = own ? state.data.homework.filter(t => !t.done) : [];
   const group = own ? state.data.group.id : null;
   let enter = 0;
   function select(date) { cursor.date = date; draw(); }
   function draw() {
-    const date = cursor.date ?? defaultDay(days), current = fallback(date);
+    const date = cursor.date ?? demoDate ?? defaultDay(days), current = fallback(date);
     // An empty Sunday is not a page to swipe through; it shows only when it is the open day.
     const keys = [...new Set([...map.keys(), date])]
       .filter(key => key === date || !sunday(key) || fallback(key).events.length).sort(), at = keys.indexOf(date);
@@ -331,7 +370,7 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
     };
     const pager = make("div", null, "day-pager"), slide = dayList(current, tasks, group, changed, view);
     pager.append(slide);
-    const now = own && (date === today() || demoMode()) ? NowCard(current, group, slide) : null;
+    const now = own && date === today() ? NowCard(current, group, slide) : null;
     const hint = own && keys.length > 1 && !swipeKnown() ? SwipeHint() : null;
     const strip = WeekStrip(date, select, map);
     shell.replaceChildren(DayHeader(date, heading, current.preliminary), strip, ...(hint ? [hint] : []), ...(now ? [now] : []), pager);
