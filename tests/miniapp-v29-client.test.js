@@ -14,6 +14,10 @@ class Element {
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this[name] = value; }
   addEventListener(name, callback) { this[name] = callback; }
+  querySelector(selector) {
+    const [, number] = selector.match(/^\[data-lesson="(\d+)"\]$/);
+    return this.findAll(child => String(child.dataset.lesson) === number)[0];
+  }
   get text() { return (this.textContent ?? "") + this.children.map(child => child.text ?? child).join(""); }
   findAll(predicate) {
     return this.children.flatMap(child => child instanceof Element
@@ -95,13 +99,19 @@ test("demo lessons and practice are local, roll over and restore the original ti
   const render = () => { const parent = new Element("main"); schedule(parent); return parent; };
   assert.equal(toggleDemo(), true);
   let view = render();
-  assert.match(byClass(view, "now")[0].text, /Технология машиностроения/u);
-  assert.match(byClass(view, "active")[0].text, /каб\. 301 · проверка/u);
-  assert.equal(byClass(byClass(view, "active")[0], "num").length, 0);
+  const now = byClass(view, "now")[0], active = byClass(view, "active")[0];
+  assert.match(now.text, /Технология машиностроения/u);
+  assert.match(active.text, /каб\. 301 · проверка/u);
+  assert.equal(byClass(active, "num")[0].text, "2");
+  assert.equal(String(active.dataset.lesson), "2");
+  let scrollOptions;
+  active.scrollIntoView = options => { scrollOptions = options; };
+  now.click();
+  assert.deepEqual(scrollOptions, { block: "center", behavior: "instant" });
   assert.match(byClass(view, "lunch")[0].text, /30 мин/u);
   assert.match(byClass(view, "now-next")[0].text, /История Беларуси/u);
   t.mock.timers.setTime(Date.parse("2026-12-05T06:45:00Z"));
-  assert.equal(byClass(render(), "active")[0].children[0].children[0].text, "09:45");
+  assert.equal(byClass(byClass(render(), "active")[0], "when")[0].children[1].text, "09:45");
   assert.match(DayPager(days, { date: monday }, { own: true, demo: true }).text, /Производственное обучение/u);
   assert.doesNotMatch(DayPager(days, { date }, { own: true, heading: "8Са" }).text, /Технология машиностроения/u);
   assert.equal(toggleDemo(), false);

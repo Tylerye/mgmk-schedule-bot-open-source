@@ -265,7 +265,7 @@ function demoDays(date, time) {
   const next = offsetDate(date, 1), practice = sunday(next) ? offsetDate(next, 1) : next;
   const events = [
     { type: "lesson", number: 1, start: start - 55, end: start - 10, subject: w.demoMath },
-    { type: "lesson", number: 0, start, end: start + 45, subject: w.demoSubject },
+    { type: "lesson", number: 2, start, end: start + 45, subject: w.demoSubject },
     { type: "lesson", number: 3, start: start + 55, end: start + 100, subject: w.demoHistory },
     { type: "lunch", start: start + 100, end: start + 130 },
     { type: "lesson", number: 4, start: start + 130, end: start + 175, subject: w.demoLater },
