@@ -1,4 +1,4 @@
-import { manualJobsOnly, personalQuota } from './quota.js';
+import { commandsWhenIdle, manualJobsOnly, personalQuota } from './quota.js';
 import { dateInTimezone } from '../dates.js';
 const stoppedDays = new WeakMap();
 const idleReadEstimate = new WeakMap();
@@ -8,11 +8,13 @@ const replaceJob = `payload=${keepMissingNotice('excluded.payload')},revision=ex
 const samePendingJob = "jobs.status='pending' AND jobs.epoch=excluded.epoch";
 const decodeCard = row => row && { ...row, parts: JSON.parse(row.parts), schedule: row.schedule_payload ? JSON.parse(row.schedule_payload) : null };
 const decodeUser = row => row && { ...row, auto_pin: row.auto_pin === null ? true : JSON.parse(row.auto_pin) };
-const selectUser = id => ["SELECT u.*, p.value AS auto_pin, EXISTS(SELECT 1 FROM settings WHERE key=?) AS has_homework "
-  + "FROM users u LEFT JOIN settings p ON p.key=? WHERE u.user_id=?", `homework:${id}`, `auto-pin:${id}`, id];
+const selectUser = (id, commandKeys = []) => ["SELECT u.*, p.value AS auto_pin, EXISTS(SELECT 1 FROM settings WHERE key=?) AS has_homework"
+  + (commandKeys.length ? ",(SELECT json_group_object(key,json(value)) FROM settings WHERE key IN (?,?,?)) AS command_markers " : " ")
+  + "FROM users u LEFT JOIN settings p ON p.key=? WHERE u.user_id=?", `homework:${id}`, ...commandKeys, `auto-pin:${id}`, id];
 const ownsLock = ' AND EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)';
 const readyJob = " FROM jobs WHERE user_id=? AND status='pending' AND due<=?";
-const selectJob = (id, due, mode, token) => ["SELECT *" + readyJob + manualJobsOnly(mode)
+const deliveryFilter = mode => mode === "normal" ? commandsWhenIdle("jobs") : manualJobsOnly(mode);
+const selectJob = (id, due, mode, token) => ["SELECT *" + readyJob + deliveryFilter(mode)
   + (token ? ownsLock : '') + " ORDER BY priority,due,id LIMIT 1", id, due, ...(token ? [id, token] : [])];
 export function jobConflictUpdate({ publication = false } = {}) {
   // An automatic refresh can also satisfy a pending manual request. Keep its
@@ -64,8 +66,8 @@ export class PersonalStore {
   setSetting(key, value) {
     return this.run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value", key, JSON.stringify(value));
   }
-  async user(id) {
-    return decodeUser(await this.first(...selectUser(id)));
+  async user(id, { commandKeys } = {}) {
+    return decodeUser(await this.first(...selectUser(id, commandKeys)));
   }
   async pendingJob(id, due, mode) {
     return this.first(...selectJob(id, due, mode));
@@ -148,7 +150,7 @@ export class PersonalStore {
     const admission = dueOnly
       ? ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=?)", id, now]
       : deliveryMode === undefined ? ["1"]
-        : ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) AND EXISTS(SELECT 1" + readyJob + manualJobsOnly(deliveryMode) + ")", id, id, now];
+        : ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) AND EXISTS(SELECT 1" + readyJob + deliveryFilter(deliveryMode) + ")", id, id, now];
     const claim = ["INSERT INTO locks(user_id,token,expires_at) SELECT ?,?,? WHERE "
       + admission[0]
       + " ON CONFLICT(user_id) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at WHERE locks.expires_at<=? RETURNING token",

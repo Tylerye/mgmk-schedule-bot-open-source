@@ -78,13 +78,14 @@ export async function telegramOperation(store, client, user, key, method, body, 
     return { uncertain: true };
   }
   if (old?.status === "failed") return { failed: true, ...(old.result ? JSON.parse(old.result) : {}) };
-  const interval = ["editMessageText", "answerCallbackQuery"].includes(method) ? 120 : 1050;
+  const command = method === "setMyCommands";
+  const interval = command ? 0 : ["editMessageText", "answerCallbackQuery"].includes(method) ? 120 : 1050;
   const slot = await claimTelegramSlot(store, user, interval, now, clock);
   if (slot.retryAt) return slot;
   const { claimedAt } = slot;
   await store.batch([
     ...(journal ? [["INSERT INTO operations(id,user_id,method,status,started_at) VALUES(?,?,?,'started',?) ON CONFLICT(id) DO UPDATE SET status='started',started_at=excluded.started_at", id, user.user_id, method, claimedAt]] : []),
-    ["UPDATE users SET last_api_at=? WHERE user_id=?", claimedAt, user.user_id],
+    ...(command ? [] : [["UPDATE users SET last_api_at=? WHERE user_id=?", claimedAt, user.user_id]]),
   ]);
   try {
     let themeAccepted;

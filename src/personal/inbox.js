@@ -46,8 +46,10 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     const first = await store.first("SELECT update_id FROM inbox WHERE user_id=? AND status='pending' AND update_id<=? ORDER BY update_id LIMIT 1",row.user_id,row.update_id);
     if (!first) return;
     if (first.update_id !== row.update_id) { earlier = first.update_id; return; }
-    let user = await store.user(row.user_id);
     const app = update.source === "miniapp";
+    const syncMenu = !app && syncCommands && /^(?:start|app|settings|lang:(?:ru|en))$/u.test(update.action);
+    const commandKeys = syncMenu ? PRIVATE_COMMAND_LANGUAGES.map(code => `commands-v2:${row.user_id}:${code}`) : [];
+    let user = await store.user(row.user_id, { commandKeys });
     const reject = (status = "rejected") => store.run("UPDATE inbox SET status=?,payload='{}',completed_at=? WHERE update_id=?",
       status, Date.now(), row.update_id);
     if (update.requirePrivacy && !await store.first("SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0", row.user_id)) {
@@ -56,7 +58,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     if (app && (!user || user.blocked || !user.group_id)) { await reject(); return; }
     if (!user) {
       await store.run("INSERT OR IGNORE INTO users(user_id) VALUES(?)", row.user_id);
-      user = await store.user(row.user_id);
+      user = await store.user(row.user_id, { commandKeys });
     }
     let homeworkState;
     if (update.action === "hw:plain" || update.action === "hw:text") {
@@ -324,16 +326,16 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     // Returning from a block re-enables delivery, but pause remains a choice.
     if (app) { user.screen = original.screen; user.support_seen = original.support_seen; }
     else user.blocked = 0;
-    if (!app && syncCommands) {
-      const keys = PRIVATE_COMMAND_LANGUAGES.map(code => `commands-v2:${user.user_id}:${code}`);
-      const markers = new Map((await store.all("SELECT key,value FROM settings WHERE key IN (?,?,?)", ...keys))
-        .map(row => [row.key, JSON.parse(row.value)]));
+    if (syncMenu) {
+      const markers = JSON.parse(user.command_markers);
       for (const [index, code] of PRIVATE_COMMAND_LANGUAGES.entries()) {
         const version = privateCommandsVersion(code || user.language, Boolean(miniAppUrl));
-        if (markers.get(keys[index]) === version) continue;
-        const pending = await store.first("SELECT 1 FROM jobs WHERE id=? AND status='pending' AND epoch=? AND json_extract(payload,'$.version')=?",
-          `${user.user_id}:commands:${code}`, user.epoch, version);
-        if (!pending) commandJobs.push(job(user, "commands", code, { priority: 5, payload: { manual: true, version } }));
+        if (markers[commandKeys[index]] === version) continue;
+        const command = job(user, "commands", code, { priority: 5, payload: { version } });
+        command[0] = command[0].replace("VALUES(?,?,?,?,?,?,?,?)", "SELECT * FROM (VALUES(?,?,?,?,?,?,?,?)) "
+          + "WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE id=? AND status='pending' AND epoch=? AND json_extract(payload,'$.version')=?)");
+        command.push(command[1], user.epoch, version);
+        commandJobs.push(command);
       }
     }
     const starting = update.action === "start" && user.group_id;

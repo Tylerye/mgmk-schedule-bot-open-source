@@ -7,7 +7,7 @@ import { activateWeeklyPlan, weeklySourceStatus } from "../src/personal/weekly-p
 import { readJson, InputError } from "../cloudflare/request-json.js";
 import { validHomeworkUpdate } from "../src/personal/update.js";
 import { pilotAllowed } from "../cloudflare/personal-relay.js";
-import { manualJobsOnly } from '../src/personal/quota.js';
+import { commandsWhenIdle, manualJobsOnly } from '../src/personal/quota.js';
 import { backgroundPolicy } from '../src/background-policy.js';
 import { deliveryHealth } from '../src/personal/delivery.js';
 import { albumDelay, attachmentKeyValid, homeworkAttachmentKey, homeworkMediaAllowed } from "../src/personal/homework-media.js";
@@ -491,9 +491,10 @@ export default {
         const publication = url.searchParams.get("publication") === "1";
         const prefix = publication ? "" : pendingPriorities;
         const range = publication ? "" : priorityRange;
+        const eligibility = budget.mode === "normal" ? commandsWhenIdle("j") : manualJobsOnly(budget.mode);
         const rows = await store.all(prefix + "SELECT user_id FROM (SELECT j.user_id,j.priority,j.due,u.last_api_at FROM jobs j "
           + "JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.last_api_at<=?"
-          + range + manualJobsOnly(budget.mode) + " AND u.blocked=0 ORDER BY j.priority,j.due LIMIT 128) "
+          + range + eligibility + " AND u.blocked=0 ORDER BY j.priority,j.due LIMIT 128) "
           + "GROUP BY user_id ORDER BY MIN(priority),MIN(due),MIN(last_api_at) LIMIT ?", now.getTime(), now.getTime() - 1050, DELIVERY_WAVE_USERS);
         await runUserLanes(env, rows, id => `/delivery/${id}?background=1`, now.getTime(), DELIVERY_LANES, 8500);
         // Skip still-cooling users without allocating their locks, intents and
@@ -501,9 +502,9 @@ export default {
         // with no eligible recipient waits for the earliest durable deadline.
         const clock = Date.now();
         const next = await store.first(prefix + "SELECT CASE WHEN EXISTS(SELECT 1 FROM jobs j JOIN users u ON u.user_id=j.user_id "
-          + "WHERE j.status='pending' AND j.due<=? AND u.blocked=0 AND u.last_api_at<=?" + range + manualJobsOnly(budget.mode) + " LIMIT 1) THEN ? "
+          + "WHERE j.status='pending' AND j.due<=? AND u.blocked=0 AND u.last_api_at<=?" + range + eligibility + " LIMIT 1) THEN ? "
           + "ELSE (SELECT MIN(MAX(j.due,u.last_api_at+1050)) FROM jobs j JOIN users u ON u.user_id=j.user_id "
-          + "WHERE j.status='pending' AND j.due<=? AND u.blocked=0" + range + manualJobsOnly(budget.mode) + ") END due",
+          + "WHERE j.status='pending' AND j.due<=? AND u.blocked=0" + range + eligibility + ") END due",
           clock, clock - 1050, clock, clock + 1200);
         return json({ ok: true, pending: next?.due != null && next.due <= Date.now() + 1200,
           nextDue: next?.due ?? null, ready: rows.length === DELIVERY_WAVE_USERS && next?.due === clock });
