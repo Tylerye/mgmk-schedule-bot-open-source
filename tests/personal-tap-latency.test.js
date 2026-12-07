@@ -187,8 +187,8 @@ test("workerd applies both date taps 300 ms apart without Cron or extra Personal
   } finally { await bench.dispose(); }
 });
 
-test("workerd edits week and homework screens inline after two Personal round trips", async () => {
-  for (const scenario of ["week", "hw"]) {
+test("workerd edits week, homework and information screens inline after two Personal round trips", async () => {
+  for (const scenario of ["week", "hw", "feedback", "privacy", "support", "updates:0"]) {
     const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
     try {
       const result = await bench.measure(scenario);

@@ -388,10 +388,18 @@ export function DayPager(days, cursor, { own = false, demo = false, heading, vie
     enter = 0;
     // The whole screen below the title turns the day, not only the list of
     // classes: a short day leaves empty space that must swipe too.
-    let touch, neighbor, target, finishing = false;
-    shell.onpointerdown = e => {
-      if (!finishing && e.isPrimary && e.clientX > 28 && !e.target.closest(".week-strip")) touch = { x: e.clientX, y: e.clientY, dx: 0 };
+    let touch, neighbor, target, finishing = false, settle = null;
+    const down = e => {
+      if (finishing) {
+        // A quick next swipe ends the running turn at once and starts on the
+        // new day, instead of being dropped until the animation is over.
+        settle?.();
+        if (shell.onpointerdown !== down) shell.onpointerdown(e);
+        return;
+      }
+      if (e.isPrimary && e.clientX > 28 && !e.target.closest(".week-strip")) touch = { x: e.clientX, y: e.clientY, dx: 0 };
     };
+    shell.onpointerdown = down;
     shell.onpointermove = e => {
       if (!touch || !e.isPrimary) return;
       const dx = e.clientX - touch.x;
@@ -422,8 +430,20 @@ export function DayPager(days, cursor, { own = false, demo = false, heading, vie
       if (lowMotion()) { finish(); return; }
       finishing = true;
       const duration = 180, dir = dx < 0 ? 1 : -1;
-      neighbor.animate([{ transform: neighbor.style.transform }, { transform: "translateX(" + (advance ? 0 : dir * 100) + "%)" }], { duration, fill: "forwards", easing: EASE });
-      slide.animate([{ transform: slide.style.transform }, { transform: "translateX(" + (advance ? -dir * 100 : 0) + "%)" }], { duration, fill: "forwards", easing: EASE }).onfinish = finish;
+      const moves = [
+        neighbor.animate([{ transform: neighbor.style.transform }, { transform: "translateX(" + (advance ? 0 : dir * 100) + "%)" }], { duration, fill: "forwards", easing: EASE }),
+        slide.animate([{ transform: slide.style.transform }, { transform: "translateX(" + (advance ? -dir * 100 : 0) + "%)" }], { duration, fill: "forwards", easing: EASE }),
+      ];
+      let settled = false;
+      settle = () => {
+        if (settled) return;
+        settled = true;
+        moves.forEach(move => move.cancel());
+        finish();
+      };
+      moves[1].onfinish = settle;
+      // A backgrounded WebView may never finish the animation; the day still turns.
+      setTimeout(settle, duration + 220);
     }
     shell.onpointerup = () => release(true);
     shell.onpointercancel = () => release(false);

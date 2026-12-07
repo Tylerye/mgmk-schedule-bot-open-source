@@ -14,7 +14,7 @@ import { editInlineScreen, telegramSlotStatement } from "./delivery.js";
 export const isScheduleTap = update => update.acknowledged && update.messageId
   && /^(?:today|tomorrow|next|schedule|preview:[\d-]+:(?:full|compact)(?::\d+)?|widget-text:[\d-]+)$/u.test(update.action);
 export const isInlineNavigation = update => update.source !== "miniapp" && update.acknowledged && update.messageId
-  && (isScheduleTap(update) || /^(?:menu|settings|week(?::.*)?|groups:[0-9]+|group:.+|table:[\d-]+|hw(?::list:\d+|:show:\d+|:day:[\d-]+(?::\d+)?)?)$/u.test(update.action));
+  && (isScheduleTap(update) || /^(?:menu|settings|week(?::.*)?|groups:[0-9]+|group:.+|table:[\d-]+|hw(?::list:\d+|:show:\d+|:day:[\d-]+(?::\d+)?)?|help|feedback|privacy|support|language|updates:.+)$/u.test(update.action));
 // The date of a schedule screen that does not depend on published dates.
 const fixedScreenDate = (action, now) => /^(?:preview|table|widget-text):/u.test(action) ? action.split(":")[1]
   : ["today", "tomorrow"].includes(action) ? selectedDate([], action, now) : null;

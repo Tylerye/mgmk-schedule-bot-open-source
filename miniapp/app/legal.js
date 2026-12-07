@@ -16,7 +16,7 @@ const ru = {
   confirm: "Удалить профиль, настройки и ДЗ? Бот перестанет присылать сообщения",
   deleting: "Удаляем данные. Если это займет больше минуты, попробуй снова чуть позже",
   deleted: "Твои данные удалены. Сообщения и файлы в чате можно удалить в Telegram",
-  privacy: { title: "Политика", updated: "Редакция 2", sections: [
+  privacy: { title: "Политика", updated: "Редакция от 6 декабря 2026", sections: [
     ["Что хранится", [
       "Telegram ID, группа, язык и настройки — для расписания и уведомлений",
       "Текст ДЗ и ссылки на вложения — файлы хранит Telegram",
@@ -40,7 +40,7 @@ const ru = {
       "Напиши мне в Telegram — @" + AUTHOR_CONTACT,
     ]],
   ] },
-  terms: { title: "Условия использования", updated: "Редакция 2", sections: [
+  terms: { title: "Условия использования", updated: "Редакция от 6 декабря 2026", sections: [
     [null, [
       "Бот и приложение бесплатны",
       "Поддержать автора можно по желанию",
@@ -65,7 +65,7 @@ const en = {
   confirm: "Delete your profile, settings and homework? Messages from the bot will stop",
   deleting: "We’re deleting your data. If it takes more than a minute, try again shortly",
   deleted: "Your data was deleted. You can delete messages and files from the chat in Telegram",
-  privacy: { title: "Privacy policy", updated: "Version 2", sections: [
+  privacy: { title: "Privacy policy", updated: "Version of 6 December 2026", sections: [
     ["What’s stored", [
       "Telegram ID, group, language and settings for your timetable and alerts",
       "Homework text and attachment links — Telegram keeps the files",
@@ -89,7 +89,7 @@ const en = {
       "Message me on Telegram — @" + AUTHOR_CONTACT,
     ]],
   ] },
-  terms: { title: "Terms of use", updated: "Version 2", sections: [
+  terms: { title: "Terms of use", updated: "Version of 6 December 2026", sections: [
     [null, [
       "The bot and app are free",
       "You can support the author if you want to",
