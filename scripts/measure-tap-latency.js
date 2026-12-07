@@ -165,6 +165,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
         await tap(1, scenario === "settings" ? "menu" : "settings");
         await drain();
         await db.prepare("UPDATE users SET last_api_at=0 WHERE user_id=100").run();
+        await db.prepare("UPDATE rate_gate SET next_at=0").run();
         if (scenario === "first") await db.prepare("DELETE FROM settings WHERE key IN ('commands-v2:100:','commands-v2:100:ru','commands-v2:100:en')").run();
         await stats(true);
         telegram.length = 0;
