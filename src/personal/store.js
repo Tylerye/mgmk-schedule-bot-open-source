@@ -45,7 +45,25 @@ export class PersonalStore {
     return result;
   }
   statement(sql, args = []) { return this.db.prepare(sql).bind(...args); }
-  async all(sql, ...args) { return this.measure(await this.statement(sql, args).all()).results; }
+  async all(sql, ...args) {
+    // Reads prefetched in one batch under the same lease are used once.
+    const key = this.primed?.size ? sql + "\u0000" + JSON.stringify(args) : null;
+    if (key && this.primed.has(key)) {
+      const rows = this.primed.get(key);
+      this.primed.delete(key);
+      return rows;
+    }
+    return this.measure(await this.statement(sql, args).all()).results;
+  }
+  prime(statements, results) {
+    this.primed ??= new Map();
+    statements.forEach(([sql, ...args], index) => {
+      if (results[index]) this.primed.set(sql + "\u0000" + JSON.stringify(args), results[index].results ?? []);
+    });
+  }
+  async prefetch(statements) {
+    if (statements.length) this.prime(statements, await this.batch(statements));
+  }
   async first(sql, ...args) { return (await this.all(sql, ...args))[0] ?? null; }
   async run(sql, ...args) { return this.measure(await this.statement(sql, args).run()); }
   async batch(statements) {
@@ -88,9 +106,12 @@ export class PersonalStore {
   async schedules(group) {
     return (await this.all("SELECT s.payload FROM snapshots s JOIN active_versions a ON a.dataset_id=s.dataset_id WHERE s.group_id=? ORDER BY a.date", group)).map(r => JSON.parse(r.payload));
   }
+  upcomingStatement(group, today) {
+    return ["SELECT s.payload FROM active_versions a CROSS JOIN snapshots s "
+      + "WHERE a.date>=? AND s.dataset_id=a.dataset_id AND s.group_id=? ORDER BY a.date LIMIT 2", today, group];
+  }
   async upcomingSchedules(group, today) {
-    const rows = await this.all("SELECT s.payload FROM active_versions a CROSS JOIN snapshots s "
-      + "WHERE a.date>=? AND s.dataset_id=a.dataset_id AND s.group_id=? ORDER BY a.date LIMIT 2", today, group);
+    const rows = await this.all(...this.upcomingStatement(group, today));
     return rows.map(row => JSON.parse(row.payload));
   }
   async schedule(group, date) {
@@ -114,30 +135,39 @@ export class PersonalStore {
       + (messageId === null ? "" : " AND json_extract(result,'$.message_id')=?") + " ORDER BY rowid LIMIT 1",
     prefix + ":", prefix + ";", ...(messageId === null ? [] : [messageId]));
   }
-  async previewSchedules(group, date) {
+  previewStatement(group, date) {
     // Arrow buttons need only the neighboring published dates for this group.
     const active = " FROM active_versions a CROSS JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=? ";
-    const rows = await this.all("SELECT a.date,s.payload" + active + "WHERE a.date=? "
+    return ["SELECT a.date,s.payload" + active + "WHERE a.date=? "
       + "UNION ALL SELECT * FROM (SELECT a.date,NULL" + active + "WHERE a.date<? ORDER BY a.date DESC LIMIT 1) "
       + "UNION ALL SELECT * FROM (SELECT a.date,NULL" + active + "WHERE a.date>? ORDER BY a.date LIMIT 1)",
-      group, date, group, date, group, date);
+      group, date, group, date, group, date];
+  }
+  async previewSchedules(group, date) {
+    const rows = await this.all(...this.previewStatement(group, date));
     return rows.map(row => row.payload ? JSON.parse(row.payload) : { date: row.date });
   }
-  async weekSchedules(group, start, end) {
-    const rows = await this.all("SELECT a.date, s.payload, NULL AS effective_from "
+  weekStatement(group, start, end) {
+    return ["SELECT a.date, s.payload, NULL AS effective_from "
       + "FROM active_versions a LEFT JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=? "
       + "WHERE a.date BETWEEN ? AND ? UNION ALL "
       + "SELECT NULL, p.value, json_extract(m.value,'$.effectiveFrom') FROM settings m JOIN settings p ON p.key=? "
       + "WHERE m.key='weekly:manifest' AND json_extract(m.value,'$.effectiveFrom')<=? "
       + "AND EXISTS (SELECT 1 FROM json_each(m.value,'$.groups') WHERE value=?) ORDER BY 1",
-    group, start, end, "weekly:" + group, end, group);
+    group, start, end, "weekly:" + group, end, group];
+  }
+  async weekSchedules(group, start, end) {
+    const rows = await this.all(...this.weekStatement(group, start, end));
     const plan = rows.find(row => row.effective_from);
     return { schedules: rows.filter(row => row.date && row.payload).map(row => JSON.parse(row.payload)),
       publishedDates: rows.filter(row => row.date).map(row => row.date),
       plan: plan ? { ...JSON.parse(plan.payload), effectiveFrom: plan.effective_from } : null };
   }
+  cardStatement(user, date) {
+    return ["SELECT * FROM cards WHERE user_id=? AND group_id=? AND date=?", user.user_id, user.group_id, date];
+  }
   async card(user, date) {
-    return decodeCard(await this.first("SELECT * FROM cards WHERE user_id=? AND group_id=? AND date=?", user.user_id, user.group_id, date));
+    return decodeCard(await this.first(...this.cardStatement(user, date)));
   }
   async scheduleAndCard(user, date) {
     const row = await this.first("SELECT s.payload AS snapshot,c.* FROM active_versions a "
@@ -171,14 +201,16 @@ export class PersonalStore {
     id, token, now + 90000, ...admission.slice(1), now];
     let row, work;
     if (inboxWork) {
-      const { updateId, commandKeys, privacy } = inboxWork;
+      const { updateId, commandKeys, privacy, prefetch = [], slot } = inboxWork;
       const [sql, ...args] = selectUser(id, commandKeys, privacy);
-      const [locked, first, user] = await this.batch([claim,
+      const [locked, first, user, ...rest] = await this.batch([claim,
         ["SELECT update_id FROM inbox WHERE user_id=? AND status='pending' AND update_id<=?" + ownsLock
           + " ORDER BY update_id LIMIT 1", id, updateId, id, token],
-        [sql + (privacy ? " WHERE 1" : "") + ownsLock, ...args, id, token]]);
+        [sql + (privacy ? " WHERE 1" : "") + ownsLock, ...args, id, token], ...prefetch, ...(slot ? [slot(["EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)", id, token])] : [])]);
       row = locked.results[0];
-      work = { first: first.results[0], user: decodeUser(user.results[0]) };
+      // The slot claim is last; it is wasted only when the lease is busy or the screen is unchanged.
+      work = { first: first.results[0], user: decodeUser(user.results[0]), slot: Boolean(slot && rest.at(-1)?.results?.[0]) };
+      if (row?.token === token) this.prime(prefetch, rest);
     } else if (deliveryMode === undefined) row = await this.first(...claim);
     else {
       const [sql, ...args] = selectUser(id);
@@ -251,7 +283,7 @@ export class PersonalStore {
     }
     return true;
   }
-  async budget(now = new Date(), requests = 1, { service = false, router = false, userWork = false, lane = service ? 'service' : 'interactive' } = {}) {
+  async budget(now = new Date(), requests = 1, { service = false, router = false, userWork = false, lane = service ? 'service' : 'interactive', with: statements = [] } = {}) {
     const day = now.toISOString().slice(0, 10); // Account daily quotas use UTC.
     const cached = stoppedDays.get(this.db);
     // Exhausting background/source allowance must never cache a manual stop.
@@ -260,13 +292,16 @@ export class PersonalStore {
     // The service allowance is INSIDE the unchanged daily ceiling. Lightweight
     // orchestration does not reserve the full delivery batch's write allowance.
     const limits = this.budgetLimits(lane);
-    const row = await this.first("INSERT INTO budgets(day,requests,rows_read,rows_written) VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET requests=requests+excluded.requests,rows_read=rows_read+excluded.rows_read,rows_written=rows_written+excluded.rows_written WHERE requests+excluded.requests<? AND rows_read+excluded.rows_read<? AND rows_written+excluded.rows_written<? RETURNING *", day, requests, this.reserved.read, this.reserved.written, ...limits);
+    const reserve = ["INSERT INTO budgets(day,requests,rows_read,rows_written) VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET requests=requests+excluded.requests,rows_read=rows_read+excluded.rows_read,rows_written=rows_written+excluded.rows_written WHERE requests+excluded.requests<? AND rows_read+excluded.rows_read<? AND rows_written+excluded.rows_written<? RETURNING *", day, requests, this.reserved.read, this.reserved.written, ...limits];
+    // A tap reserves its allowance and becomes durable in one round trip.
+    const [reserved, ...results] = statements.length ? await this.batch([reserve, ...statements]) : [];
+    const row = reserved ? reserved.results[0] ?? null : await this.first(...reserve);
     if (!row) {
       if (!service) stoppedDays.set(this.db, { day, lane, until: now.getTime() + 60000 });
       this.reserved = null;
-      return {mode:'stopped'};
+      return {mode:'stopped', results};
     }
-    return { ...row, mode: this.backgroundPaused(row) ? 'saving' : 'normal' };
+    return { ...row, mode: this.backgroundPaused(row) ? 'saving' : 'normal', results };
   }
   async flushBudget(now = new Date()) {
     // Measured D1 meta includes index writes. Reserve 2 additional writes/reads

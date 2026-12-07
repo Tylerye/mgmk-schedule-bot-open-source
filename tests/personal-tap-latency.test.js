@@ -187,6 +187,21 @@ test("workerd applies both date taps 300 ms apart without Cron or extra Personal
   } finally { await bench.dispose(); }
 });
 
+test("workerd edits week and homework screens inline after two Personal round trips", async () => {
+  for (const scenario of ["week", "hw"]) {
+    const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
+    try {
+      const result = await bench.measure(scenario);
+      assert.equal(result.inbox[0].status, "done");
+      assert.ok(result.marks[0].editMs > 0, scenario);
+      assert.equal(result.d1.personal.invocations["/delivery/:id"], undefined, scenario);
+      // budget+inbox, lease+prefetch, optional group data, final writes, budget flush
+      assert.ok(result.d1.personal.calls <= 5, scenario + ": " + result.d1.personal.calls);
+      assert.equal(result.reply, null, scenario);
+    } finally { await bench.dispose(); }
+  }
+});
+
 test("workerd recovers a navigation tap after a lock outlives the old retry window", async () => {
   const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
   try {

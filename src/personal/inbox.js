@@ -3,18 +3,21 @@ import { weekPage, weekRange } from "./week.js";
 import { publishedDayButtons } from "./timetable-table.js";
 import { releasePage } from "./releases.js";
 import { findGroups } from "./catalog.js";
-import { screenHash, readScreenState, richScreen } from './screen-state.js';
+import { screenHash, readScreenState, richScreen, screenStateStatement } from './screen-state.js';
 import { hasLessonSummary, lessonDetailsChanges } from "./lesson-summary.js";
 import { discardHomeworkDraft, homeworkOnCard, homeworkScreen, readCardHomework, readHomework } from "./homework.js";
 import { groupSearch } from "./update.js";
 import { PRIVATE_COMMAND_LANGUAGES, privateCommandsVersion } from "../bot-commands.js";
 import { privacyActivityStatement } from "./privacy.js";
-import { editInlineScreen } from "./delivery.js";
+import { editInlineScreen, telegramSlotStatement } from "./delivery.js";
 
 export const isScheduleTap = update => update.acknowledged && update.messageId
   && /^(?:today|tomorrow|next|schedule|preview:[\d-]+:(?:full|compact)(?::\d+)?|widget-text:[\d-]+)$/u.test(update.action);
 export const isInlineNavigation = update => update.source !== "miniapp" && update.acknowledged && update.messageId
-  && (isScheduleTap(update) || /^(?:menu|settings|week(?::.*)?|groups:[0-9]+|group:.+|table:[\d-]+)$/u.test(update.action));
+  && (isScheduleTap(update) || /^(?:menu|settings|week(?::.*)?|groups:[0-9]+|group:.+|table:[\d-]+|hw(?::list:\d+|:show:\d+|:day:[\d-]+(?::\d+)?)?)$/u.test(update.action));
+// The date of a schedule screen that does not depend on published dates.
+const fixedScreenDate = (action, now) => /^(?:preview|table|widget-text):/u.test(action) ? action.split(":")[1]
+  : ["today", "tomorrow"].includes(action) ? selectedDate([], action, now) : null;
 
 // Hold consecutive date taps on the same screen in order while an earlier
 // edit is ready. A rate-limited or old reply can still be superseded.
@@ -33,13 +36,13 @@ function titledUpdate(user, branded) {
     : "<b>Спасибо за оценку обновления</b>\n\nНажмите /start, чтобы открыть новое меню", branded);
 }
 
-export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
+export function enqueueStatement(update, now = Date.now()) {
   const awaitingText = update.action === "hw:text" || (update.action === "hw:plain" && !groupSearch(update.homeworkText));
   const expiry = update.action === "hw:text" ? "$.draft.until" : "$.draft.plainUntil";
   const activeDraft = awaitingText ? " AND EXISTS(SELECT 1 FROM settings s JOIN users u ON u.user_id=? "
     + "WHERE s.key=? AND json_extract(s.value,'$.draft.group')=u.group_id "
     + "AND json_extract(s.value,?)>? AND json_extract(s.value,'$.draft.text') IS NULL)" : "";
-  const inserted = await store.run("INSERT OR IGNORE INTO inbox(update_id,user_id,payload,received_at) SELECT ?,?,?,? "
+  return ["INSERT OR IGNORE INTO inbox(update_id,user_id,payload,received_at) SELECT ?,?,?,? "
     + "WHERE NOT EXISTS(SELECT 1 FROM inbox WHERE update_id=?) "
     + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE status='pending' LIMIT 1 OFFSET 499) "
     + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='pending' LIMIT 1 OFFSET 4) "
@@ -49,10 +52,14 @@ export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
       : update.requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0)" : ""),
   update.update_id, update.userId, JSON.stringify(update), now, update.update_id, update.userId,
   ...(awaitingText ? [update.userId, `homework:${update.userId}`, expiry, now] : []),
-  ...(update.deferPrivacy ? [update.userId, update.userId] : update.requirePrivacy ? [update.userId] : []));
+  ...(update.deferPrivacy ? [update.userId, update.userId] : update.requirePrivacy ? [update.userId] : [])];
+}
+export const admittedUpdate = inserted => Number(inserted?.meta?.changes ?? 0) > 0;
+export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
+  const inserted = await store.run(...enqueueStatement(update, now));
   // D1 includes the storage-counter trigger in changes (normally 2).
   // A duplicate changes no rows; trigger writes must not defer a new tap.
-  return Number(inserted.meta?.changes ?? 0) > 0;
+  return admittedUpdate(inserted);
 }
 
 export async function processPersonalInbox(store, row, now = new Date(), {
@@ -66,8 +73,18 @@ export async function processPersonalInbox(store, row, now = new Date(), {
   const syncMenu = !app && syncCommands && /^(?:start|app|settings|lang:(?:ru|en))$/u.test(update.action);
   const commandKeys = syncMenu ? PRIVATE_COMMAND_LANGUAGES.map(code => `commands-v2:${row.user_id}:${code}`) : [];
   const privacy = update.requirePrivacy;
-  let earlier = null, delivery = false;
-  const acquired = await store.lock(row.user_id, now.getTime(), async (_token, work, complete) => {
+  // An inline screen reads its independent state and claims its global send
+  // slot in the lease batch, then group data in one more batch: the edit
+  // waits for two D1 round trips instead of five or six.
+  const cacheScreen = String(row.user_id) !== String(ownerId);
+  const homeworkRead = /^(?:settings|hw(?::.*)?)$/u.test(update.action) || isScheduleTap(update);
+  const prefetch = inline ? [screenStateStatement(row.user_id, update.messageId, cacheScreen),
+    ...(homeworkRead ? [["SELECT value FROM settings WHERE key=?", "homework:" + row.user_id]] : []),
+    ...(/^groups:/u.test(update.action) ? [["SELECT payload FROM catalog"]] : [])] : [];
+  const slotAt = Date.now();
+  let earlier = null, delivery = false, acquired;
+  try {
+  acquired = await store.lock(row.user_id, now.getTime(), async (_token, work, complete) => {
     const first = work ? work.first : await store.first("SELECT update_id FROM inbox WHERE user_id=? AND status='pending' AND update_id<=? ORDER BY update_id LIMIT 1",row.user_id,row.update_id);
     if (!first) return;
     if (first.update_id !== row.update_id) { earlier = first.update_id; return; }
@@ -86,7 +103,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
           + "RETURNING EXISTS(SELECT 1 FROM jobs WHERE user_id=? AND status='pending' AND kind<>'commands' "
           + "AND json_extract(payload,'$.manual')=1) AS delivery",
         status, Date.now(), row.update_id, row.user_id]];
-      const results = inline ? await complete(batch) : await store.batch(batch);
+      const results = await complete(batch);
       delivery = Boolean(results.at(-1)?.results?.[0]?.delivery);
     }
     const reject = (status = "rejected") => finish([], status);
@@ -136,6 +153,15 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     }
     const original = { ...user };
     const today = selectedDate([], "today", now);
+    if (inline && user.group_id) {
+      const date = fixedScreenDate(update.action, now);
+      const range = /^week(?::|$)/u.test(update.action) ? weekRange(now) : null;
+      await store.prefetch([
+        ...(date ? [store.previewStatement(user.group_id, date), store.cardStatement(user, date)] : []),
+        ...(/^(?:next|schedule)$/u.test(update.action) ? [store.upcomingStatement(user.group_id, today)] : []),
+        ...(range ? [store.weekStatement(user.group_id, range.start, range.end)] : []),
+      ]);
+    }
     const upcoming = group => store.upcomingSchedules(group, today);
     const initial = async group => initialDates(await upcoming(group), now);
     let catalog;
@@ -315,6 +341,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         const fixedDate = action.startsWith("preview:") ? action.split(":")[1]
           : ["today", "tomorrow"].includes(action) ? selectedDate([], action, now) : null;
         const date = fixedDate ?? selectedDate(await upcoming(user.group_id), action, now);
+        if (inline && !fixedDate) await store.prefetch([store.previewStatement(user.group_id, date), store.cardStatement(user, date)]);
         const schedules = await store.previewSchedules(user.group_id, date);
         if (!schedules.some(s => s.date === date)) reply(missingText(), mainMenu(), fromWidget ? null : update.messageId);
         else {
@@ -408,20 +435,20 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     // User/card/source state is freshly read under the same lock as delivery.
     // Supersede older navigation even when this latest tap needs no new job.
     const only = replies.length === 1 ? replies[0] : null;
-    const cacheScreen = String(user.user_id) !== String(ownerId);
     const canSkip = only && !only.supportDetails && update.acknowledged && !changed.length && jobs.length === 1 && cacheScreen;
-    const canInline = inline && only && !only.supportDetails && !only.richHtml && !only.texts;
+    const canInline = inline && only && !only.supportDetails && !only.texts;
     let unchanged = false, retryAt, replace = false, claimedAt;
     const receipts = [];
     if (only?.editId && (canSkip || canInline)) {
       const saved = await readScreenState(store, user, only.editId, cacheScreen);
       unchanged = !saved.timetable && saved.hash === screenHash(richScreen(only.richHtml) ?? only.text, only.keyboard);
       if (!saved.timetable && canInline && !unchanged) {
-        const result = await editInlineScreen(store, inlineClient, user, only);
+        const result = await editInlineScreen(store, inlineClient, user, only, work?.slot ? slotAt : undefined);
         ({ claimedAt, retryAt } = result);
         if (result.done) {
           unchanged = true;
-          if (cacheScreen) receipts.push(store.settingStatement(`screen-v1:${user.user_id}:${only.editId}`, screenHash(only.text, only.keyboard)));
+          if (cacheScreen) receipts.push(store.settingStatement(`screen-v1:${user.user_id}:${only.editId}`,
+            screenHash((result.rich && richScreen(only.richHtml)) || only.text, only.keyboard)));
         } else if (result.blocked) {
           unchanged = true;
           if (changed.includes("blocked")) changed.splice(changed.indexOf("blocked"), 1);
@@ -451,8 +478,10 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     await finish([...(changed.length ? [[`UPDATE users SET ${changed.map(k => `${k}=?`).join(",")} WHERE user_id=?`, ...changed.map(k => user[k]), user.user_id]] : []),
       ...jobs, ...commandJobs, ...receipts]);
   }, { onInbox: inline && onInbox ? id => { if (id !== row.update_id) onInbox(id); } : undefined,
-    inboxWork: inline ? { updateId: row.update_id, commandKeys, privacy } : undefined,
+    inboxWork: { updateId: row.update_id, commandKeys, privacy, prefetch,
+      slot: inline && update.messageId ? guard => telegramSlotStatement(slotAt, guard) : undefined },
     admit: navigation == null ? undefined : ["NOT " + earlierScreenReply("?", "?", "?", "?", "?"),
     row.user_id, now.getTime() - screenHandoffMs, now.getTime(), row.update_id, update.messageId] });
+  } finally { store.primed?.clear(); }
   return earlier !== null ? { earlier } : acquired ? { delivery } : false;
 }

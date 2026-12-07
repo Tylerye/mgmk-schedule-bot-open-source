@@ -49,9 +49,12 @@ function confirmedCardTheme(body, text, markup, result) {
   return sameEmojiIds(textIds, entities) && sameEmojiIds(buttonIds, buttonEmojiIds(result.reply_markup));
 }
 
+const claimSql = "INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at "
+  + "WHERE rate_gate.next_at<=? RETURNING next_at";
+// An inline tap claims its global slot in the same batch as its user lease.
+export const telegramSlotStatement = (claimedAt, [condition, ...args] = ["1"]) => ["INSERT INTO rate_gate(key,next_at) SELECT 'telegram',? WHERE "
+  + condition + " ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at WHERE rate_gate.next_at<=? RETURNING next_at", claimedAt + 84, ...args, claimedAt];
 async function claimTelegramSlot(store, user, interval, now, clock, deadline = Infinity) {
-  const claimSql = "INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at "
-    + "WHERE rate_gate.next_at<=? RETURNING next_at";
   let claimedAt;
   for (let attempt = 0; ; attempt++) {
     claimedAt = clock?.() ?? now;
@@ -72,7 +75,7 @@ async function claimTelegramSlot(store, user, interval, now, clock, deadline = I
 // Every send has a durable intent. If a process stops between intent and
 // receipt, the attempt remains uncertain and is never resent automatically.
 export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), {
-  queuedEdit = false, strictTheme = false, checkCardTheme = false, clock, deferEditStamp,
+  queuedEdit = false, strictTheme = false, checkCardTheme = false, clock, deferEditStamp, preclaimed,
 } = {}) {
   const id = `${user.user_id}:${key}`;
   const sendsMessage = sendMethods.includes(method);
@@ -88,14 +91,25 @@ export async function telegramOperation(store, client, user, key, method, body, 
   if (old?.status === "failed") return { failed: true, ...(old.result ? JSON.parse(old.result) : {}) };
   const command = method === "setMyCommands";
   const interval = command ? 0 : sendsMessage ? sendInterval : actionInterval;
-  const slot = await claimTelegramSlot(store, user, interval, now, clock, deferEditStamp ? now + 170 : Infinity);
+  // The intent and the chat stamp follow a successful global claim. In the
+  // claim batch, each runs only when the preceding statement changed a row.
+  const intent = (at, claimed = "1") => [
+    ...(journal ? [["INSERT INTO operations(id,user_id,method,status,started_at) SELECT ?,?,?,'started',? WHERE " + claimed
+      + " ON CONFLICT(id) DO UPDATE SET status='started',started_at=excluded.started_at", id, user.user_id, method, at]] : []),
+    ...(command ? [] : [["UPDATE users SET last_api_at=? WHERE user_id=? AND " + claimed, at, user.user_id]]),
+  ];
+  let slot = Number.isFinite(preclaimed) && (user.last_api_at ?? 0) + interval <= preclaimed ? { claimedAt: preclaimed } : null;
+  let recorded = false;
+  const first = clock?.() ?? now;
+  if (!slot && !deferEditStamp && (user.last_api_at ?? 0) + interval <= first) {
+    const [claim] = await store.batch([telegramSlotStatement(first), ...intent(first, "changes()=1")]);
+    if (claim?.results?.[0]) { slot = { claimedAt: first }; recorded = true; }
+  }
+  slot ??= await claimTelegramSlot(store, user, interval, now, clock, deferEditStamp ? now + 170 : Infinity);
   if (slot.retryAt) return slot;
   const { claimedAt } = slot;
   if (deferEditStamp) deferEditStamp(claimedAt);
-  else await store.batch([
-    ...(journal ? [["INSERT INTO operations(id,user_id,method,status,started_at) VALUES(?,?,?,'started',?) ON CONFLICT(id) DO UPDATE SET status='started',started_at=excluded.started_at", id, user.user_id, method, claimedAt]] : []),
-    ...(command ? [] : [["UPDATE users SET last_api_at=? WHERE user_id=?", claimedAt, user.user_id]]),
-  ]);
+  else if (!recorded) await store.batch(intent(claimedAt));
   try {
     let themeAccepted;
     const result = body.text === undefined || strictTheme ? await client.call(method, body)
@@ -149,13 +163,23 @@ export async function telegramOperation(store, client, user, key, method, body, 
   }
 }
 
-export async function editInlineScreen(store, client, user, reply) {
+export async function editInlineScreen(store, client, user, reply, preclaimed) {
   let claimedAt;
+  const options = { queuedEdit: true, clock: Date.now, deferEditStamp: at => { claimedAt = at; } };
+  const target = { chat_id: user.user_id, message_id: reply.editId, reply_markup: reply.keyboard };
+  const rich = richScreen(reply.richHtml);
+  if (rich) {
+    const result = await telegramOperation(store, client, user, "", "editMessageText", { ...target, rich_message: rich },
+      Date.now(), { ...options, preclaimed });
+    // Like queued delivery, a definitive Rich Message rejection falls back to
+    // text at the same target. A missing target is replaced by the queue.
+    if (!result.failed || result.replaceable) return { ...result, claimedAt, rich: true };
+    preclaimed = undefined;
+  }
   const result = await telegramOperation(store, client, user, "", "editMessageText", {
-    chat_id: user.user_id, message_id: reply.editId, text: reply.text, parse_mode: "HTML",
-    disable_web_page_preview: true, disable_notification: true, reply_markup: reply.keyboard,
-  }, Date.now(), { queuedEdit: true, clock: Date.now, deferEditStamp: at => { claimedAt = at; } });
-  return { ...result, claimedAt };
+    ...target, text: reply.text, parse_mode: "HTML", disable_web_page_preview: true, disable_notification: true,
+  }, Date.now(), { ...options, preclaimed });
+  return { ...result, claimedAt, rich: false };
 }
 
 function finishJobStatement(job, status = "done") {

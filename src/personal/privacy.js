@@ -10,8 +10,9 @@ export function privacyActivityStatement(id, lastActive, now) {
     + "SET last_active_at=excluded.last_active_at WHERE deleting=0 AND last_active_at<=?", id, now, cutoff];
 }
 
+export const privacyAccountStatement = id => ["SELECT * FROM privacy_accounts WHERE user_id=?", id];
 export async function accountPrivacy(store, id, { now, channel, entry = false, accept, legacy = false }) {
-  const row = await store.first("SELECT * FROM privacy_accounts WHERE user_id=?", id);
+  const row = await store.first(...privacyAccountStatement(id));
   if (row?.deleting) return { allowed: false, deleting: true };
   if (accept === privacyVersion) {
     const saved = await store.run("INSERT INTO privacy_accounts(user_id,consent_version,consented_at,last_active_at) VALUES(?,?,?,?) "

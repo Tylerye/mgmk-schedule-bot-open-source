@@ -1,5 +1,5 @@
 import { deliveryInboxPriority, PersonalStore } from "../src/personal/store.js";
-import { earlierScreenReply, enqueuePersonalUpdate, isInlineNavigation, isScheduleTap, processPersonalInbox, screenHandoffMs } from "../src/personal/inbox.js";
+import { admittedUpdate, earlierScreenReply, enqueuePersonalUpdate, enqueueStatement, isInlineNavigation, isScheduleTap, processPersonalInbox, screenHandoffMs } from "../src/personal/inbox.js";
 import { activeSourceStatus, beginDataset, stageSchedules, finishDataset, fanoutBatch, mergeCatalogObservations, MAX_STAGE_BYTES, MAX_STAGE_SCHEDULES } from "../src/personal/ingest.js";
 import { deliverUser, deliveryChatInterval, diagnosticText } from "../src/personal/delivery.js";
 import { TelegramClient } from "../src/telegram.js";
@@ -19,7 +19,7 @@ import { directoryView } from "../src/personal/miniapp-directory.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
 import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
-import { accountPrivacy, deleteAccount } from "../src/personal/privacy.js";
+import { accountPrivacy, deleteAccount, privacyAccountStatement } from "../src/personal/privacy.js";
 import { maintainPersonalRecords } from "../src/personal/retention.js";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -202,7 +202,9 @@ function wakeAfterDelivery(env, context, userId) {
 
 async function processQueuedBotUpdate(store, env, context, update, now) {
   // Keep the existing short menu path but take it off the webhook response.
-  let processed = isInlineNavigation(update) || (update.action.startsWith("hw:showmedia:") && update.acknowledged === true)
+  // /start is processed here as well: its own lane only added an invocation,
+  // a budget reservation and an inbox read before the first reply.
+  let processed = isInlineNavigation(update) || update.action === "start" || (update.action.startsWith("hw:showmedia:") && update.acknowledged === true)
     ? await processInboxRow(store, env, { update_id: update.update_id, user_id: update.userId, payload: JSON.stringify(update) }, now, context)
     : await internal(env, `/inbox/${update.update_id}`);
   for (let i = 0; processed.earlier != null && i < 4; i++) {
@@ -241,7 +243,9 @@ export default {
           const deleted = await deleteAccount(store, userId, now.getTime(), id => eraseMainAccount(env, id), Number(env.ADMIN_USER_ID));
           return json({ deleted }, deleted ? 200 : 202);
         }
-        const user = await store.user(userId);
+        // The account read is reused by accountPrivacy: one D1 round trip.
+        await store.prefetch([privacyAccountStatement(userId)].concat([["SELECT language FROM users WHERE user_id=?", userId]]));
+        const user = await store.first("SELECT language FROM users WHERE user_id=?", userId);
         const lang = user?.language ?? (requestedLang === "en" ? "en" : "ru");
         const result = await accountPrivacy(store, userId, { now: now.getTime(), channel, entry, accept, legacy: legacy || Boolean(user) });
         return json({ ...result, lang });
@@ -370,7 +374,9 @@ export default {
           return json({ ok: true, busy: true, handoff: inboxRow.lock_token?.startsWith("delivery:") === true });
         }
       }
+      const botInbox = path === "/inbox" && !app;
       const budget = await store.budget(now, path === "/tick" ? 2 : 1, {
+        with: botInbox ? [enqueueStatement(update, now.getTime())] : [],
         service: path === "/health",
         router: ["/tick", "/tick/inbox", "/tick/delivery", "/tick/due", "/tick/fanout"].includes(path),
         userWork: /^\/(inbox|delivery|due)\/-?\d+$/u.test(path),
@@ -378,6 +384,9 @@ export default {
           : source ? 'source' : 'interactive',
       }); started = true;
       if (budget.mode === "stopped") {
+        // The batched admission stays out of the queue, as before the merge.
+        if (botInbox && admittedUpdate(budget.results?.[0]))
+          await store.run("DELETE FROM inbox WHERE update_id=? AND user_id=? AND status='pending'", update.update_id, update.userId);
         // Uploaders must not mistake an uncommitted source for a successful
         // activation. A bounded Actions retry/recovery will resume it later.
         return json({ok:!source,stopped:true,pending:false}, source || app || path === "/inbox" ? 503 : 200);
@@ -421,7 +430,7 @@ export default {
           }
           return row?.status === "done" ? json({ ok: true }) : json({ ok: false }, row?.status === "rejected" ? 422 : 409);
         }
-        const admitted = await enqueuePersonalUpdate(store, update);
+        const admitted = budget.results?.length ? admittedUpdate(budget.results[0]) : await enqueuePersonalUpdate(store, update);
         if (!admitted) {
           if (update.deferPrivacy) {
             const account = await store.first("SELECT (SELECT deleting FROM privacy_accounts WHERE user_id=?) AS deleting,"

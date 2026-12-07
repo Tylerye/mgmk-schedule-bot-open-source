@@ -55,6 +55,23 @@ test("onboarding, duplicate webhook, repeat start, language/group change, suppor
   assert.equal(await enqueuePersonalUpdate(f.store, collectPersonalUpdate(message(100, "private conversation"))), false);
 });
 
+test("a refused global Telegram slot records no send intent or chat stamp", async t => {
+  const f = await personalFixture(); t.after(() => f.close()); await f.store.run("INSERT INTO users(user_id) VALUES(100)");
+  const user = await f.store.user(100), before = user.last_api_at;
+  await f.store.run("INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at", now.getTime() + 60000);
+  let calls = 0;
+  const client = { async call() { calls++; return { message_id: 5 }; } };
+  assert.ok((await telegramOperation(f.store, client, user, "send", "sendMessage", { text: "x" }, now.getTime())).retryAt > now.getTime());
+  assert.equal(calls, 0);
+  assert.equal(await f.store.first("SELECT 1 FROM operations"), null);
+  assert.equal((await f.store.user(100)).last_api_at, before);
+  await f.store.run("UPDATE rate_gate SET next_at=0");
+  assert.equal((await telegramOperation(f.store, client, user, "send", "sendMessage", { text: "x" }, now.getTime())).done, true);
+  assert.equal(calls, 1);
+  assert.equal((await f.store.first("SELECT status FROM operations WHERE id='100:send'")).status, "succeeded");
+  assert.equal((await f.store.user(100)).last_api_at, now.getTime());
+});
+
 test("durable send intent: timeout/restart is uncertain, 429 waits, 403 blocks, safe edit retry", async t => {
   const f = await personalFixture(); t.after(() => f.close()); await f.store.run("INSERT INTO users(user_id) VALUES(100)");
   const user = await f.store.user(100); let calls = 0;

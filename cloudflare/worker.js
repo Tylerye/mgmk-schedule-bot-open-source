@@ -208,7 +208,8 @@ async function handleWebhook(request, env, config, logger, context) {
   const privacy = privacyEnabled(env) && env.PERSONAL_ENABLED === "true";
   const personalCallback = privacy && callbackChat?.type === "private" && callbackChat.id === actor?.id && !actor?.is_bot
     && typeof update.callback_query.data === "string" && update.callback_query.data.startsWith("personal:");
-  const teacher = personalCallback && env.TEACHERS_ENABLED === "true" ? {} : undefined;
+  // The admission batch also reads teacher enrollment for the privacy gate.
+  const teacher = (personalCallback || privateMessage) && env.TEACHERS_ENABLED === "true" ? {} : undefined;
   if (Number.isSafeInteger(actor?.id) && actor.id>0 && !update.message?.new_chat_members && !update.message?.left_chat_member
     && !await admitInteractive(env, actor.id, Date.now(), { album: attachment?.mediaGroup, teacher })) return json({ ok: true, limited: true });
   const account = privacy ? await telegramPrivacy(env, update, { teacher: teacher?.enrolled,

@@ -188,13 +188,14 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
           for (let attempt = 0; !telegram.length && attempt < 160; attempt++) await wait(20);
           if (telegram[0]?.method !== "sendMessage") throw new Error("The start menu was not sent");
         }
-        const action = ["menu", "settings"].includes(scenario) ? scenario : "tomorrow";
+        const screens = ["menu", "settings", "week", "hw"];
+        const action = screens.includes(scenario) ? scenario : "tomorrow";
         const marks = await Promise.all(scenario === "rapid" ? [tap(10, "tomorrow"), tap(11, "today", 300)] : [tap(10, action)]);
         await background;
         const d1 = await drain();
         const edits = telegram.filter(call => call.method === "editMessageText" && call.messageId === 77);
         for (const mark of marks) {
-          const edit = ["menu", "settings"].includes(mark.action) ? edits[0]
+          const edit = screens.includes(mark.action) ? edits[0]
             : edits.find(call => call.date === (mark.action === "today" ? today : tomorrow));
           mark.editMs = edit ? edit.at - mark.start : null;
         }
@@ -211,7 +212,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [scenario = "steady", root = ".", d1 = "60", telegram = "80"] = process.argv.slice(2);
-  if (!["steady", "first", "rapid", "background", "locked", "start-tail", "menu", "settings"].includes(scenario)) throw new Error("Unknown tap scenario: " + scenario);
+  if (!["steady", "first", "rapid", "background", "locked", "start-tail", "menu", "settings", "week", "hw"].includes(scenario)) throw new Error("Unknown tap scenario: " + scenario);
   const bench = await makeTapBench({ root, d1Ms: Number(d1), telegramMs: Number(telegram) });
   try { console.log(JSON.stringify(await bench.measure(scenario), null, 2)); }
   finally { await bench.dispose(); }
