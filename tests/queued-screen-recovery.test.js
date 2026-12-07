@@ -23,21 +23,33 @@ test('queued screen edit recovers on the same message after interruption before 
     if (++attempts > 1) throw Object.assign(Error('unchanged'), { apiRejected: true, errorCode: 400, description: 'message is not modified' });
     return true;
   } };
-  f.store.setSetting = async () => { throw Error('receipt interrupted'); };
+  const batch = f.store.batch.bind(f.store);
+  f.store.batch = async statements => {
+    if (statements.some(([sql]) => sql.startsWith('INSERT INTO settings'))) {
+      assert.ok(statements.some(([sql]) => sql.startsWith('UPDATE jobs SET status=')));
+      assert.ok(statements.some(([sql]) => sql.startsWith('UPDATE locks SET expires_at=0')));
+      throw Error('receipt interrupted');
+    }
+    return batch(statements);
+  };
   await assert.rejects(deliverUser(f.store, client, 100, { now }), /interrupted/u);
   const resumed = new PersonalStore(f.db);
+  assert.equal(await resumed.setting('screen-v1:100:77'), null);
+  assert.equal((await resumed.first('SELECT status FROM jobs')).status, 'pending');
   await deliverUser(resumed, client, 100, { now: new Date(now.getTime() + 2000) });
   assert.equal(attempts, 2);
   assert.equal((await resumed.first('SELECT status FROM jobs')).status, 'done');
   assert.equal((await resumed.first('SELECT COUNT(*) n FROM operations')).n, 0);
 });
 
-test('screen hash persisted before completion lets a restarted job finish without another edit', async t => {
+test('a screen receipt from the old separate write lets a restarted job finish without another edit', async t => {
   const f = await screen(t); let edits = 0;
-  const original = f.store.run.bind(f.store);
-  f.store.run = async (sql, ...args) => {
-    if (sql.startsWith('UPDATE jobs SET status=')) throw Error('completion interrupted');
-    return original(sql, ...args);
+  const batch = f.store.batch.bind(f.store);
+  f.store.batch = async statements => {
+    const receipt = statements.find(([sql]) => sql.startsWith('INSERT INTO settings'));
+    if (!receipt) return batch(statements);
+    await batch([receipt]); // Reproduce a pending job left by the old split commit.
+    throw Error('completion interrupted');
   };
   const client = { async call() { edits++; return true; } };
   await assert.rejects(deliverUser(f.store, client, 100, { now }), /interrupted/u);

@@ -68,7 +68,10 @@ export class PersonalStore {
     return row ? JSON.parse(row.value) : fallback;
   }
   setSetting(key, value) {
-    return this.run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value", key, JSON.stringify(value));
+    return this.run(...this.settingStatement(key, value));
+  }
+  settingStatement(key, value) {
+    return ["INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value", key, JSON.stringify(value)];
   }
   async user(id, { commandKeys, privacy } = {}) {
     return decodeUser(await this.first(...selectUser(id, commandKeys, privacy)));

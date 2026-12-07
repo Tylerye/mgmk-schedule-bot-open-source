@@ -3,7 +3,7 @@ import { weekPage, weekRange } from "./week.js";
 import { publishedDayButtons } from "./timetable-table.js";
 import { releasePage } from "./releases.js";
 import { findGroups } from "./catalog.js";
-import { screenHash, isTimetableMessage, richScreen } from './screen-state.js';
+import { screenHash, readScreenState, richScreen } from './screen-state.js';
 import { hasLessonSummary, lessonDetailsChanges } from "./lesson-summary.js";
 import { discardHomeworkDraft, homeworkOnCard, homeworkScreen, readCardHomework, readHomework } from "./homework.js";
 import { groupSearch } from "./update.js";
@@ -44,7 +44,7 @@ export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
 export async function processPersonalInbox(store, row, now = new Date(), { ownerId, widgetEnabled = false, brandedMenu = false, homeworkMedia = false, miniAppUrl = null, syncCommands = false } = {}) {
   const update = JSON.parse(row.payload);
   const job = (user, kind, date, options = {}) => store.jobStatement(user, kind, date, { due: now.getTime(), ...options });
-  let earlier = null;
+  let earlier = null, delivery = false;
   const acquired = await store.lock(row.user_id, now.getTime(), async () => {
     const first = await store.first("SELECT update_id FROM inbox WHERE user_id=? AND status='pending' AND update_id<=? ORDER BY update_id LIMIT 1",row.user_id,row.update_id);
     if (!first) return;
@@ -55,15 +55,21 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     const readUser = () => store.user(row.user_id, { commandKeys, privacy: update.requirePrivacy });
     const record = await readUser();
     let user = record?.user_id == null ? null : record;
-    const completeInbox = (status = "done") => ["UPDATE inbox SET status=?,payload='{}',completed_at=COALESCE(completed_at,?) WHERE update_id=?",
-      status, Date.now(), row.update_id];
-    const reject = (status = "rejected") => store.run("UPDATE inbox SET status=?,payload='{}',completed_at=? WHERE update_id=?",
-      status, Date.now(), row.update_id);
     if (update.requirePrivacy && (record?.privacy_deleting || (!record?.privacy_id && !(update.deferPrivacy && user)))) {
-      await reject(); return;
+      await store.run("UPDATE inbox SET status='rejected',payload='{}',completed_at=? WHERE update_id=?", Date.now(), row.update_id);
+      return;
     }
     const activity = update.deferPrivacy ? privacyActivityStatement(row.user_id, record?.privacy_active, now.getTime()) : null;
-    const privacyChanges = activity ? [activity] : [];
+    async function finish(statements, status = "done") {
+      // Check what really survived the upserts and supersedes, including older manual work.
+      const results = await store.batch([...statements, ...(activity ? [activity] : []),
+        ["UPDATE inbox SET status=?,payload='{}',completed_at=COALESCE(completed_at,?) WHERE update_id=? "
+          + "RETURNING EXISTS(SELECT 1 FROM jobs WHERE user_id=? AND status='pending' AND kind<>'commands' "
+          + "AND json_extract(payload,'$.manual')=1) AS delivery",
+        status, Date.now(), row.update_id, row.user_id]]);
+      delivery = Boolean(results.at(-1)?.results?.[0]?.delivery);
+    }
+    const reject = (status = "rejected") => finish([], status);
     if (app && (!user || user.blocked || !user.group_id)) { await reject(); return; }
     if (!user) {
       await store.run("INSERT OR IGNORE INTO users(user_id) VALUES(?)", row.user_id);
@@ -75,7 +81,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       const draft = homeworkState.draft;
       if (update.action === "hw:plain" && !(draft?.plainUntil > now.getTime() && draft.group === user.group_id)) update.action = groupSearch(update.homeworkText);
       if (!update.action || (update.action.startsWith("hw:") && (!draft || draft.text))) {
-        await store.batch([...privacyChanges, completeInbox()]);
+        await finish([]);
         return;
       }
     }
@@ -105,7 +111,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
           keyboard: { inline_keyboard: !campaign && low ? [informationKeyboard(user, brandedMenu).inline_keyboard[0]] : [] },
         } }));
       }
-      await store.batch([...statements, ...privacyChanges, completeInbox()]);
+      await finish(statements);
       return;
     }
     const original = { ...user };
@@ -382,9 +388,12 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     // User/card/source state is freshly read under the same lock as delivery.
     // Supersede older navigation even when this latest tap needs no new job.
     const only = replies.length === 1 ? replies[0] : null;
-    const unchanged = only && !only.supportDetails && update.acknowledged && !changed.length && jobs.length === 1
-      && only.editId && String(user.user_id) !== String(ownerId) && !await isTimetableMessage(store, user, only.editId)
-      && await store.setting(`screen-v1:${user.user_id}:${only.editId}`) === screenHash(richScreen(only.richHtml) ?? only.text, only.keyboard);
+    let unchanged = false;
+    if (only && !only.supportDetails && update.acknowledged && !changed.length && jobs.length === 1
+      && only.editId && String(user.user_id) !== String(ownerId)) {
+      const saved = await readScreenState(store, user, only.editId);
+      unchanged = !saved.timetable && saved.hash === screenHash(richScreen(only.richHtml) ?? only.text, only.keyboard);
+    }
     if (!unchanged) {
       const screenId = `${user.user_id}:reply:screen`;
       if (replies.some(payload => payload.editId)) {
@@ -400,8 +409,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     // Insert after superseding older navigation jobs. Keep the visible reply
     // first; the transient acknowledgement must not delay the screen edit.
     if (update.callbackId && !update.acknowledged) jobs.push(job(user, "callback", String(row.update_id), { priority: -1, payload: { callbackId: update.callbackId, manual: true } }));
-    await store.batch([...(changed.length ? [[`UPDATE users SET ${changed.map(k => `${k}=?`).join(",")} WHERE user_id=?`, ...changed.map(k => user[k]), user.user_id]] : []), ...jobs, ...commandJobs,
-      ...privacyChanges, completeInbox()]);
+    await finish([...(changed.length ? [[`UPDATE users SET ${changed.map(k => `${k}=?`).join(",")} WHERE user_id=?`, ...changed.map(k => user[k]), user.user_id]] : []), ...jobs, ...commandJobs]);
   });
-  return earlier === null ? acquired : { earlier };
+  return earlier !== null ? { earlier } : acquired ? { delivery } : false;
 }

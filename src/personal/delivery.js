@@ -8,7 +8,7 @@ import { escapeHtml } from "../schedule/format.js";
 import { ownerAlertDailyLimit } from "./parser-alert.js";
 import { dateInTimezone } from "../dates.js";
 import { backgroundPolicy } from '../background-policy.js';
-import { isTimetableMessage, screenHash as hashScreen, richScreen } from './screen-state.js';
+import { readScreenState, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
 import { missingGroupText } from './missing-groups.js';
 import { miniAppBetaCampaign, miniAppBetaSoundCampaign } from "./releases.js";
@@ -140,13 +140,14 @@ export async function telegramOperation(store, client, user, key, method, body, 
   }
 }
 
-async function finishJob(store, job, status = "done") {
+function finishJobStatement(job, status = "done") {
   const completedAt = ['done','superseded','cancelled'].includes(status) ? Date.now() : null;
   const clearHomework = job.kind === "reply"
     ? ",payload=CASE WHEN json_extract(payload,'$.homework')=1 THEN '{}' ELSE payload END" : "";
-  await store.run("UPDATE jobs SET status=?,completed_at=COALESCE(completed_at,?)" + clearHomework + " WHERE id=? AND revision=?",
-    status, completedAt, job.id, job.revision);
+  return ["UPDATE jobs SET status=?,completed_at=COALESCE(completed_at,?)" + clearHomework + " WHERE id=? AND revision=?",
+    status, completedAt, job.id, job.revision];
 }
+const finishJob = (store, job, status) => store.run(...finishJobStatement(job, status));
 const doneJob = job => ["UPDATE jobs SET status='done',completed_at=COALESCE(completed_at,?) WHERE id=? AND revision=?", Date.now(), job.id, job.revision];
 async function applyOutcome(store, job, outcome) {
   if (outcome.done) return true;
@@ -403,7 +404,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       }
       // Old queued replies also pass here. Never let navigation edit a
       // timetable or the current pin, even if the target changed since enqueue.
-      const protectedMessage = job.kind === "reply" && await isTimetableMessage(store, user, payload.editId);
+      const cacheScreen = job.kind === "reply" && String(id) !== String(ownerId);
+      const saved = job.kind === "reply" ? await readScreenState(store, user, payload.editId, cacheScreen) : null;
+      const protectedMessage = saved?.timetable;
       const editId = protectedMessage ? null : payload.editId;
       const rich = job.kind === "reply" ? richScreen(payload.richHtml) : null;
       const method = editId ? "editMessageText" : rich ? "sendRichMessage" : "sendMessage";
@@ -417,9 +420,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       // Only standalone screens are cached: automatic cards and the owner's
       // teacher preview can be edited by other delivery paths.
       const screenKey = `screen-v1:${id}:${editId}`;
-      const standalone = job.kind === "reply" && Boolean(editId) && String(id) !== String(ownerId);
+      const standalone = cacheScreen && Boolean(editId);
       const screenHash = hashScreen(rich ?? text, payload.keyboard);
-      const unchanged = standalone && await store.setting(screenKey) === screenHash;
+      const unchanged = standalone && saved.hash === screenHash;
       // Keep the original operation key for any send attempted before the format fix.
       const outgoing = job.kind === "alert" && job.date === updateSurvey ? { ...body, text: formatUpdateSurvey(body.text) }
         : homeworkNotice && job.date === homeworkCampaign ? { ...body, text: brandHomeworkNotice(body.text) } : body;
@@ -438,9 +441,10 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         return;
       }
       if (await applyOutcome(store, job, result)) {
-        if (standalone && !unchanged) await store.setSetting(screenKey, screenHash);
-        if (payload.texts && partIndex + 1 < payload.texts.length) await store.run("UPDATE jobs SET payload=? WHERE id=? AND revision=?", JSON.stringify({ ...payload, partIndex: partIndex + 1 }), job.id, job.revision);
-        else await finishJob(store, job);
+        const progress = payload.texts && partIndex + 1 < payload.texts.length
+          ? ["UPDATE jobs SET payload=? WHERE id=? AND revision=?", JSON.stringify({ ...payload, partIndex: partIndex + 1 }), job.id, job.revision]
+          : finishJobStatement(job);
+        await complete([...(standalone && !unchanged ? [store.settingStatement(screenKey, screenHash)] : []), progress]);
       }
     } else if (job.kind === "unpin") {
       const result = await op(`unpin:${user.epoch}:${payload.messageId}`, "unpinChatMessage", { chat_id: id, message_id: payload.messageId });

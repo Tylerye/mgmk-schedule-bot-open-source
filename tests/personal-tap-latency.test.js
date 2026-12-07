@@ -18,6 +18,7 @@ test("workerd measures a real webhook acknowledgement and precise Personal compl
     assert.equal(result.d1.personal.invocations["/delivery/:id"], 1);
     assert.equal(result.d1.main.written, 3); // Durable ingress limits.
     assert.ok(result.d1.personal.written <= 24);
+    assert.ok(result.d1.personal.calls <= 23);
     const [inbox] = result.inbox;
     assert.equal(inbox.status, "done");
     assert.ok(inbox.completed_at >= inbox.received_at);

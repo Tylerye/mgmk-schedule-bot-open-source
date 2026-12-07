@@ -162,8 +162,7 @@ async function processInboxRow(store, env, row, now) {
     brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
   });
   if (acquired?.earlier != null) return { ok:true, busy:true, earlier:acquired.earlier };
-  const delivery = acquired !== false && Boolean(await store.first("SELECT 1 FROM jobs WHERE user_id=? AND status='pending' AND json_extract(payload,'$.manual')=1 LIMIT 1", row.user_id));
-  return { ok: true, busy: acquired === false, delivery };
+  return { ok: true, busy: acquired === false, delivery: Boolean(acquired?.delivery) };
 }
 
 async function retryInteractiveInbox(env, update) {
