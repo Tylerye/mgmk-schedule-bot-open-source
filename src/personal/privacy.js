@@ -3,6 +3,13 @@ import { rowidStart, walkRows } from "../rowid-retention.js";
 export const privacyVersion = 2;
 const DAY = 86_400_000;
 
+export function privacyActivityStatement(id, lastActive, now) {
+  const cutoff = now - 14 * DAY;
+  if (lastActive != null && lastActive > cutoff) return null;
+  return ["INSERT INTO privacy_accounts(user_id,last_active_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE "
+    + "SET last_active_at=excluded.last_active_at WHERE deleting=0 AND last_active_at<=?", id, now, cutoff];
+}
+
 export async function accountPrivacy(store, id, { now, channel, entry = false, accept, legacy = false }) {
   const row = await store.first("SELECT * FROM privacy_accounts WHERE user_id=?", id);
   if (row?.deleting) return { allowed: false, deleting: true };
@@ -16,10 +23,8 @@ export async function accountPrivacy(store, id, { now, channel, entry = false, a
     return { allowed: current?.consent_version === privacyVersion && !current.deleting };
   }
   if (!row && !legacy) return { allowed: false, prompt: entry };
-  if (!row || row.last_active_at <= now - 14 * DAY) {
-    await store.run("INSERT INTO privacy_accounts(user_id,last_active_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE "
-      + "SET last_active_at=excluded.last_active_at WHERE deleting=0 AND last_active_at<=?", id, now, now - 14 * DAY);
-  }
+  const activity = privacyActivityStatement(id, row?.last_active_at, now);
+  if (activity) await store.run(...activity);
   if (!entry || row?.consent_version === privacyVersion) return { allowed: true };
   const field = channel === "app" ? "app_notice_version" : "bot_notice_version";
   if (row?.[field] === privacyVersion) return { allowed: true };

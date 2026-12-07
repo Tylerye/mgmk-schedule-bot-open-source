@@ -104,7 +104,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...base, name: "main", script: mainScript, d1Databases: { DB: "bench-main" }, serviceBindings: { PERSONAL: "personal" },
       bindings: { ...shared, PERSONAL_ENABLED: "true", TEACHERS_ENABLED: "true", TELEGRAM_WEBHOOK_SECRET: "bench-hook" } },
-    { ...base, name: "personal", script: personalScript, d1Databases: { DB: "bench-personal" }, serviceBindings: { SELF: "personal" },
+    { ...base, name: "personal", script: personalScript, d1Databases: { DB: "bench-personal" }, serviceBindings: { SELF: "personal", LEGACY: "main" },
       bindings: { ...shared, PERSONAL_DELIVERY_ENABLED: "true", PERSONAL_DAILY_WRITES: "45000",
         PERSONAL_BACKGROUND_WRITES: "30000", PERSONAL_SOURCE_WRITES: "35000" } },
   ] }));
@@ -138,18 +138,19 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
       }
       throw new Error("The local Worker invocations did not settle");
     };
-    const tap = async (id, action, delay = 0) => {
+    const webhook = update => main.fetch("http://bench/telegram/webhook", { method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": "bench-hook" },
+        body: JSON.stringify(update) });
+    const tap = async (id, action, delay = 0, userId = 100) => {
       if (delay) await wait(delay);
       const start = elapsed();
-      const response = await main.fetch("http://bench/telegram/webhook", { method: "POST",
-        headers: { "x-telegram-bot-api-secret-token": "bench-hook" },
-        body: JSON.stringify({ update_id: id, callback_query: { id: String(id), from: { id: 100 }, data: "personal:" + action,
-          message: { message_id: 77, chat: { id: 100, type: "private" }, from: { id: 123456 } } } }) });
+      const response = await webhook({ update_id: id, callback_query: { id: String(id), from: { id: userId }, data: "personal:" + action,
+        message: { message_id: 77, chat: { id: userId, type: "private" }, from: { id: 123456 } } } });
       return { id, action, start, webhookMs: elapsed() - start, status: response.status, response: await response.json() };
     };
     const personalPost = path => personal.fetch("http://bench" + path, { method: "POST",
       headers: { authorization: "Bearer bench-personal" }, body: "{}" });
-    return { db, mainDb, stats, drain, tap, personalPost, today, tomorrow, telegram, dispose: () => mf.dispose(),
+    return { db, mainDb, stats, drain, tap, webhook, personalPost, today, tomorrow, telegram, dispose: () => mf.dispose(),
       async measure(scenario) {
         await tap(1, "settings");
         await drain();

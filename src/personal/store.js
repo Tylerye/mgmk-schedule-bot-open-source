@@ -8,9 +8,13 @@ const replaceJob = `payload=${keepMissingNotice('excluded.payload')},revision=ex
 const samePendingJob = "jobs.status='pending' AND jobs.epoch=excluded.epoch";
 const decodeCard = row => row && { ...row, parts: JSON.parse(row.parts), schedule: row.schedule_payload ? JSON.parse(row.schedule_payload) : null };
 const decodeUser = row => row && { ...row, auto_pin: row.auto_pin === null ? true : JSON.parse(row.auto_pin) };
-const selectUser = (id, commandKeys = []) => ["SELECT u.*, p.value AS auto_pin, EXISTS(SELECT 1 FROM settings WHERE key=?) AS has_homework"
+const selectUser = (id, commandKeys = [], privacy = false) => ["SELECT u.*, p.value AS auto_pin, EXISTS(SELECT 1 FROM settings WHERE key=?) AS has_homework"
   + (commandKeys.length ? ",(SELECT json_group_object(key,json(value)) FROM settings WHERE key IN (?,?,?)) AS command_markers " : " ")
-  + "FROM users u LEFT JOIN settings p ON p.key=? WHERE u.user_id=?", `homework:${id}`, ...commandKeys, `auto-pin:${id}`, id];
+  + (privacy ? ",a.user_id AS privacy_id,a.deleting AS privacy_deleting,a.last_active_at AS privacy_active "
+    + "FROM (SELECT ? AS id) request LEFT JOIN users u ON u.user_id=request.id LEFT JOIN privacy_accounts a ON a.user_id=request.id "
+    : "FROM users u ")
+  + "LEFT JOIN settings p ON p.key=?" + (privacy ? "" : " WHERE u.user_id=?"),
+  `homework:${id}`, ...commandKeys, ...(privacy ? [id, `auto-pin:${id}`] : [`auto-pin:${id}`, id])];
 const ownsLock = ' AND EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)';
 const readyJob = " FROM jobs WHERE user_id=? AND status='pending' AND due<=?";
 const deliveryFilter = mode => mode === "normal" ? commandsWhenIdle("jobs") : manualJobsOnly(mode);
@@ -66,8 +70,8 @@ export class PersonalStore {
   setSetting(key, value) {
     return this.run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value", key, JSON.stringify(value));
   }
-  async user(id, { commandKeys } = {}) {
-    return decodeUser(await this.first(...selectUser(id, commandKeys)));
+  async user(id, { commandKeys, privacy } = {}) {
+    return decodeUser(await this.first(...selectUser(id, commandKeys, privacy)));
   }
   async pendingJob(id, due, mode) {
     return this.first(...selectJob(id, due, mode));

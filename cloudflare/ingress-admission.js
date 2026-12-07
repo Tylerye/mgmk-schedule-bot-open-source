@@ -2,13 +2,14 @@ const caches = new WeakMap();
 const tableCount = "(SELECT COUNT(*) FROM runtime_locks)";
 const durableCount = "COALESCE((SELECT rows FROM security_storage_counts WHERE name='runtime_locks')," + tableCount + ")";
 
-function incrementAdmission(database, count, name, slot, limit) {
+function incrementAdmission(database, count, name, slot, limit, teacherId) {
   return database.prepare("INSERT INTO runtime_locks(name,owner,locked_until) SELECT ?, '1', ? WHERE " + count + "<100000 "
     + "ON CONFLICT(name) DO UPDATE SET owner=CASE WHEN runtime_locks.locked_until=excluded.locked_until "
     + "THEN CAST(CAST(runtime_locks.owner AS INTEGER)+1 AS TEXT) ELSE '1' END,locked_until=excluded.locked_until "
     + "WHERE runtime_locks.locked_until<excluded.locked_until OR "
-    + "(runtime_locks.locked_until=excluded.locked_until AND CAST(runtime_locks.owner AS INTEGER)<?)")
-    .bind(name, slot, limit).run();
+    + "(runtime_locks.locked_until=excluded.locked_until AND CAST(runtime_locks.owner AS INTEGER)<?)"
+    + (teacherId ? " RETURNING EXISTS(SELECT 1 FROM teacher_users WHERE user_id=?) AS enrolled" : ""))
+    .bind(name, slot, limit, ...(teacherId ? [teacherId] : [])).run();
 }
 
 function positive(value, fallback) {
@@ -34,7 +35,7 @@ async function admitAlbum(database, user, album, now) {
   return result.meta?.changes > 0 || Boolean(await recent());
 }
 
-export async function admitInteractive(env, id, now = Date.now(), { album } = {}) {
+export async function admitInteractive(env, id, now = Date.now(), { album, teacher } = {}) {
   let cache = caches.get(env.DB);
   if (!cache) {
     cache = new Map();
@@ -62,9 +63,11 @@ export async function admitInteractive(env, id, now = Date.now(), { album } = {}
   for (const [subject, period, limit] of rules) {
     const slot = Math.floor(now / (period * 1000));
     const name = `ingress:${subject}:${period}`;
+    // Reuse a durable ingress round trip for routing. The membership check is a PK lookup.
+    const teacherId = teacher && subject === "all" ? id : null;
     let result;
     try {
-      result = await incrementAdmission(env.DB, count, name, slot, limit);
+      result = await incrementAdmission(env.DB, count, name, slot, limit, teacherId);
     } catch (error) {
       // The oldest supported local databases predate the accounting table.
       const missingTable = [error?.message, error?.cause?.message].some(
@@ -72,13 +75,14 @@ export async function admitInteractive(env, id, now = Date.now(), { album } = {}
       );
       if (count === tableCount || !missingTable) throw error;
       count = tableCount;
-      result = await incrementAdmission(env.DB, count, name, slot, limit);
+      result = await incrementAdmission(env.DB, count, name, slot, limit, teacherId);
     }
     if (!(result.meta?.changes > 0)) {
       if (cache.size >= 4096) cache.delete(cache.keys().next().value);
       cache.set(user, (slot + 1) * period * 1000);
       return false;
     }
+    if (teacherId) teacher.enrolled = Boolean(result.results?.[0]?.enrolled);
   }
   return true;
 }

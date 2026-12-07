@@ -373,7 +373,15 @@ export default {
           return row?.status === "done" ? json({ ok: true }) : json({ ok: false }, row?.status === "rejected" ? 422 : 409);
         }
         const admitted = await enqueuePersonalUpdate(store, update);
-        if (!admitted) return json({ ok: true, queued: false });
+        if (!admitted) {
+          if (update.deferPrivacy) {
+            const account = await store.first("SELECT (SELECT deleting FROM privacy_accounts WHERE user_id=?) AS deleting,"
+              + "EXISTS(SELECT 1 FROM users WHERE user_id=?) AS legacy", update.userId, update.userId);
+            if (account.deleting) return json({ ok: true, queued: false, privacy: "deleting" });
+            if (account.deleting == null && !account.legacy) return json({ ok: true, queued: false, privacy: "entry" });
+          }
+          return json({ ok: true, queued: false });
+        }
         if (!paused) {
           // Menu and settings are bounded; heavier actions keep their own CPU lane.
           let processed = (update.action === 'menu' || update.action === 'settings' || update.action.startsWith('hw:showmedia:')) && update.acknowledged === true

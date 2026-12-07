@@ -5,7 +5,7 @@ export function pilotAllowed(env, id) {
   if (env.PERSONAL_PUBLIC === "true" && Number.isSafeInteger(Number(id)) && Number(id)>0) return true;
   return [String(env.ADMIN_USER_ID), ...String(env.PERSONAL_PILOT_IDS ?? "").split(",").map(s => s.trim())].includes(String(id));
 }
-export async function relayPersonalUpdate(env, update, teacherAccounts = []) {
+export async function relayPersonalUpdate(env, update, teacherAccounts = [], { teacher, deferPrivacy = false } = {}) {
   if (env.PERSONAL_ENABLED !== "true" || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return null;
   const collected = collectPersonalUpdate(update, Number(env.BOT_TOKEN?.split(":", 1)[0]));
   if (!collected || !pilotAllowed(env, collected.userId)) return null;
@@ -16,13 +16,23 @@ export async function relayPersonalUpdate(env, update, teacherAccounts = []) {
   // Explicit /student and personal: buttons provide an independent owner entry.
   if (String(collected.userId) !== String(env.ADMIN_USER_ID)) {
     const reserved = teacherAccounts.some(t => String(t.userId ?? "") === String(from.id));
-    if (reserved || (env.TEACHERS_ENABLED === "true" && await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(from.id).first())) return null;
+    if (reserved || (env.TEACHERS_ENABLED === "true"
+      && (teacher ?? Boolean(await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(from.id).first())))) return null;
   }
   const response = await env.PERSONAL.fetch("https://personal.internal/inbox", {
     method: "POST", headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}`, "content-type": "application/json" }, body: JSON.stringify({ ...collected,
-      ...(env.PERSONAL_PRIVACY_V28 === "true" && { requirePrivacy: true }), ...(collected.callbackId ? { acknowledged: true } : {}) }),
+      ...(env.PERSONAL_PRIVACY_V28 === "true" && { requirePrivacy: true, ...(deferPrivacy && { deferPrivacy: true }) }),
+      ...(collected.callbackId ? { acknowledged: true } : {}) }),
   });
   if (!response.ok) return new Response(JSON.stringify({ ok: false, error: "personal inbox unavailable" }), { status: 503, headers: { "content-type": "application/json" } });
+  if (deferPrivacy) {
+    const result = await response.json();
+    if (result.privacy === "deleting") return Response.json({ ok: true });
+    if (result.privacy === "entry") return Response.json({
+      method: "answerCallbackQuery", callback_query_id: collected.callbackId,
+      text: from.language_code?.startsWith("en") ? "Send /start first" : "Сначала отправь /start",
+    });
+  }
   // Telegram executes this lightweight method from the webhook response. Only
   // the spinner acknowledgement uses it: messages keep durable intents/receipts.
   return new Response(JSON.stringify(collected.callbackId

@@ -16,7 +16,7 @@ import { attentionMaintenance, configuredChat, drainAttentionInbox } from "./att
 import { readJson, InputError } from "./request-json.js";
 import { collectTeacherUpdate, enqueueTeacherUpdate, teacherMaintenance, storeTeacherResult, TEACHER_ACCOUNTS, writeTeacherStatus } from "./teachers.js";
 import { discoverTeacherFiles } from "../src/source/teacher-drive.js";
-import { relayPersonalUpdate, relayPersonalSource } from "./personal-relay.js";
+import { pilotAllowed, relayPersonalUpdate, relayPersonalSource } from "./personal-relay.js";
 import { miniAppApi } from "./miniapp-api.js";
 import { deleteMainAccount, privacyEnabled, telegramPrivacy } from "./account-privacy.js";
 import { retainMainInbox } from "./inbox-retention.js";
@@ -204,15 +204,21 @@ async function handleWebhook(request, env, config, logger, context) {
   const attachment = privateMessage && collectHomeworkMedia(update.message);
   if (attachment && !homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, actor.id, config.adminUserId))
     return json({ ok: true, ignored: true });
+  const callbackChat = update.callback_query?.message?.chat;
+  const privacy = privacyEnabled(env) && env.PERSONAL_ENABLED === "true";
+  const personalCallback = privacy && callbackChat?.type === "private" && callbackChat.id === actor?.id && !actor?.is_bot
+    && typeof update.callback_query.data === "string" && update.callback_query.data.startsWith("personal:");
+  const teacher = personalCallback && env.TEACHERS_ENABLED === "true" ? {} : undefined;
   if (Number.isSafeInteger(actor?.id) && actor.id>0 && !update.message?.new_chat_members && !update.message?.left_chat_member
-    && !await admitInteractive(env, actor.id, Date.now(), { album: attachment?.mediaGroup })) return json({ ok: true, limited: true });
-  const account = privacyEnabled(env) && env.PERSONAL_ENABLED === "true" ? await telegramPrivacy(env, update) : {};
+    && !await admitInteractive(env, actor.id, Date.now(), { album: attachment?.mediaGroup, teacher })) return json({ ok: true, limited: true });
+  const account = privacy ? await telegramPrivacy(env, update, { teacher: teacher?.enrolled,
+    deferCallbacks: personalCallback && Boolean(env.PERSONAL && env.PERSONAL_SHARED_SECRET) && pilotAllowed(env, actor.id) }) : {};
   if (account.stop) return account.stop;
   update = account.update ?? update;
   const respond = result => result?.ok && account.notice ? account.notice : result;
   const ownerPersonal = env.PERSONAL_ENABLED === "true" && String(actor?.id) === String(config.adminUserId);
   if (ownerPersonal) {
-    const personal = await relayPersonalUpdate(env, update, TEACHER_ACCOUNTS);
+    const personal = await relayPersonalUpdate(env, update, TEACHER_ACCOUNTS, account);
     if (personal) return respond(personal);
   }
   if (env.TEACHERS_ENABLED === "true") {
@@ -228,7 +234,7 @@ async function handleWebhook(request, env, config, logger, context) {
     }
   }
   if ((update.message?.chat ?? update.callback_query?.message?.chat)?.type === "private") {
-    const personal = ownerPersonal ? null : await relayPersonalUpdate(env, update, TEACHER_ACCOUNTS);
+    const personal = ownerPersonal ? null : await relayPersonalUpdate(env, update, TEACHER_ACCOUNTS, account);
     return respond(personal ?? json({ ok: true, ignored: true }));
   }
   const chatId = await configuredChat(env.DB);

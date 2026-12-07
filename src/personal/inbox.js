@@ -8,6 +8,7 @@ import { hasLessonSummary, lessonDetailsChanges } from "./lesson-summary.js";
 import { discardHomeworkDraft, homeworkOnCard, homeworkScreen, readCardHomework, readHomework } from "./homework.js";
 import { groupSearch } from "./update.js";
 import { PRIVATE_COMMAND_LANGUAGES, privateCommandsVersion } from "../bot-commands.js";
+import { privacyActivityStatement } from "./privacy.js";
 import { t, menu, button, backToMenu, screenText, supportKeyboard, settingsKeyboard, groupsKeyboard, initialDates, selectedDate, renderPersonal, informationText, informationKeyboard, widgetGroup, widgetLabel } from "./view.js";
 
 export { collectPersonalUpdate } from "./update.js";
@@ -29,10 +30,12 @@ export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
     + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE status='pending' LIMIT 1 OFFSET 499) "
     + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='pending' LIMIT 1 OFFSET 4) "
     + "AND (SELECT rows FROM security_storage_counts WHERE name='inbox')<100000" + activeDraft
-    + (update.requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0)" : ""),
+    + (update.deferPrivacy ? " AND COALESCE((SELECT deleting=0 FROM privacy_accounts WHERE user_id=?),"
+      + "EXISTS(SELECT 1 FROM users WHERE user_id=?))"
+      : update.requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0)" : ""),
   update.update_id, update.userId, JSON.stringify(update), now, update.update_id, update.userId,
   ...(awaitingText ? [update.userId, `homework:${update.userId}`, expiry, now] : []),
-  ...(update.requirePrivacy ? [update.userId] : []));
+  ...(update.deferPrivacy ? [update.userId, update.userId] : update.requirePrivacy ? [update.userId] : []));
   // D1 includes the storage-counter trigger in changes (normally 2).
   // A duplicate changes no rows; trigger writes must not defer a new tap.
   return Number(inserted.meta?.changes ?? 0) > 0;
@@ -49,16 +52,22 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     const app = update.source === "miniapp";
     const syncMenu = !app && syncCommands && /^(?:start|app|settings|lang:(?:ru|en))$/u.test(update.action);
     const commandKeys = syncMenu ? PRIVATE_COMMAND_LANGUAGES.map(code => `commands-v2:${row.user_id}:${code}`) : [];
-    let user = await store.user(row.user_id, { commandKeys });
+    const readUser = () => store.user(row.user_id, { commandKeys, privacy: update.requirePrivacy });
+    const record = await readUser();
+    let user = record?.user_id == null ? null : record;
+    const completeInbox = (status = "done") => ["UPDATE inbox SET status=?,payload='{}',completed_at=COALESCE(completed_at,?) WHERE update_id=?",
+      status, Date.now(), row.update_id];
     const reject = (status = "rejected") => store.run("UPDATE inbox SET status=?,payload='{}',completed_at=? WHERE update_id=?",
       status, Date.now(), row.update_id);
-    if (update.requirePrivacy && !await store.first("SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0", row.user_id)) {
+    if (update.requirePrivacy && (record?.privacy_deleting || (!record?.privacy_id && !(update.deferPrivacy && user)))) {
       await reject(); return;
     }
+    const activity = update.deferPrivacy ? privacyActivityStatement(row.user_id, record?.privacy_active, now.getTime()) : null;
+    const privacyChanges = activity ? [activity] : [];
     if (app && (!user || user.blocked || !user.group_id)) { await reject(); return; }
     if (!user) {
       await store.run("INSERT OR IGNORE INTO users(user_id) VALUES(?)", row.user_id);
-      user = await store.user(row.user_id, { commandKeys });
+      user = await readUser();
     }
     let homeworkState;
     if (update.action === "hw:plain" || update.action === "hw:text") {
@@ -66,7 +75,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       const draft = homeworkState.draft;
       if (update.action === "hw:plain" && !(draft?.plainUntil > now.getTime() && draft.group === user.group_id)) update.action = groupSearch(update.homeworkText);
       if (!update.action || (update.action.startsWith("hw:") && (!draft || draft.text))) {
-        await store.run("UPDATE inbox SET status='done',payload='{}',completed_at=COALESCE(completed_at,?) WHERE update_id=?", Date.now(), row.update_id);
+        await store.batch([...privacyChanges, completeInbox()]);
         return;
       }
     }
@@ -96,8 +105,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
           keyboard: { inline_keyboard: !campaign && low ? [informationKeyboard(user, brandedMenu).inline_keyboard[0]] : [] },
         } }));
       }
-      await store.batch([...statements,
-        ["UPDATE inbox SET status='done',payload='{}',completed_at=COALESCE(completed_at,?) WHERE update_id=?", Date.now(), row.update_id]]);
+      await store.batch([...statements, ...privacyChanges, completeInbox()]);
       return;
     }
     const original = { ...user };
@@ -393,7 +401,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     // first; the transient acknowledgement must not delay the screen edit.
     if (update.callbackId && !update.acknowledged) jobs.push(job(user, "callback", String(row.update_id), { priority: -1, payload: { callbackId: update.callbackId, manual: true } }));
     await store.batch([...(changed.length ? [[`UPDATE users SET ${changed.map(k => `${k}=?`).join(",")} WHERE user_id=?`, ...changed.map(k => user[k]), user.user_id]] : []), ...jobs, ...commandJobs,
-      ["UPDATE inbox SET status='done',payload='{}',completed_at=COALESCE(completed_at,?) WHERE update_id=?", Date.now(), row.update_id]]);
+      ...privacyChanges, completeInbox()]);
   });
   return earlier === null ? acquired : { earlier };
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { makeTapBench } from "../scripts/measure-tap-latency.js";
+import { privacyVersion } from "../src/personal/privacy.js";
 
 test("workerd measures a real webhook acknowledgement and precise Personal completion", async () => {
   const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
@@ -12,6 +13,8 @@ test("workerd measures a real webhook acknowledgement and precise Personal compl
     assert.equal(tap.response.callback_query_id, "10");
     assert.ok(tap.editMs > 0);
     assert.equal(result.d1.main.invocations["/telegram/webhook"], 1);
+    assert.equal(result.d1.main.calls, 3); // The three ingress checks, with teacher lookup folded into the first.
+    assert.equal(result.d1.personal.invocations["/privacy/entry"], undefined);
     assert.equal(result.d1.personal.invocations["/delivery/:id"], 1);
     assert.equal(result.d1.main.written, 3); // Durable ingress limits.
     assert.ok(result.d1.personal.written <= 24);
@@ -21,6 +24,53 @@ test("workerd measures a real webhook acknowledgement and precise Personal compl
     assert.equal(result.reply.status, "done");
     const edit = result.telegram.find(call => call.method === "editMessageText");
     assert.ok(result.reply.completed_at >= edit.completedAt);
+  } finally { await bench.dispose(); }
+});
+
+test("workerd defers callback privacy without changing entry, teacher routing or deletion", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
+  const { db, mainDb } = bench;
+  const message = (update_id, userId, text) => bench.webhook({ update_id,
+    message: { chat: { id: userId, type: "private" }, from: { id: userId }, text } });
+  const callback = (update_id, userId, data) => bench.webhook({ update_id, callback_query: { id: String(update_id),
+    from: { id: userId }, data, message: { message_id: 77, chat: { id: userId, type: "private" } } } });
+  const account = id => db.prepare("SELECT last_active_at,consent_version FROM privacy_accounts WHERE user_id=?").bind(id).first();
+  try {
+    assert.deepEqual((await bench.tap(20, "tomorrow", 0, 101)).response, {
+      method: "answerCallbackQuery", callback_query_id: "20", text: "Сначала отправь /start",
+    });
+    assert.equal(await account(101), null);
+    assert.equal((await (await message(21, 101, "/start")).json()).method, "sendMessage");
+    assert.equal(await account(101), null);
+    await callback(22, 101, `privacy:agree:${privacyVersion}:start`);
+    await bench.drain();
+    assert.equal((await account(101)).consent_version, privacyVersion);
+    const deletion = await (await message(23, 101, "/delete")).json();
+    assert.equal(deletion.reply_markup.inline_keyboard[0][0].callback_data, "privacy:delete");
+    assert.equal((await (await callback(24, 101, "privacy:delete")).json()).method, "editMessageText");
+    assert.equal(await account(101), null);
+
+    await db.prepare("DELETE FROM privacy_accounts WHERE user_id=100").run();
+    assert.equal((await bench.tap(25, "tomorrow")).response.method, "answerCallbackQuery");
+    await bench.drain();
+    const first = await account(100);
+    assert.ok(first.last_active_at > 0);
+    assert.equal(first.consent_version, null);
+    await bench.tap(26, "today");
+    await bench.drain();
+    assert.deepEqual(await account(100), first);
+    await db.prepare("UPDATE privacy_accounts SET last_active_at=? WHERE user_id=100").bind(Date.now() - 15 * 86400000).run();
+    await bench.tap(27, "tomorrow");
+    await bench.drain();
+    assert.ok((await account(100)).last_active_at >= first.last_active_at);
+    await db.prepare("UPDATE privacy_accounts SET deleting=1 WHERE user_id=100").run();
+    assert.deepEqual((await bench.tap(28, "today")).response, { ok: true });
+    assert.equal(await db.prepare("SELECT 1 FROM inbox WHERE update_id=28").first(), null);
+
+    await mainDb.prepare("INSERT INTO teacher_users(teacher_id,user_id,enrolled_at) VALUES('fixture',102,'2026-12-07')").run();
+    assert.deepEqual((await bench.tap(29, "today", 0, 102)).response, { ok: true, ignored: true });
+    assert.ok(await account(102)); // The legacy teacher entry still runs in Personal.
+    assert.equal(await db.prepare("SELECT 1 FROM inbox WHERE update_id=29").first(), null);
   } finally { await bench.dispose(); }
 });
 

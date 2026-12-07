@@ -36,7 +36,7 @@ export function privacyPrompt(env, chatId, lang, command) {
     ] } });
 }
 
-export async function telegramPrivacy(env, update) {
+export async function telegramPrivacy(env, update, { teacher: enrolled, deferCallbacks = false } = {}) {
   const callback = update.callback_query, message = callback?.message ?? update.message;
   const from = callback?.from ?? message?.from;
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(from?.id) || from.id <= 0
@@ -61,7 +61,8 @@ export async function telegramPrivacy(env, update) {
   const teacherButton = callback?.data?.startsWith("teacher:");
   if (!action && !command && !consent && !teacherButton) return {};
   const teacher = env.TEACHERS_ENABLED === "true"
-    && Boolean(await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(from.id).first());
+    && (enrolled ?? Boolean(await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(from.id).first()));
+  if (deferCallbacks && callback && action && !teacher && !teacherButton) return { teacher, deferPrivacy: true };
   const entry = Boolean(command);
   const status = await accountRequest(env, "entry", { userId: from.id, channel: "bot", entry,
     ...(consent && { accept: Number(consent[1]) }), legacy: teacher, lang: language });
@@ -74,7 +75,7 @@ export async function telegramPrivacy(env, update) {
   if (consent && !status.accepted) return { stop: response("answerCallbackQuery", { callback_query_id: callback.id }) };
   const start = consent && { update_id: update.update_id,
     message: { ...message, text: "/" + consent[2], from } };
-  return { notice, update: start || update };
+  return { notice, update: start || update, teacher };
 }
 
 const prefix = (statement, key) => [statement, key + ":", key + ";"];
