@@ -1,7 +1,7 @@
-import { PersonalStore } from "../src/personal/store.js";
+import { deliveryInboxPriority, PersonalStore } from "../src/personal/store.js";
 import { earlierScreenReply, enqueuePersonalUpdate, isInlineNavigation, isScheduleTap, processPersonalInbox, screenHandoffMs } from "../src/personal/inbox.js";
 import { activeSourceStatus, beginDataset, stageSchedules, finishDataset, fanoutBatch, mergeCatalogObservations, MAX_STAGE_BYTES, MAX_STAGE_SCHEDULES } from "../src/personal/ingest.js";
-import { deliverUser, diagnosticText } from "../src/personal/delivery.js";
+import { deliverUser, deliveryChatInterval, diagnosticText } from "../src/personal/delivery.js";
 import { TelegramClient } from "../src/telegram.js";
 import { activateWeeklyPlan, weeklySourceStatus } from "../src/personal/weekly-plan.js";
 import { readJson, InputError } from "../cloudflare/request-json.js";
@@ -169,14 +169,19 @@ async function processInboxRow(store, env, row, now, context) {
 
 async function retryInteractiveInbox(env, update) {
   const path = `/inbox/${update.update_id}`;
-  for (const delay of [140, 320]) {
-    await wait(delay);
+  const tap = update.source !== "miniapp" && (update.acknowledged || Boolean(update.callbackId));
+  const deadline = Date.now() + 1500;
+  for (let attempt = 0; tap || attempt < 2; attempt++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return;
+    await wait(Math.min(remaining, attempt === 0 ? 140 : tap ? 120 : 320));
     let result = await internal(env, path);
     if (result.earlier != null) {
       const earlier = await internal(env, `/inbox/${result.earlier}`);
       if (earlier.busy || earlier.stopped) continue;
       result = await internal(env, path);
     }
+    // Delivery releases its lease and wakes the queued update in the same tail.
     if (result.stopped || result.paused || result.handoff) return;
     if (!result.busy) {
       if (result.delivery) await deliverInteractive(env, update.userId);
@@ -527,21 +532,21 @@ export default {
         const publication = url.searchParams.get("publication") === "1";
         const prefix = publication ? "" : pendingPriorities;
         const range = publication ? "" : priorityRange;
-        const eligibility = budget.mode === "normal" ? commandsWhenIdle("j") : manualJobsOnly(budget.mode);
+        const eligibility = (budget.mode === "normal" ? commandsWhenIdle("j") : manualJobsOnly(budget.mode)) + deliveryInboxPriority("j");
         const rows = await store.all(prefix + "SELECT user_id FROM (SELECT j.user_id,j.priority,j.due,u.last_api_at FROM jobs j "
-          + "JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.last_api_at<=?"
+          + "JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.last_api_at+" + deliveryChatInterval + "<=?"
           + range + eligibility + " AND u.blocked=0 ORDER BY j.priority,j.due LIMIT 128) "
-          + "GROUP BY user_id ORDER BY MIN(priority),MIN(due),MIN(last_api_at) LIMIT ?", now.getTime(), now.getTime() - 1050, DELIVERY_WAVE_USERS);
+          + "GROUP BY user_id ORDER BY MIN(priority),MIN(due),MIN(last_api_at) LIMIT ?", now.getTime(), now.getTime(), DELIVERY_WAVE_USERS);
         await runUserLanes(env, rows, id => `/delivery/${id}?background=1`, now.getTime(), DELIVERY_LANES, 8500);
         // Skip still-cooling users without allocating their locks, intents and
         // HTTP lanes. Other subscribers can advance immediately; only a wave
         // with no eligible recipient waits for the earliest durable deadline.
         const clock = Date.now();
         const next = await store.first(prefix + "SELECT CASE WHEN EXISTS(SELECT 1 FROM jobs j JOIN users u ON u.user_id=j.user_id "
-          + "WHERE j.status='pending' AND j.due<=? AND u.blocked=0 AND u.last_api_at<=?" + range + eligibility + " LIMIT 1) THEN ? "
-          + "ELSE (SELECT MIN(MAX(j.due,u.last_api_at+1050)) FROM jobs j JOIN users u ON u.user_id=j.user_id "
+          + "WHERE j.status='pending' AND j.due<=? AND u.blocked=0 AND u.last_api_at+" + deliveryChatInterval + "<=?" + range + eligibility + " LIMIT 1) THEN ? "
+          + "ELSE (SELECT MIN(MAX(j.due,u.last_api_at+" + deliveryChatInterval + ")) FROM jobs j JOIN users u ON u.user_id=j.user_id "
           + "WHERE j.status='pending' AND j.due<=? AND u.blocked=0" + range + eligibility + ") END due",
-          clock, clock - 1050, clock, clock + 1200);
+          clock, clock, clock, clock + 1200);
         return json({ ok: true, pending: next?.due != null && next.due <= Date.now() + 1200,
           nextDue: next?.due ?? null, ready: rows.length === DELIVERY_WAVE_USERS && next?.due === clock });
       } else if (/^\/delivery\/\d+$/u.test(path)) {

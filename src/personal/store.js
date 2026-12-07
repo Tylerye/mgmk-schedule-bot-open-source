@@ -18,8 +18,13 @@ const selectUser = (id, commandKeys = [], privacy = false) => ["SELECT u.*, p.va
 const ownsLock = ' AND EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)';
 const readyJob = " FROM jobs WHERE user_id=? AND status='pending' AND due<=?";
 const deliveryFilter = mode => mode === "normal" ? commandsWhenIdle("jobs") : manualJobsOnly(mode);
+const noWaitingInbox = user => `NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=${user} AND status='pending' AND update_id>0 `
+  + "AND (json_extract(payload,'$.acknowledged')=1 OR json_type(payload,'$.callbackId')='text'))";
+// A queued screen or callback can be the fallback of an earlier tap.
+export const deliveryInboxPriority = alias => ` AND (${alias}.kind IN ('reply','callback','rating-response') OR ${noWaitingInbox(alias + ".user_id")})`;
+const inboxBeforeTail = deliveryInboxPriority("jobs");
 const selectJob = (id, due, mode, token) => ["SELECT *" + readyJob + deliveryFilter(mode)
-  + (token ? ownsLock : '') + " ORDER BY priority,due,id LIMIT 1", id, due, ...(token ? [id, token] : [])];
+  + inboxBeforeTail + (token ? ownsLock : '') + " ORDER BY priority,due,id LIMIT 1", id, due, ...(token ? [id, token] : [])];
 export function jobConflictUpdate({ publication = false } = {}) {
   // An automatic refresh can also satisfy a pending manual request. Keep its
   // priority and verification, while allowing a publication to create a card.
@@ -155,9 +160,11 @@ export class PersonalStore {
   async lock(id, now, action, { deliveryMode, dueOnly = false, onInbox, admit, inboxWork } = {}) {
     const token = (onInbox ? "delivery:" : "") + crypto.randomUUID();
     const admission = dueOnly
-      ? ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=?)", id, now]
+      ? ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=? AND "
+        + noWaitingInbox("users.user_id") + ")", id, now]
       : deliveryMode === undefined ? admit ?? ["1"]
-        : ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) AND EXISTS(SELECT 1" + readyJob + deliveryFilter(deliveryMode) + ")", id, id, now];
+        : ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) AND EXISTS(SELECT 1" + readyJob
+          + deliveryFilter(deliveryMode) + inboxBeforeTail + ")", id, id, now];
     const claim = ["INSERT INTO locks(user_id,token,expires_at) SELECT ?,?,? WHERE "
       + admission[0]
       + " ON CONFLICT(user_id) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at WHERE locks.expires_at<=? RETURNING token",

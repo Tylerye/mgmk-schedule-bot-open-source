@@ -78,6 +78,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
   const { addDays, dateInTimezone } = await import(pathToFileURL(join(resolveDir, "src/dates.js")));
   const { dateTitle } = await import(pathToFileURL(join(resolveDir, "src/schedule/format.js")));
   const { PersonalStore } = await import(pathToFileURL(join(resolveDir, "src/personal/store.js")));
+  const { privacyVersion } = await import(pathToFileURL(join(resolveDir, "src/personal/privacy.js")));
   const telegram = [];
   let origin = performance.now(), holdBackground, nextEditError;
   const today = dateInTimezone(new Date(), "Europe/Minsk"), tomorrow = addDays(today, 1);
@@ -176,6 +177,17 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
           background = personalPost("/delivery/100?background=1");
           await Promise.race([started, background, wait(7000, undefined, { ref: false })]);
         }
+        if (scenario === "locked") {
+          await db.prepare("INSERT OR REPLACE INTO locks(user_id,token,expires_at) VALUES(100,'fixture',?)")
+            .bind(Date.now() + 1050).run();
+        }
+        if (scenario === "start-tail") {
+          await db.prepare("UPDATE privacy_accounts SET consent_version=? WHERE user_id=100").bind(privacyVersion).run();
+          await webhook({ update_id: 8, message: { message_id: 6, chat: { id: 100, type: "private" },
+            from: { id: 100 }, text: "/start" } });
+          for (let attempt = 0; !telegram.length && attempt < 160; attempt++) await wait(20);
+          if (telegram[0]?.method !== "sendMessage") throw new Error("The start menu was not sent");
+        }
         const action = ["menu", "settings"].includes(scenario) ? scenario : "tomorrow";
         const marks = await Promise.all(scenario === "rapid" ? [tap(10, "tomorrow"), tap(11, "today", 300)] : [tap(10, action)]);
         await background;
@@ -199,7 +211,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [scenario = "steady", root = ".", d1 = "60", telegram = "80"] = process.argv.slice(2);
-  if (!["steady", "first", "rapid", "background", "menu", "settings"].includes(scenario)) throw new Error("Unknown tap scenario: " + scenario);
+  if (!["steady", "first", "rapid", "background", "locked", "start-tail", "menu", "settings"].includes(scenario)) throw new Error("Unknown tap scenario: " + scenario);
   const bench = await makeTapBench({ root, d1Ms: Number(d1), telegramMs: Number(telegram) });
   try { console.log(JSON.stringify(await bench.measure(scenario), null, 2)); }
   finally { await bench.dispose(); }

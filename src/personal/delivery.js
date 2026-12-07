@@ -36,6 +36,9 @@ const buttonEmojiIds = markup => markup?.inline_keyboard?.flat().flatMap(button 
 const sameEmojiIds = (expected, actual) => expected.length === actual.length && expected.every((id, index) => id === actual[index]);
 const notModified = error => /message is not modified/iu.test(error.description ?? "");
 const sendMethods = ["sendMessage", "sendRichMessage", "sendWidget"];
+const sendInterval = 1050;
+const actionInterval = 120;
+export const deliveryChatInterval = `CASE WHEN j.kind='commands' THEN 0 WHEN j.kind IN ('pin','unpin','callback') THEN ${actionInterval} ELSE ${sendInterval} END`;
 
 function confirmedCardTheme(body, text, markup, result) {
   const textIds = cardEmojiIds(body.text);
@@ -84,7 +87,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
   }
   if (old?.status === "failed") return { failed: true, ...(old.result ? JSON.parse(old.result) : {}) };
   const command = method === "setMyCommands";
-  const interval = command ? 0 : ["editMessageText", "answerCallbackQuery"].includes(method) ? 120 : 1050;
+  const interval = command ? 0 : sendsMessage ? sendInterval : actionInterval;
   const slot = await claimTelegramSlot(store, user, interval, now, clock, deferEditStamp ? now + 170 : Infinity);
   if (slot.retryAt) return slot;
   const { claimedAt } = slot;
@@ -197,11 +200,11 @@ async function deliverHomeworkMedia(store, client, user, job, requests, now, clo
   ]);
   for (let cursor = saved?.cursor ?? 0; cursor <= end; cursor++) {
     const [method, body] = requests[cursor] ?? unavailable;
-    let slot = await claimTelegramSlot(store, user, 1050, now, clock);
+    let slot = await claimTelegramSlot(store, user, sendInterval, now, clock);
     const wait = slot.retryAt - (clock?.() ?? now);
     if (clock && wait > 0 && wait <= 1100) {
       await new Promise(resolve => setTimeout(resolve, wait + 4));
-      slot = await claimTelegramSlot(store, user, 1050, now, clock);
+      slot = await claimTelegramSlot(store, user, sendInterval, now, clock);
     }
     if (slot.retryAt) return defer(cursor, slot.retryAt);
     // Advancing the cursor commits the previous receipt and records the next
@@ -292,7 +295,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       user.next_due = due.next;
       // Preserve the worker's existing per-user delivery cooldown. The job
       // remains durable if another pass must deliver it after the cooldown.
-      if (user.last_api_at > now.getTime() - 1050) return;
+      if (user.last_api_at > now.getTime() - sendInterval) return;
     }
     const job = catchUp ? await store.pendingJob(id, now.getTime(), jobMode) : work.job;
     if (!job) return;
@@ -706,7 +709,7 @@ async function enqueueDueLocked(store, fresh, date, brandedMenu, direct) {
   }
   statements.push(...await pinStatement(store, fresh, cards, date));
   const next = nextDue(fresh, schedules, cards, date);
-  if (candidate && statements.length === 1 && fresh.last_api_at <= now - 1050
+  if (candidate && statements.length === 1 && fresh.last_api_at <= now - actionInterval
     && await editDueCard(store, fresh, candidate, next, date, direct)) return { handled: true };
   if (fresh.next_due !== next) statements.push(dueStatement(fresh, next));
   await store.batch(statements);

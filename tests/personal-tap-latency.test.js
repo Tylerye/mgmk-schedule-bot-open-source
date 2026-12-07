@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { makeTapBench } from "../scripts/measure-tap-latency.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 
@@ -183,5 +184,63 @@ test("workerd applies both date taps 300 ms apart without Cron or extra Personal
       [bench.tomorrow, bench.today]);
     assert.equal(result.d1.personal.invocations["/tick/delivery"], undefined);
     assert.ok(result.d1.personal.written <= 48);
+  } finally { await bench.dispose(); }
+});
+
+test("workerd recovers a navigation tap after a lock outlives the old retry window", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
+  try {
+    const result = await bench.measure("locked");
+    assert.equal(result.inbox[0].status, "done");
+    assert.ok(result.marks[0].editMs > 0);
+    assert.equal(result.d1.personal.invocations["/tick/inbox"], undefined);
+    assert.ok(result.d1.personal.written <= 15);
+  } finally { await bench.dispose(); }
+});
+
+test("workerd gives a pending navigation tap the next lock before card and pin tasks", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
+  try {
+    const { db } = bench;
+    await db.batch([
+      db.prepare("INSERT INTO jobs(id,user_id,epoch,kind,date,priority,due,payload) VALUES(?,100,1,'card',?,0,0,'{\"manual\":true}')")
+        .bind(`100:card:${bench.today}`, bench.today),
+      db.prepare("INSERT INTO jobs(id,user_id,epoch,kind,date,priority,due,payload) VALUES('100:pin:',100,1,'pin','',1,0,'{\"manual\":true}')"),
+      db.prepare("INSERT INTO inbox(update_id,user_id,payload,received_at) VALUES(10,100,?,?)")
+        .bind(JSON.stringify({ update_id: 10, userId: 100, action: "tomorrow", acknowledged: true, messageId: 77 }), Date.now()),
+    ]);
+    const plan = await db.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM inbox WHERE user_id=? AND status='pending'").bind(100).all();
+    assert.ok(plan.results.some(row => /SEARCH.*inbox_user_pending/.test(row.detail)));
+    await bench.personalPost("/delivery/100?background=1");
+    assert.equal(bench.telegram.length, 0);
+    assert.equal(await db.prepare("SELECT token FROM locks WHERE user_id=100").first(), null);
+    await bench.personalPost("/inbox/10");
+    assert.deepEqual(bench.telegram.map(call => [call.method, call.messageId]), [["editMessageText", 77]]);
+    assert.equal(await db.prepare("SELECT status FROM inbox WHERE update_id=10").first("status"), "done");
+    await db.prepare("UPDATE users SET last_api_at=0 WHERE user_id=100").run();
+    await db.prepare("UPDATE rate_gate SET next_at=0 WHERE key='telegram'").run();
+    await bench.personalPost("/delivery/100?background=1");
+    assert.equal(bench.telegram[1]?.method, "sendMessage");
+  } finally { await bench.dispose(); }
+});
+
+test("workerd shows the /start menu before its card and serves the next tap first", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 100 });
+  try {
+    await bench.db.prepare("UPDATE privacy_accounts SET consent_version=? WHERE user_id=100").bind(privacyVersion).run();
+    const start = await bench.webhook({ update_id: 8, message: { message_id: 6, chat: { id: 100, type: "private" },
+      from: { id: 100 }, text: "/start" } });
+    assert.equal(start.status, 200);
+    for (let attempt = 0; !bench.telegram.length && attempt < 120; attempt++) await wait(10);
+    assert.equal(bench.telegram[0]?.method, "sendMessage");
+    assert.equal(bench.telegram[0].date, undefined, "the menu goes out before a timetable card");
+    assert.equal((await bench.tap(10, "tomorrow")).response.method, "answerCallbackQuery");
+    await bench.drain();
+    assert.equal(await bench.db.prepare("SELECT status FROM inbox WHERE update_id=10").first("status"), "done");
+    const methods = bench.telegram.map(call => call.method);
+    assert.deepEqual(methods.slice(0, 3), ["sendMessage", "editMessageText", "sendMessage"]);
+    assert.ok(bench.telegram[2].date);
+    const pin = methods.indexOf("pinChatMessage");
+    assert.ok(pin === -1 || pin > 2);
   } finally { await bench.dispose(); }
 });
