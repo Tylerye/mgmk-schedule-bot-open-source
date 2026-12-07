@@ -14,11 +14,19 @@ import { menu } from "../src/personal/view.js";
 import { sendWithThemeFallback } from "../src/chat-theme.js";
 import { sampleSchedule } from "./helpers/personal-fixture.js";
 import { privacyVersion } from "../src/personal/privacy.js";
+import { releasePage } from "../src/personal/releases.js";
 
 const now = Date.parse("2026-12-05T16:30:00+03:00");
 const token = "123:miniapp-fixture", shared = "miniapp-fixture-shared";
 const appUrl = "https://example.invalid/app/";
 const owner = 100;
+test("V2.0 opens as the latest release in both languages", () => {
+  for (const language of ["ru", "en"]) {
+    const release = releasePage({ language }, "0", true);
+    assert.match(release.text, / · V2\.0<\/b>/u);
+    assert.equal(release.keyboard.inline_keyboard[0][0].callback_data, "personal:updates:v1.8");
+  }
+});
 function signed(id = owner, time = now, user = true) {
   const fields = new URLSearchParams({ query_id: "fixture", auth_date: String(time / 1000), signature: "test-signature" });
   if (user) fields.set("user", JSON.stringify({ id, first_name: "Test & Test" }));
@@ -94,6 +102,16 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(existing.existing, true);
     assert.equal((await app("bootstrap?v=1", {}, old).then(r => r.json())).status, "ready");
     assert.equal((await db.prepare("SELECT group_id FROM users WHERE user_id=?").bind(old).first()).group_id, "OLD");
+    const teacher = 400;
+    await mainDb.prepare("INSERT INTO teacher_users(teacher_id,user_id,enrolled_at) VALUES('fixture',?,'2026-12-07')").bind(teacher).run();
+    const routes = ["bootstrap", "directory", "action", "consent", "delete", "media", "file", "file-link"];
+    for (const route of routes) {
+      assert.equal((await app(route, {}, teacher)).status, 403, route);
+      assert.equal((await main.fetch("http://local/app/api/" + route, { method: "POST" })).status, 403, route);
+    }
+    const teacherFile = await makeFileLink("http://local", shared, teacher, 1, 0, "fixture_file", now);
+    assert.equal((await main.fetch(teacherFile)).status, 403);
+    assert.equal(await db.prepare("SELECT 1 FROM privacy_accounts WHERE user_id=?").bind(teacher).first(), null);
     await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?,'OWNER')").bind(owner).run();
     await db.prepare("INSERT INTO settings(key,value) VALUES (?, '{}'),(?, '5'),(?, '{}')")
       .bind(`homework:${owner}`, `rating-20261120-v1:${owner}`, `homework:${other}`).run();
@@ -460,6 +478,8 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
   try {
     const [main, personal] = await Promise.all([mf.getWorker("main"), mf.getWorker("personal")]);
     const db = await mf.getD1Database("DB", "personal");
+    const mainDb = await mf.getD1Database("DB", "main");
+    await mainDb.exec("CREATE TABLE teacher_users (user_id INTEGER NOT NULL UNIQUE)");
     for (const name of (await readdir("personal/migrations")).filter(name => name.endsWith(".sql")).sort()) {
       const sql = (await readFile("personal/migrations/" + name, "utf8")).replace(/--[^\n]*/gu, "").replace(/;\s*END;/giu, "__END__;");
       for (const part of sql.split(";")) if (part.trim()) await db.prepare(part.replaceAll("__END__", "; END;")).run();
@@ -500,7 +520,7 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
       const response = await call();
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("cache-control"), "no-store");
-      assert.match(response.headers.get("server-timing"), /^auth;dur=\d+, bootstrap;dur=\d+$/u);
+      assert.equal(response.headers.get("server-timing"), null);
       const body = await response.text(), data = JSON.parse(body);
       assert.equal(data.group.id, group);
       assert.equal(data.week.from, date);
@@ -545,7 +565,13 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
     await main.fetch("http://local/test/mode?mode=all");
     assert.equal((await call(200)).status, 403);
     await personal.fetch("http://local/test/mode?mode=all");
-    const empty = await (await call(200)).json();
+    const studentMainBefore = await meters(main), studentPersonalBefore = await meters(personal);
+    const empty = await (await call(200, true)).json();
+    const studentMain = v1Cost(await meters(main), studentMainBefore);
+    const studentPersonal = v1Cost(await meters(personal), studentPersonalBefore);
+    assert.equal(studentMain.sql, 1);
+    assert.deepEqual([studentMain.writes, studentPersonal.writes], [0, 0]);
+    console.log("Mini App student bootstrap D1:", JSON.stringify({ main: studentMain, personal: studentPersonal }));
     assert.equal(empty.lang, "en");
     assert.ok(empty.week.days.every(day => day.source === "none" && !day.events.length));
     for (const [id, status] of [[300, "blocked"], [400, "no-group"], [500, "no-user"]]) {

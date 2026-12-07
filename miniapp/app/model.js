@@ -18,14 +18,6 @@ export function saveMotion(value) {
   applyMotion(value);
 }
 applyMotion();
-// Owner test mode: an endless class so the "Now" card can be checked any time.
-const demoKey = "mgmk.demo.now";
-export const demoMode = () => { try { return localStorage.getItem(demoKey) === "1"; } catch { return false; } };
-export function toggleDemo() {
-  const on = !demoMode();
-  try { if (on) localStorage.setItem(demoKey, "1"); else localStorage.removeItem(demoKey); } catch { /* Optional. */ }
-  return on;
-}
 const zone = "Europe/Minsk";
 const dateKey = new Intl.DateTimeFormat("sv-SE", { timeZone: zone });
 const clock = new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -42,7 +34,7 @@ const languages = {
     busy: "Слишком много запросов. Попробуй чуть позже",
     staleCopy: "Не получилось обновить. Показано расписание на",
     reopen: "Закрой приложение и открой снова из меню бота",
-    test: "Приложение пока в тесте",
+    test: "Приложение доступно студентам из личного чата с ботом",
     "no-group": "Выбери группу в боте",
     "no-user": "Открой главное меню в чате бота",
     blocked: "Открой чат с ботом и разблокируй его",
@@ -164,15 +156,6 @@ const languages = {
     motionOn: "Обычные",
     motionRich: "Плавные",
     motionHint: "На слабом телефоне лучше выключить",
-    demoOn: "Режим проверки: идет пара",
-    demoOff: "Режим проверки выключен",
-    demoSubject: "Технология машиностроения",
-    demoMeta: "проверка",
-    demoMath: "Математика",
-    demoHistory: "История Беларуси",
-    demoLater: "Физика",
-    demoPractice: "Производственное обучение",
-    demoWorkshop: "каб. мастерская",
     removeAttachment: "Удалить вложение",
     sending: "Отправляем…",
     photoOf: (i, n) => i + " из " + n,
@@ -193,7 +176,7 @@ const languages = {
     busy: "Too many requests. Try again later",
     staleCopy: "Couldn’t refresh. Showing the timetable as of",
     reopen: "Close the app and reopen it from the bot menu",
-    test: "The app is still in testing",
+    test: "Students can open the app from a private chat with the bot",
     "no-group": "Choose your group in the bot",
     "no-user": "Open the main menu in the bot chat",
     blocked: "Open the bot chat and unblock the bot",
@@ -315,15 +298,6 @@ const languages = {
     motionOn: "Standard",
     motionRich: "Smooth",
     motionHint: "Turn them off on a slow phone",
-    demoOn: "Test mode: a class is running",
-    demoOff: "Test mode is off",
-    demoSubject: "Mechanical engineering technology",
-    demoMeta: "test",
-    demoMath: "Mathematics",
-    demoHistory: "History of Belarus",
-    demoLater: "Physics",
-    demoPractice: "Workshop training",
-    demoWorkshop: "Rm workshop",
     removeAttachment: "Remove attachment",
     sending: "Uploading…",
     photoOf: (i, n) => i + " of " + n,

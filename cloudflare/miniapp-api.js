@@ -48,18 +48,7 @@ async function telegram(token, method, body, headers) {
   return { rejected };
 }
 
-// Server-Timing tells the owner's test mode where a request spent its time
-// (signature check, Personal inbox, Personal view). Only the response carries
-// it; nothing is stored or logged.
 export async function miniAppApi(request, env, route) {
-  const timing = [];
-  const response = await handle(request, env, route, timing);
-  if (timing.length) try { response.headers.set("server-timing", timing.join(", ")); } catch { /* Immutable headers. */ }
-  return response;
-}
-
-async function handle(request, env, route, timing) {
-  const started = Date.now();
   const mode = miniAppMode(env.PERSONAL_MINIAPP);
   if (mode === "off" || env.PERSONAL_ENABLED !== "true") return fail(404);
   if (request.method !== "POST" && !(route === "file" && request.method === "GET")) return fail(405);
@@ -74,13 +63,14 @@ async function handle(request, env, route, timing) {
   if (!miniAppAllowed(mode, id, env.ADMIN_USER_ID)) return fail(403);
   if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
   if (!(await env.MINIAPP_USER.limit({ key: String(id) })).success) return fail(429);
-  timing.push("auth;dur=" + (Date.now() - started));
+  // Enrollment is revocable. Check each authenticated request, including a
+  // signed download, against the same indexed seat used by the bot.
+  if (String(id) !== String(env.ADMIN_USER_ID)
+    && await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(id).first()) return fail(403);
   const personal = async (path, data) => {
-    const at = Date.now();
     const response = await env.PERSONAL.fetch("https://personal.internal/" + path, { method: "POST",
       headers: { authorization: "Bearer " + env.PERSONAL_SHARED_SECRET, "content-type": "application/json" },
       body: JSON.stringify({ ...data, userId: id }) });
-    timing.push(path.split("/").at(-1).replace(/[^a-z-]/gu, "") + ";dur=" + (Date.now() - at));
     if (!response.ok) throw new InputError([400,403,404,409,413,422,429].includes(response.status) ? response.status : 503, "personal");
     return response;
   };

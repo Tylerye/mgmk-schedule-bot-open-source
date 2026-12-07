@@ -118,7 +118,6 @@ img,nav { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none
 #progress { position:fixed; top:var(--top); left:0; right:0; height:2px; background:var(--accent); pointer-events:none; z-index:7 }
 .empty { padding:var(--s6) var(--s2); text-align:center; color:var(--hint) }
 .footnote { display:grid; justify-items:center; align-content:center; gap:2px; width:100%; min-height:44px; margin:var(--s5) 0 var(--s1); text-align:center; color:var(--hint); font-size:13px; user-select:none; -webkit-user-select:none }
-.footnote .timing { font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
 .doc-line { padding:var(--s2) 0; font-size:15px; line-height:1.45 }
 .doc-line + .doc-line { border-top:1px solid var(--line) }
 .inline-link { display:inline; color:var(--link); font-weight:600; touch-action:manipulation }
@@ -135,6 +134,8 @@ img,nav { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none
 .back { display:inline-flex; align-items:center; gap:2px; min-height:44px; padding-right:var(--s2); margin-left:-6px; color:var(--link); font-size:16px }
 .back .icon { width:24px; height:24px }
 .icon-button { display:grid; place-items:center; width:44px; height:44px; border-radius:var(--r-m); color:var(--hint) }
+.star { color:var(--ink-2) }
+.star .icon { width:26px; height:26px; stroke-width:1.8 }
 .star[aria-pressed="true"] { color:var(--gold) }
 .star[aria-pressed="true"] .icon { fill:currentColor }
 .actions,.detail-tools { display:flex; flex-wrap:wrap; align-items:center; gap:var(--s2) }

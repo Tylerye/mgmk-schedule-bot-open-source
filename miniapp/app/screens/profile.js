@@ -1,6 +1,6 @@
-import { state, words, motionLevel, saveMotion, toggleDemo, demoMode, haptic, webApp } from "../model.js";
-import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, showToast, confirmAction } from "../ui.js";
-import { back, invalidateRoot, push } from "../nav.js";
+import { state, words, motionLevel, saveMotion, haptic, webApp } from "../model.js";
+import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, confirmAction } from "../ui.js";
+import { back, push } from "../nav.js";
 import { act, eraseAccount } from "../app.js";
 import { groupPicker } from "./find.js";
 import { AUTHOR_CONTACT, legal, legalWords } from "../legal.js";
@@ -26,7 +26,8 @@ export function profile(parent) {
   const group = locked(ListRow(w.group, groupPicker, state.data.group.label));
   if (!settings) group.disabled = true;
   parent.append(LargeTitle(w.profile), Card(group, ...(settings ? [ListRow(w.settings, () => push(settingsScreen))] : [])));
-  parent.append(SectionHeader(w.about), Card(ListRow(w.contact, writeAuthor, w.contactHint),
+  parent.append(SectionHeader(w.about), Card(ListRow(legal(state.lang, "guide").title, () => push(view => legalScreen(view, "guide"))),
+    ListRow(w.contact, writeAuthor, w.contactHint),
     ...["privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title, () => push(view => legalScreen(view, kind))))));
   parent.append(Footnote());
 }
@@ -84,10 +85,10 @@ function legalScreen(parent, kind) {
   renderLegal(parent, kind);
 }
 
-const legalIcons = { privacy: ["data", "globe", "trash"], terms: ["doc"] };
+const legalIcons = { privacy: ["data", "globe", "trash"], terms: ["doc"], guide: ["clock", "task", "search", "gear"] };
 export function renderLegal(parent, kind) {
   const text = legal(state.lang, kind), mark = make("div", null, "legal-mark");
-  mark.append(icon(kind === "privacy" ? "shield" : "doc"));
+  mark.append(icon(kind === "privacy" ? "shield" : kind === "guide" ? "star" : "doc"));
   parent.append(mark, LargeTitle(text.title, null, text.updated));
   text.sections.forEach(([heading, lines], index) => {
     if (heading) {
@@ -96,27 +97,12 @@ export function renderLegal(parent, kind) {
       title.prepend(icon(legalIcons[kind]?.[index] ?? "doc", "icon section-icon"));
       parent.append(title);
     }
-    const card = Card(...lines.map(line => DocLine(line, kind === "privacy")));
+    const card = Card(...lines.map(line => DocLine(line, kind !== "terms")));
     card.classList.add("legal-card");
     parent.append(card);
   });
 }
 
-// Five taps on the footnote switch the owner's local test schedule.
-// In that mode the footnote also shows how long the last request took.
 function Footnote() {
-  const w = words(), timing = demoMode() && state.timing;
-  const footnote = button(null, "footnote");
-  footnote.append(make("span", state.lang === "en" ? "МГМК · Timetable" : "МГМК · Расписание"));
-  if (timing) footnote.append(make("small", timing.route + " · " + timing.total + " ms" + (timing.server ? " · " + timing.server : ""), "timing"));
-  let taps = 0, reset;
-  footnote.addEventListener("click", () => {
-    clearTimeout(reset); reset = setTimeout(() => { taps = 0; }, 1500);
-    if (++taps < 5) return;
-    taps = 0;
-    const on = toggleDemo();
-    haptic("success"); invalidateRoot("schedule");
-    showToast(on ? w.demoOn : w.demoOff);
-  });
-  return footnote;
+  return make("p", state.lang === "en" ? "МГМК · Timetable" : "МГМК · Расписание", "footnote");
 }

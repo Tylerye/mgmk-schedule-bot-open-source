@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { transform } from "esbuild";
 
 const app = new URL("../miniapp/app/", import.meta.url);
 const bootSource = await readFile(new URL("boot-guard.js", app), "utf8");
@@ -14,7 +15,7 @@ function bootFixture(alreadyStarted = false) {
   } };
   const window = { addEventListener(name, callback) { handlers[name] = callback; } };
   runInNewContext(bootSource, {
-    window, navigator: { language: "ru", userAgent: "Chrome/89.0" },
+    window, navigator: { language: "ru", userAgent: "Chrome/87.0" },
     document: {
       documentElement: { getAttribute: () => alreadyStarted ? "1" : null },
       getElementById: () => status,
@@ -33,7 +34,7 @@ test("the boot guard reports module failures and lets the user retry", () => {
   assert.equal(boot.timers.length, 1);
   boot.handlers.error({ target: { tagName: "SCRIPT", src: "./app.js" } });
   boot.timers.find(timer => timer.delay === 0).callback();
-  assert.match(boot.status.textContent, /WebView 89/u);
+  assert.match(boot.status.textContent, /WebView 87/u);
   assert.equal(boot.button().textContent, "Попробовать еще раз");
   boot.button().onclick();
   assert.equal(boot.reloads(), 1);
@@ -42,7 +43,7 @@ test("the boot guard reports module failures and lets the user retry", () => {
 test("the boot guard reports a slow start and is quiet after navigation starts", () => {
   const slow = bootFixture();
   slow.timers.find(timer => timer.delay === 20000).callback();
-  assert.match(slow.status.textContent, /Долго грузится.*WebView 89/u);
+  assert.match(slow.status.textContent, /Долго грузится.*WebView 87/u);
 
   const ready = bootFixture(true);
   ready.handlers.error({ target: ready.window });
@@ -57,6 +58,15 @@ test("first-party UI avoids newer WebView APIs and moves the glider with --i", a
   for (const file of files.filter(name => /\.js$/u.test(name) && !/^vendor[/\\]/u.test(name))) {
     const source = await readFile(new URL(file.replaceAll("\\", "/"), app), "utf8");
     assert.doesNotMatch(source, /\.at\(|\bObject\.hasOwn\(|\bstructuredClone\(/u, file);
+    // The app ships these modules directly. Any required transform would
+    // therefore be missing on the oldest supported client.
+    // Both constructs parse in 87. Avoid the optional-call spread pattern
+    // that triggered the Chromium bug behind esbuild's stricter target.
+    assert.doesNotMatch(source, /\?\.\([^()\n]*[\s,(]\.\.\./u, file);
+    const supported = { "optional-chain": true, "regexp-unicode-property-escapes": true };
+    const [current, webView] = await Promise.all(["esnext", ["es2021", "chrome87"]].map(target =>
+      transform(source, { loader: "js", target, supported, sourcefile: file })));
+    assert.ok(current.code === webView.code, `WebView 87 requires transforming ${file}`);
     if (file !== "app.js") assert.doesNotMatch(source, /AbortSignal\.timeout/u, file);
     else assert.match(source, /typeof AbortSignal\.timeout === "function" \? null : new AbortController\(\)/u);
   }

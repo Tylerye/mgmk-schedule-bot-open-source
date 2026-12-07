@@ -35,7 +35,6 @@ export const requestId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRan
 const authorization = () => "tma " + initData;
 
 export async function api(route, body, { form, blob } = {}) {
-  const started = performance.now();
   const timeout = form ? 90000 : 12000;
   const controller = typeof AbortSignal.timeout === "function" ? null : new AbortController();
   const timer = controller && setTimeout(() => controller.abort(), timeout);
@@ -43,8 +42,6 @@ export async function api(route, body, { form, blob } = {}) {
     const response = await fetch("./api/" + route + (route === "bootstrap" ? "?v=1&lang=" + state.lang : ""), { method: "POST", cache: "no-store",
       headers: form ? { authorization: authorization() } : { authorization: authorization(), "content-type": "application/json" },
       body: form ?? JSON.stringify(body ?? {}), signal: controller?.signal ?? AbortSignal.timeout(timeout) });
-    // The owner's test mode shows where the last request spent its time.
-    state.timing = { route, total: Math.round(performance.now() - started), server: response.headers.get("server-timing") ?? "" };
     if (!response.ok) throw Object.assign(new Error("api"), { status: response.status });
     return await (blob ? response.blob() : response.json());
   } finally { if (controller) clearTimeout(timer); }
@@ -337,9 +334,11 @@ if (policyOnly) {
   notice = null; render();
 } else {
   webApp?.ready(); webApp?.expand();
-  state.data = await loadCache();
-  if (state.data) state.lang = state.data.lang;
-  void refresh();
+  // No top-level await: WebView 87 cannot parse it, and the guard would stop the app.
+  void loadCache().then(cached => {
+    if (cached && !state.data) { state.data = cached; state.lang = cached.lang; }
+    void refresh();
+  });
 }
 window.addEventListener("online", () => { if (!hasOverlay()) void refresh(); });
 document.addEventListener("visibilitychange", () => {

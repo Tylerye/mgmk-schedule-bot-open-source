@@ -253,31 +253,6 @@ function dayList(item, tasks, group, changed, view) {
   }
   return box;
 }
-const clockOf = total => String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0");
-
-// These synthetic days are created only for rendering the Schedule tab.
-function demoDays(date, time) {
-  const now = minutes(time), start = now - now % 45, w = words();
-  const next = offsetDate(date, 1), practice = sunday(next) ? offsetDate(next, 1) : next;
-  const events = [
-    { type: "lesson", number: 1, start: start - 55, end: start - 10, subject: w.demoMath },
-    { type: "lesson", number: 2, start, end: start + 45, subject: w.demoSubject },
-    { type: "lesson", number: 3, start: start + 55, end: start + 100, subject: w.demoHistory },
-    { type: "lunch", start: start + 100, end: start + 130 },
-    { type: "lesson", number: 4, start: start + 130, end: start + 175, subject: w.demoLater },
-  ].filter(event => event.end > 0 && (event.type === "lunch" ? event.end <= 1440 : event.start < 1440))
-    .map(event => ({ ...(event.type === "lesson" ? { room: "301", teacher: w.demoMeta, variants: [] } : {}), ...event,
-      start: clockOf(Math.max(0, event.start)), end: clockOf(Math.min(1440, event.end)) }));
-  const weekday = noon(practice).getUTCDay();
-  const bells = [["08:15", "09:00"], ["09:10", "09:55"],
-    weekday === 6 ? ["10:15", "11:00"] : ["10:05", "10:50"],
-    weekday === 4 ? ["11:40", "12:25"] : ["11:10", "11:55"]];
-  const practiceEvents = bells.map(([start, end], index) => ({
-    type: "lesson", number: index + 1, start, end, subject: w.demoPractice,
-    room: w.demoWorkshop, teacher: w.demoMeta, variants: [],
-  }));
-  return [{ date, source: "demo", events }, { date: practice, source: "demo", events: practiceEvents }];
-}
 
 function Count(text, duration) {
   const box = make("span", null, "now-time"), at = text.indexOf(duration);
@@ -353,18 +328,16 @@ function labelled(day) {
   return named.get(day);
 }
 const EASE = "cubic-bezier(.2,.8,.25,1)";
-export function DayPager(days, cursor, { own = false, demo = false, heading, view = "group" } = {}) {
+export function DayPager(days, cursor, { own = false, heading, view = "group" } = {}) {
   const shell = make("div", null, "day-view");
   const map = new Map(days.map(d => [d.date, labelled(d)]));
-  const demoDate = own && demo ? today() : null;
-  if (demoDate) for (const day of demoDays(demoDate, nowTime())) map.set(day.date, day);
   const fallback = date => map.get(date) ?? { date, events: [], source: "none" };
   const tasks = own ? state.data.homework.filter(t => !t.done) : [];
   const group = own ? state.data.group.id : null;
   let enter = 0;
   function select(date) { cursor.date = date; draw(); }
   function draw() {
-    const date = cursor.date ?? demoDate ?? defaultDay(days), current = fallback(date);
+    const date = cursor.date ?? defaultDay(days), current = fallback(date);
     // An empty Sunday is not a page to swipe through; it shows only when it is the open day.
     const keys = [...new Set([...map.keys(), date])]
       .filter(key => key === date || !sunday(key) || fallback(key).events.length).sort(), at = keys.indexOf(date);

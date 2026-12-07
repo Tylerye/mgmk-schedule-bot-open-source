@@ -40,7 +40,7 @@ const bundle = await build({
     export {DayPager} from "./miniapp/app/screens/day.js";
     export {renderLegal} from "./miniapp/app/screens/profile.js";
     export {AUTHOR_CONTACT} from "./miniapp/app/legal.js";
-    export {state,toggleDemo} from "./miniapp/app/model.js";
+    export {state} from "./miniapp/app/model.js";
   `, resolveDir: process.cwd() },
   bundle: true, write: false, format: "esm",
   plugins: [{ name: "day-renderer", setup(builder) {
@@ -53,7 +53,7 @@ const bundle = await build({
     }));
   } }],
 });
-const { schedule, DayPager, state, toggleDemo, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const { schedule, DayPager, state, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const byClass = (node, name) => node.findAll(element => element.className?.split(" ").includes(name));
 const lesson = (number, start, end, subject = "Физика") => ({ type: "lesson", number, start, end, subject, variants: [] });
 const day = (date, events = [], extra = {}) => ({ date, source: "pdf", events, ...extra });
@@ -129,47 +129,19 @@ test("Now highlights the duration on either side of the localized words", t => {
   assert.deepEqual(render().children.map(child => child.text ?? child), ["Через", " ", "7 мин"]);
 });
 
-test("demo lessons and practice are local, roll over and restore the original timetable", t => {
+test("the schedule has no owner test mode and the guide renders like the policy", t => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-05T06:20:00Z") });
-  const fetch = t.mock.method(globalThis, "fetch", () => { throw Error("The demo must never request the server"); });
-  const date = "2026-12-05", monday = "2026-12-07";
-  const days = [day(date, [lesson(1, "09:00", "10:00")]), day(monday, [lesson(2, "10:00", "10:45")])];
-  const original = JSON.stringify(days);
-  state.data = { group: { id: "8СА" }, homework: [], week: { days } };
+  localStorage.setItem("mgmk.demo.now", "1");
+  const date = "2026-12-05";
+  state.data = { group: { id: "8СА" }, homework: [], week: { days: [day(date, [lesson(1, "09:00", "10:00")])] } };
   state.lang = "ru";
-  const render = () => { const parent = new Element("main"); schedule(parent); return parent; };
-  assert.equal(toggleDemo(), true);
-  let view = render();
-  const now = byClass(view, "now")[0], active = byClass(view, "active")[0];
-  assert.match(now.text, /Технология машиностроения/u);
-  assert.match(active.text, /каб\. 301 · проверка/u);
-  assert.equal(byClass(active, "num")[0].text, "2");
-  assert.equal(String(active.dataset.lesson), "2");
-  let scrollOptions;
-  active.scrollIntoView = options => { scrollOptions = options; };
-  now.click();
-  assert.deepEqual(scrollOptions, { block: "center", behavior: "instant" });
-  assert.match(byClass(view, "lunch")[0].text, /30 мин/u);
-  assert.match(byClass(view, "now-next")[0].text, /История Беларуси/u);
-  t.mock.timers.setTime(Date.parse("2026-12-05T06:45:00Z"));
-  assert.equal(byClass(byClass(render(), "active")[0], "when")[0].children[1].text, "09:45");
-  for (const [today, tomorrow, weekday] of [
-    ["2026-12-05", monday, "monday"], ["2026-12-09", "2026-12-10", "thursday"], ["2026-12-11", "2026-12-12", "saturday"],
-  ]) {
-    t.mock.timers.setTime(Date.parse(today + "T06:45:00Z"));
-    const practice = DayPager(days, { date: tomorrow }, { own: true, demo: true });
-    const rows = byClass(practice, "lesson");
-    const expected = bells[weekday].filter(event => event.type === "lesson").slice(0, 4);
-    assert.deepEqual(rows.map(row => byClass(row, "when")[0].children.map(child => child.text)),
-      expected.map(({ number, start, end }) => [String(number), start, end]));
-    assert.ok(rows.every(row => byClass(row, "subject")[0].text === "Производственное обучение"
-      && byClass(row, "meta")[0].text === "каб. мастерская · проверка"));
-  }
-  t.mock.timers.setTime(Date.parse("2026-12-05T06:45:00Z"));
-  assert.doesNotMatch(DayPager(days, { date }, { own: true, heading: "8Са" }).text, /Технология машиностроения/u);
-  assert.equal(toggleDemo(), false);
-  view = render();
-  assert.match(byClass(view, "now")[0].text, /Физика/u);
-  assert.equal(JSON.stringify(days), original);
-  assert.equal(fetch.mock.callCount(), 0);
+  const parent = new Element("main");
+  schedule(parent);
+  assert.match(byClass(parent, "now")[0].text, /Физика/u);
+  assert.doesNotMatch(parent.text, /Технология машиностроения|проверка/u);
+  const guide = new Element("main");
+  renderLegal(guide, "guide");
+  assert.match(guide.text, /Как пользоваться/u);
+  assert.equal(byClass(guide, "legal-card").length, 4);
+  assert.ok(byClass(guide, "doc-line").every(line => line.children[0]?.tagName === "b"));
 });

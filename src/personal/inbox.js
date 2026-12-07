@@ -9,6 +9,7 @@ import { discardHomeworkDraft, homeworkOnCard, homeworkScreen, readCardHomework,
 import { groupSearch } from "./update.js";
 import { PRIVATE_COMMAND_LANGUAGES, privateCommandsVersion } from "../bot-commands.js";
 import { privacyActivityStatement } from "./privacy.js";
+import { themedButton } from "../chat-theme.js";
 import { editInlineScreen, telegramSlotStatement } from "./delivery.js";
 
 export const isScheduleTap = update => update.acknowledged && update.messageId
@@ -226,8 +227,11 @@ export async function processPersonalInbox(store, row, now = new Date(), {
           + "WHERE jobs.status<>'pending'", jobId, user.user_id, user.epoch, String(view.mediaItem), now.getTime(), row.update_id, user.user_id]);
       } else if (!view.silent) reply(view.text, view.keyboard, view.editId);
     } else if (action === "app" && miniAppUrl) {
-      const label = user.language === "en" ? "App" : "Приложение";
-      reply(label, { inline_keyboard: [[{ text: label, web_app: { url: miniAppUrl } }]] }, null);
+      // Telegram opens a Mini App only on a tap: a wide titled message and one blue button.
+      const en = user.language === "en";
+      reply(titled("app", en ? "<b>МГМК app</b>\nTimetable, homework and search in one window"
+        : "<b>Приложение МГМК</b>\nРасписание, ДЗ и поиск в одном окне"),
+        { inline_keyboard: [[themedButton(en ? "Open the app" : "Открыть приложение", { web_app: { url: miniAppUrl } }, "app", { branded: brandedMenu, style: "primary" })]] }, null);
     } else if (action === "language") {
       const en = user.language === "en";
       reply(titled("language", en ? "<b>Pick a language</b>" : "<b>На каком языке будем общаться?</b>"), {

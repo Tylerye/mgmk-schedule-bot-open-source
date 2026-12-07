@@ -76,17 +76,16 @@ export async function enqueueTeacherUpdate(database, update) {
 
 export function teacherKeyboard(user, date, full = false, target) {
   const branded = user.branded;
-  const key = (label, action, icon, style) => themedButton(label, { callback_data: "teacher:" + action + (target ? ":" + target : "") }, icon, { branded, style, plain: true });
+  const key = (label, action, icon) => themedButton(label, { callback_data: "teacher:" + action + (target ? ":" + target : "") }, icon, { branded, plain: true });
   const suffix = date ? ":" + date : "";
   return { inline_keyboard: [
-    [key("Сегодня", "today", "today", "success"), key("Завтра", "tomorrow", "tomorrow", "success")],
-    [key("Раньше", "previous" + suffix, "back"), key("Ближайший день", "next", "next", "success")],
-    [key(full ? "Оставшиеся пары" : "Показать все пары", (full ? "compact" : "full") + suffix, "view", "primary")],
-    ...(user.ownerPreview ? [[themedButton("Выбрать преподавателя", { callback_data: "teacher:list" }, "group", { branded, style: "success", plain: true })]] : []),
+    [key("Сегодня", "today", "today"), key("Завтра", "tomorrow", "tomorrow")],
+    [key("Раньше", "previous" + suffix, "back"), key("Ближайший день", "next", "next")],
+    [key(full ? "Оставшиеся пары" : "Показать все пары", (full ? "compact" : "full") + suffix, "view")],
+    ...(user.ownerPreview ? [[themedButton("Выбрать преподавателя", { callback_data: "teacher:list" }, "group", { branded, plain: true })]] : []),
     user.previewManual
-      ? [themedButton("Личное расписание", { callback_data: "personal:menu" }, "menu", { branded, style: "success", plain: true })]
-      : [key("Автообновления: " + (user.notifications ? "вкл" : "выкл"), user.notifications ? "pause" : "resume",
-        "changes", user.notifications ? "success" : "danger")],
+      ? [themedButton("Личное расписание", { callback_data: "personal:menu" }, "menu", { branded, plain: true })]
+      : [key("Автообновления: " + (user.notifications ? "вкл" : "выкл"), user.notifications ? "pause" : "resume", "changes")],
   ] };
 }
 
@@ -246,7 +245,7 @@ async function drainTeacherInbox({ database, client, teacher, user, config, now,
         : formatted || teacherHeading("view", action.action === "previous" ? "Предыдущего расписания пока нет" : "Расписания на этот день пока нет", user.branded);
     const replyMarkup = openApp ? { inline_keyboard: [[{ text: "Приложение", web_app: { url: appUrl } }]] }
       : list ? { inline_keyboard: TEACHERS.map(item => [themedButton(item.name,
-      { callback_data: "teacher:next:" + item.id }, "group", { branded: user.branded, style: "success", plain: true })]) }
+      { callback_data: "teacher:next:" + item.id }, "group", { branded: user.branded, plain: true })]) }
       : teacherKeyboard(user, selected?.date, full, target?.id);
     if (action.callbackId && selected && !target && !["pause", "resume"].includes(action.action)) {
       await database.prepare("INSERT INTO teacher_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
@@ -423,7 +422,8 @@ export async function teacherMaintenance(env, config, logger, teacherId, now = n
     user.previewManual = env.PERSONAL_ENABLED === "true" && Boolean(teacher.sourceTeacherId);
     user.branded = env.TEACHER_BRANDED_MENU === "true";
     const client = suppliedClient ?? clientFor(env, logger);
-    const appUrl = miniAppMenuUrl({ ...env, MINIAPP_URL: env.WORKER_PUBLIC_ORIGIN?.replace(/\/$/u, "") + "/app/" }, user.user_id);
+    // Teachers get the Mini App later; only the owner's preview keeps it.
+    const appUrl = String(user.user_id) !== String(env.ADMIN_USER_ID) ? null : miniAppMenuUrl({ ...env, MINIAPP_URL: env.WORKER_PUBLIC_ORIGIN?.replace(/\/$/u, "") + "/app/" }, user.user_id);
     const context = { database: env.DB, client, teacher, user, config, now, appUrl };
     await drainTeacherInbox(context);
     if (!user.notifications || user.previewManual) { await saveTeacherCheck(env,config,teacher,now); return; }

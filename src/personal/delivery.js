@@ -11,7 +11,7 @@ import { backgroundPolicy } from '../background-policy.js';
 import { matchesCardScreen, readScreenState, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
 import { missingGroupText } from './missing-groups.js';
-import { miniAppBetaCampaign, miniAppBetaSoundCampaign } from "./releases.js";
+import { miniAppBetaCampaign, miniAppBetaSoundCampaign, miniAppReleaseCampaign } from "./releases.js";
 import { PRIVATE_COMMAND_LANGUAGES, privateCommands, privateCommandsVersion } from "../bot-commands.js";
 
 const updateSurvey = "rating-update-20261123-v1";
@@ -470,7 +470,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       const content = rich
         ? { chat_id: id, rich_message: rich, reply_markup: payload.keyboard, ...(editId ? {} : { disable_notification: true }) }
         : betaNotice ? { chat_id: id, text, reply_markup: payload.keyboard, disable_web_page_preview: true, disable_notification: !betaWithSound }
-        : sendBody(text, payload.keyboard, job.kind !== "alert" || miniAppReminder || !user.sound);
+        : sendBody(text, payload.keyboard, job.kind !== "alert"
+          || (job.date !== miniAppReleaseCampaign && (miniAppReminder || !user.sound)));
       const body = { ...content, ...(editId ? { message_id: editId } : {}) };
       // Only standalone screens are cached: automatic cards and the owner's
       // teacher preview can be edited by other delivery paths.

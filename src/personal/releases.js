@@ -4,9 +4,25 @@ import { backToMenu, button, screenText, t } from "./view.js";
 export const homeworkReleaseCampaign = "notice-20261202-v18";
 export const miniAppBetaCampaign = "beta-20261205-v1";
 export const miniAppBetaSoundCampaign = "beta-20261207-v2";
+export const miniAppReleaseCampaign = "miniapp-release-v2-0";
 
 // Add new releases at the top. Keep the version IDs stable for old buttons.
 const releases = [
+  {
+    version: "V2.0", date: "08.12.2026",
+    ru: ["Приложение и новый вид", [
+      "Приложение МГМК: расписание с карточкой «Сейчас», ДЗ с фото, поиск групп, преподавателей и кабинетов, избранное. Открыть — кнопка «Приложение» в меню или /app",
+      "Кнопки стали спокойнее, «Приложение» стоит сверху",
+      "Бот отвечает на нажатия быстрее",
+      "Бот рассказывает, какие данные хранит и где. Удалить их можно командой /delete, бот напишет, когда закончит",
+    ]],
+    en: ["The app and a new look", [
+      "The МГМК app: timetable with the Now card, homework with photos, search for groups, teachers and rooms, favorites. Open it with the App button in the menu or /app",
+      "Buttons are calmer, App is on top",
+      "The bot answers taps faster",
+      "The bot explains what data it keeps and where. Delete it any time with /delete, the bot tells you when it is done",
+    ]],
+  },
   {
     version: "V1.8", date: "02.12.2026",
     ru: ["Фото и файлы в ДЗ", [

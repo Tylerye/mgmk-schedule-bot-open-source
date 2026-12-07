@@ -39,6 +39,29 @@ const ru = {
       "Напиши мне в Telegram — @" + AUTHOR_CONTACT,
     ]],
   ] },
+  guide: { title: "Как пользоваться", updated: "Коротко о главном", sections: [
+    ["Расписание", [
+      "Листай дни — проведи пальцем по расписанию влево или вправо",
+      "Неделя — проведи по полоске дней, чтобы сменить неделю",
+      "Сейчас — карточка сверху показывает, сколько осталось до конца пары или до начала",
+      "Домашка — нажми «Домашка» под парой, чтобы открыть или записать ДЗ",
+    ]],
+    ["Учеба", [
+      "Выполнено — нажми на кружок у задания",
+      "Вернуть — открой «Выполнено» и нажми на кружок еще раз",
+      "Отменить — внизу появится уведомление с кнопкой отмены",
+      "Фото и файлы — прикрепляй к заданию, они открываются прямо в приложении",
+    ]],
+    ["Поиск", [
+      "Группы, преподаватели, кабинеты — переключай сверху и ищи по названию или фамилии",
+      "Свободные кабинеты — во вкладке кабинетов видно, какие свободны сейчас",
+      "Избранное — нажми звезду в углу, и группа или преподаватель будут первыми",
+    ]],
+    ["Профиль", [
+      "Настройки — уведомления, закреп и анимации",
+      "Удалить данные — в настройках или командой /delete в чате",
+    ]],
+  ] },
   terms: { title: "Условия использования", updated: "Редакция от 6 декабря 2026", sections: [
     [null, [
       "Бот и приложение бесплатны",
@@ -85,6 +108,29 @@ const en = {
       "You can delete chat messages and files separately in Telegram",
       "If you teach at the college, you can ask me to hide your name",
       "Message me on Telegram — @" + AUTHOR_CONTACT,
+    ]],
+  ] },
+  guide: { title: "How to use", updated: "The essentials", sections: [
+    ["Timetable", [
+      "Change the day — swipe the timetable left or right",
+      "Change the week — swipe the strip of days",
+      "Now — the top card shows how long until the class ends or starts",
+      "Homework — tap Homework under a class to open or add it",
+    ]],
+    ["Study", [
+      "Done — tap the circle next to a task",
+      "Reopen — open Done and tap the circle again",
+      "Undo — a notice with an undo button appears at the bottom",
+      "Photos and files — attach them to a task, they open right in the app",
+    ]],
+    ["Search", [
+      "Groups, teachers, rooms — switch at the top and search by name",
+      "Free rooms — the rooms tab shows which are free now",
+      "Favorites — tap the star in the corner to keep a group or teacher on top",
+    ]],
+    ["Profile", [
+      "Settings — notifications, pinning and animations",
+      "Delete your data — in Settings or with /delete in the chat",
     ]],
   ] },
   terms: { title: "Terms of use", updated: "Version of 6 December 2026", sections: [
