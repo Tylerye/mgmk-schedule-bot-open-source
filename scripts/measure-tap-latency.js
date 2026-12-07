@@ -76,9 +76,11 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
   const [mainScript, personalScript] = await Promise.all([bundle("cloudflare/worker.js"), bundle("personal/worker.js")]);
   const { sampleSchedule } = await import(pathToFileURL(join(resolveDir, "tests/helpers/personal-fixture.js")));
   const { addDays, dateInTimezone } = await import(pathToFileURL(join(resolveDir, "src/dates.js")));
+  const { dateTitle } = await import(pathToFileURL(join(resolveDir, "src/schedule/format.js")));
   const { PersonalStore } = await import(pathToFileURL(join(resolveDir, "src/personal/store.js")));
   const telegram = [];
   let origin = performance.now(), holdBackground;
+  const today = dateInTimezone(new Date(), "Europe/Minsk"), tomorrow = addDays(today, 1);
   const elapsed = () => Math.round(performance.now() - origin);
   const outboundService = async request => {
     const url = new URL(request.url);
@@ -86,7 +88,8 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
     const method = url.pathname.split("/").at(-1);
     const body = await request.json();
     const background = Boolean(holdBackground) && body.message_id !== 77;
-    const call = { method, at: elapsed(), messageId: body.message_id ?? null, background };
+    const date = [today, tomorrow].find(value => body.text?.includes(dateTitle(value)));
+    const call = { method, at: elapsed(), messageId: body.message_id ?? null, background, date };
     telegram.push(call);
     if (background && (method === "editMessageText" || method === "sendMessage")) {
       holdBackground();
@@ -113,7 +116,6 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
     const mainDb = await mf.getD1Database("DB", "main");
     const main = await mf.getWorker("main"), personal = await mf.getWorker("personal");
     await Promise.all([migrate(mainDb, join(resolveDir, "migrations")), migrate(db, join(resolveDir, "personal/migrations"))]);
-    const today = dateInTimezone(new Date(), "Europe/Minsk"), tomorrow = addDays(today, 1);
     await db.prepare("INSERT INTO users(user_id,group_id,sound,screen) VALUES(100,'8СА',0,'menu')").run();
     await db.prepare("INSERT INTO privacy_accounts(user_id,last_active_at) VALUES(100,?)").bind(Date.now()).run();
     for (const locale of ["", "ru", "en"]) {
@@ -171,10 +173,10 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
         await background;
         const d1 = await drain();
         const edits = telegram.filter(call => call.method === "editMessageText" && call.messageId === 77);
-        // When navigation is coalesced, the only edit is the latest requested screen.
-        const displayed = marks.slice(marks.length - edits.length);
-        for (const mark of marks) mark.editMs = null;
-        for (const [index, mark] of displayed.entries()) mark.editMs = edits[index].at - mark.start;
+        for (const mark of marks) {
+          const edit = edits.find(call => call.date === (mark.action === "today" ? today : tomorrow));
+          mark.editMs = edit ? edit.at - mark.start : null;
+        }
         const { results: inbox } = await db.prepare("SELECT update_id,status,received_at,completed_at FROM inbox WHERE update_id IN (10,11) ORDER BY update_id").all();
         const reply = await db.prepare("SELECT status,completed_at FROM jobs WHERE id='100:reply:screen'").first();
         return { scenario, marks, telegram, d1, inbox, reply };

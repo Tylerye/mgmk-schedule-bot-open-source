@@ -9,6 +9,17 @@ import { discardHomeworkDraft, homeworkOnCard, homeworkScreen, readCardHomework,
 import { groupSearch } from "./update.js";
 import { PRIVATE_COMMAND_LANGUAGES, privateCommandsVersion } from "../bot-commands.js";
 import { privacyActivityStatement } from "./privacy.js";
+
+export const isScheduleTap = update => update.acknowledged && update.messageId
+  && /^(?:today|tomorrow|next|schedule|preview:[\d-]+:(?:full|compact)(?::\d+)?|widget-text:[\d-]+)$/u.test(update.action);
+
+// Hold consecutive date taps on the same screen in order while an earlier
+// edit is ready. A rate-limited or old reply can still be superseded.
+export const earlierScreenReply = (user, update, message, lower, upper) =>
+  "EXISTS(SELECT 1 FROM jobs WHERE id=" + user + "||':reply:screen' AND status='pending' "
+  + "AND due BETWEEN " + lower + " AND " + upper + " AND json_extract(payload,'$.navigation')<" + update
+  + " AND json_extract(payload,'$.editId')=" + message + ")";
+export const screenHandoffMs = 4000;
 import { t, menu, button, backToMenu, screenText, supportKeyboard, settingsKeyboard, groupsKeyboard, initialDates, selectedDate, renderPersonal, informationText, informationKeyboard, widgetGroup, widgetLabel } from "./view.js";
 
 export { collectPersonalUpdate } from "./update.js";
@@ -43,6 +54,7 @@ export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
 
 export async function processPersonalInbox(store, row, now = new Date(), { ownerId, widgetEnabled = false, brandedMenu = false, homeworkMedia = false, miniAppUrl = null, syncCommands = false } = {}) {
   const update = JSON.parse(row.payload);
+  const navigation = isScheduleTap(update) ? row.update_id : null;
   const job = (user, kind, date, options = {}) => store.jobStatement(user, kind, date, { due: now.getTime(), ...options });
   let earlier = null, delivery = false;
   const acquired = await store.lock(row.user_id, now.getTime(), async () => {
@@ -403,13 +415,15 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       }
       for (const [index, payload] of replies.entries()) jobs.push(job(user, "reply", payload.editId ? "screen" : `${row.update_id}:${index}`, {
         priority: -2, replacePending: Boolean(payload.editId),
-        payload: { ...payload, manual: true, ...(action === "hw" || action.startsWith("hw:") ? { homework: true } : {}) },
+        payload: { ...payload, manual: true, ...(navigation != null && { navigation }),
+          ...(action === "hw" || action.startsWith("hw:") ? { homework: true } : {}) },
       }));
     }
     // Insert after superseding older navigation jobs. Keep the visible reply
     // first; the transient acknowledgement must not delay the screen edit.
     if (update.callbackId && !update.acknowledged) jobs.push(job(user, "callback", String(row.update_id), { priority: -1, payload: { callbackId: update.callbackId, manual: true } }));
     await finish([...(changed.length ? [[`UPDATE users SET ${changed.map(k => `${k}=?`).join(",")} WHERE user_id=?`, ...changed.map(k => user[k]), user.user_id]] : []), ...jobs, ...commandJobs]);
-  });
+  }, { admit: navigation == null ? undefined : ["NOT " + earlierScreenReply("?", "?", "?", "?", "?"),
+    row.user_id, now.getTime() - screenHandoffMs, now.getTime(), row.update_id, update.messageId] });
   return earlier !== null ? { earlier } : acquired ? { delivery } : false;
 }

@@ -99,3 +99,39 @@ test("workerd keeps stale command scopes off navigation and runs them only after
       ["editMessageText", "editMessageText", "setMyCommands", "setMyCommands", "setMyCommands"]);
   } finally { await bench.dispose(); }
 });
+
+test("workerd waits until a future interactive job is due and does not report it as busy", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
+  try {
+    const due = Date.now() + 1000;
+    await bench.db.prepare("INSERT INTO jobs(id,user_id,epoch,kind,date,priority,due,payload) "
+      + "VALUES('future',100,1,'reply','future',-2,?,'{\"manual\":true}')").bind(due).run();
+    const result = await (await bench.personalPost("/delivery/100")).json();
+    assert.deepEqual(result, { ok: true, busy: false, pending: true, nextDue: due });
+  } finally { await bench.dispose(); }
+});
+
+test("workerd replays a queued tap after the same user's background delivery gives up its lock", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
+  try {
+    const result = await bench.measure("background");
+    assert.equal(result.inbox[0].status, "done");
+    assert.ok(result.telegram.some(call => call.background && call.method === "sendMessage"));
+    assert.ok(result.marks[0].editMs > 0);
+    assert.equal(result.d1.personal.invocations["/tick/delivery"], undefined);
+    assert.equal(result.d1.personal.invocations["/inbox/:id"], 2, "one busy attempt and one handoff");
+  } finally { await bench.dispose(); }
+});
+
+test("workerd applies both date taps 300 ms apart without Cron or extra Personal writes", async () => {
+  const bench = await makeTapBench({ d1Ms: 60, telegramMs: 80 });
+  try {
+    const result = await bench.measure("rapid");
+    assert.deepEqual(result.inbox.map(row => row.status), ["done", "done"]);
+    assert.ok(result.marks.every(mark => mark.editMs > 0));
+    assert.deepEqual(result.telegram.filter(call => call.method === "editMessageText").map(call => call.date),
+      [bench.tomorrow, bench.today]);
+    assert.equal(result.d1.personal.invocations["/tick/delivery"], undefined);
+    assert.ok(result.d1.personal.written <= 48);
+  } finally { await bench.dispose(); }
+});

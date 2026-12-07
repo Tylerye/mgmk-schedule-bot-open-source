@@ -152,11 +152,11 @@ export class PersonalStore {
       + conflict.replace('revision=excluded.revision', 'revision=jobs.revision+1'), id, user.user_id, user.epoch, kind, date, priority, due, JSON.stringify(payload)];
   }
   async enqueue(user, kind, date, options) { return this.batch([this.jobStatement(user, kind, date, options)]); }
-  async lock(id, now, action, { deliveryMode, dueOnly = false } = {}) {
-    const token = crypto.randomUUID();
+  async lock(id, now, action, { deliveryMode, dueOnly = false, onInbox, admit } = {}) {
+    const token = (onInbox ? "delivery:" : "") + crypto.randomUUID();
     const admission = dueOnly
       ? ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=?)", id, now]
-      : deliveryMode === undefined ? ["1"]
+      : deliveryMode === undefined ? admit ?? ["1"]
         : ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) AND EXISTS(SELECT 1" + readyJob + deliveryFilter(deliveryMode) + ")", id, id, now];
     const claim = ["INSERT INTO locks(user_id,token,expires_at) SELECT ?,?,? WHERE "
       + admission[0]
@@ -171,14 +171,21 @@ export class PersonalStore {
       work = { user: decodeUser(user.results[0]), job: job.results[0] };
     }
     if (row?.token !== token) return false;
-    const unlock = ["UPDATE locks SET expires_at=0 WHERE user_id=? AND token=?", id, token];
+    const unlock = ["UPDATE locks SET expires_at=0" + (onInbox ? ",token=?" : "") + " WHERE user_id=? AND token=?"
+      + (onInbox ? " RETURNING (SELECT update_id FROM inbox WHERE user_id=? AND status='pending' ORDER BY update_id LIMIT 1) AS pending" : ""),
+    ...(onInbox ? [token.slice("delivery:".length)] : []), id, token, ...(onInbox ? [id] : [])];
+    const wakeInbox = result => {
+      const pending = result?.results?.[0]?.pending;
+      if (pending != null) onInbox(pending);
+    };
     let released = false;
     const complete = async statements => {
-      await this.batch([...statements, unlock]);
+      const result = await this.batch([...statements, unlock]);
       released = true;
+      wakeInbox(result.at(-1));
     };
     try { await action(token, work, complete); return true; }
-    finally { if (!released) await this.run(...unlock); }
+    finally { if (!released) wakeInbox(await this.run(...unlock)); }
   }
   backgroundPaused(row) {
     return row.rows_written >= this.quota.background || row.rows_read >= 800000 || row.requests >= 22000;

@@ -1,5 +1,5 @@
 import { PersonalStore } from "../src/personal/store.js";
-import { enqueuePersonalUpdate, processPersonalInbox } from "../src/personal/inbox.js";
+import { earlierScreenReply, enqueuePersonalUpdate, isScheduleTap, processPersonalInbox, screenHandoffMs } from "../src/personal/inbox.js";
 import { activeSourceStatus, beginDataset, stageSchedules, finishDataset, fanoutBatch, mergeCatalogObservations, MAX_STAGE_BYTES, MAX_STAGE_SCHEDULES } from "../src/personal/ingest.js";
 import { deliverUser, diagnosticText } from "../src/personal/delivery.js";
 import { TelegramClient } from "../src/telegram.js";
@@ -175,12 +175,22 @@ async function retryInteractiveInbox(env, update) {
       if (earlier.busy || earlier.stopped) continue;
       result = await internal(env, path);
     }
-    if (result.stopped || result.paused) return;
+    if (result.stopped || result.paused || result.handoff) return;
     if (!result.busy) {
       if (result.delivery) await deliverInteractive(env, update.userId);
       return;
     }
   }
+}
+
+function wakeAfterDelivery(env, context, userId) {
+  return update_id => {
+    context.waitUntil((async () => {
+      const result = await internal(env, `/inbox/${update_id}`);
+      if (result.busy && !result.handoff) await retryInteractiveInbox(env, { update_id, userId });
+      else if (result.delivery) await deliverInteractive(env, userId);
+    })().catch(() => {}));
+  };
 }
 
 export default {
@@ -303,7 +313,7 @@ export default {
           context.waitUntil((async () => {
             if (update.mediaGroup) await wait(albumDelay);
             const result = await internal(env, `/inbox/${update.update_id}`);
-            if (result.busy) await retryInteractiveInbox(env, update);
+            if (result.busy && !result.handoff) await retryInteractiveInbox(env, update);
             else if (result.delivery) await deliverInteractive(env, update.userId);
           })().catch(() => {}));
         }
@@ -320,6 +330,19 @@ export default {
       const source = ['/source-status', '/catalog', '/begin', '/stage', '/finish', '/source-error', '/week-source', '/tick/recover'].includes(path);
       if (path === "/tick" && await store.accountIdleTick(now))
         return json({ ok: true, inbox: 0, fanout: 0, due: 0, delivery: 0, recover: false });
+      let inboxRow;
+      if (/^\/inbox\/-?\d+$/u.test(path)) {
+        inboxRow = await store.first("SELECT i.*,(SELECT token FROM locks WHERE user_id=i.user_id AND expires_at>?) AS lock_token,"
+          + earlierScreenReply("i.user_id", "i.update_id", "json_extract(i.payload,'$.messageId')", "?", "?")
+          + " AS earlier_screen FROM inbox i WHERE i.update_id=? AND i.status='pending'",
+        now.getTime(), now.getTime() - screenHandoffMs, now.getTime(), Number(path.split("/")[2]));
+        if (!inboxRow || !pilotAllowed(env, inboxRow.user_id)) return json({ ok: true });
+        const pending = JSON.parse(inboxRow.payload);
+        if (inboxRow.lock_token || (inboxRow.earlier_screen && isScheduleTap(pending))
+          || (pending.action === "hw:media" && pending.mediaGroup && now.getTime() < inboxRow.received_at + albumDelay)) {
+          return json({ ok: true, busy: true, handoff: inboxRow.lock_token?.startsWith("delivery:") === true });
+        }
+      }
       const budget = await store.budget(now, path === "/tick" ? 2 : 1, {
         service: path === "/health",
         router: ["/tick", "/tick/inbox", "/tick/delivery", "/tick/due", "/tick/fanout"].includes(path),
@@ -391,9 +414,9 @@ export default {
             if (older.busy || older.stopped) break;
             processed = await internal(env, `/inbox/${update.update_id}`);
           }
-          if (processed.busy)
+          if (processed.busy && !processed.handoff)
             context.waitUntil(retryInteractiveInbox(env, update).catch(() => {}));
-          else if (!processed.stopped && processed.delivery !== false)
+          else if (!processed.busy && !processed.stopped && processed.delivery !== false)
             context.waitUntil(deliverInteractive(env, update.userId).catch(() => {}));
           // An owner status check can start the queued release immediately,
           // including between the normal 15-minute night passes.
@@ -453,14 +476,8 @@ export default {
         const result = row && await internal(env, `/inbox/${row.update_id}`);
         return json({ ok: true, delivery: Boolean(result?.delivery),
           pending: Boolean(row && await store.first("SELECT 1 FROM inbox WHERE status='pending' LIMIT 1")) });
-      } else if (/^\/inbox\/-?\d+$/u.test(path)) {
-        const row = await store.first("SELECT * FROM inbox WHERE update_id=? AND status='pending'", Number(path.split("/")[2]));
-        if (row && pilotAllowed(env, row.user_id)) {
-          const pending = JSON.parse(row.payload);
-          if (pending.action === "hw:media" && pending.mediaGroup && now.getTime() < row.received_at + albumDelay)
-            return json({ ok: true, busy: true });
-          return json(await processInboxRow(store, env, row, now));
-        }
+      } else if (inboxRow) {
+        return json(await processInboxRow(store, env, inboxRow, now));
       } else if (path === "/tick/fanout") {
         // One batch spans groups while fitting the existing D1 reservation.
         return json(await internal(env, '/fanout'));
@@ -487,7 +504,8 @@ export default {
         if (budget.mode === 'normal' && pilotAllowed(env, id)) {
           await deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
             { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
-              clock: Date.now, catchUp: true, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true" });
+              clock: Date.now, catchUp: true, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
+              onInbox: wakeAfterDelivery(env, context, id) });
         }
       }
       else if (path === "/tick/delivery") {
@@ -522,10 +540,14 @@ export default {
           const acquired = await deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
             { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
               homeworkMedia: homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, id, env.ADMIN_USER_ID),
-              clock: Date.now, interactive: !background, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true" });
+              clock: Date.now, interactive: !background, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
+              onInbox: wakeAfterDelivery(env, context, id) });
           if (background) return json({ ok: true });
-          const next = await store.first("SELECT MIN(due) due FROM jobs WHERE user_id=? AND status='pending'" + manualJobsOnly("saving"), id);
-          return json({ ok: true, busy: acquired === false, pending: next?.due != null, nextDue: next?.due ?? null });
+          const next = await store.first("SELECT (SELECT MIN(due) FROM jobs WHERE user_id=? AND status='pending'" + manualJobsOnly("saving")
+            + ") due,CASE WHEN ? THEN EXISTS(SELECT 1 FROM locks WHERE user_id=? AND expires_at>?) ELSE 0 END AS locked",
+          id, acquired === false ? 1 : 0, id, Date.now());
+          return json({ ok: true, busy: Boolean(next?.locked) && next.due != null && next.due <= now.getTime(),
+            pending: next?.due != null, nextDue: next?.due ?? null });
         }
       } else return json({ ok: false }, 404);
       return json({ ok: true });

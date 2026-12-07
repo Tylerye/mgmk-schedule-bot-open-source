@@ -264,7 +264,7 @@ async function pinStatement(store, user, cards, now, manual = false) {
 }
 
 export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock,
-  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, homeworkMedia = false, miniAppUrl = null } = {}) {
+  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, homeworkMedia = false, miniAppUrl = null, onInbox } = {}) {
   const jobMode = interactive ? 'saving' : mode;
   return store.lock(id, now.getTime(), async (token, claimed, complete) => {
     const work = catchUp ? { user: await store.user(id) } : claimed;
@@ -611,7 +611,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       statements.push(doneJob(job));
       await complete(statements);
     } else await finishJob(store, job, "cancelled");
-  }, { deliveryMode: catchUp ? undefined : jobMode, dueOnly: catchUp });
+  }, { deliveryMode: catchUp ? undefined : jobMode, dueOnly: catchUp, onInbox });
 }
 
 // The overdue deadline survives a crash. Invalidate the old Telegram hash
