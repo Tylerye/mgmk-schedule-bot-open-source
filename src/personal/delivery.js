@@ -56,6 +56,11 @@ export const telegramSlotStatement = (claimedAt, [condition, ...args] = ["1"]) =
   + condition + " ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at WHERE rate_gate.next_at<=? RETURNING next_at", claimedAt + 84, ...args, claimedAt];
 // A slot claimed with the lease is used only while it is fresh and no 429
 // cooldown was seen since; otherwise the send claims again through rate_gate.
+// The claim itself went through rate_gate, so it already respects every
+// cooldown recorded before it. Only a 429 that another isolate records in the
+// next 600 ms can slip past: that costs at most one early request per tap,
+// whose own 429 is handled below like any other. Re-reading rate_gate before
+// every send would add a D1 round trip to each button press instead.
 const PRECLAIM_FRESH_MS = 600;
 let cooldownUntil = 0;
 async function claimTelegramSlot(store, user, interval, now, clock, deadline = Infinity) {

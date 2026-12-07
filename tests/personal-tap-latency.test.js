@@ -309,3 +309,36 @@ test("workerd Cron serves a free user past a busy one and leaves the busy user's
     assert.equal(await status(61), "pending", "an old update under a live lease is left to its holder");
   } finally { await bench.dispose(); }
 });
+
+test("workerd Cron never answers an update older than half an hour beyond one cleanup batch", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 5 });
+  try {
+    const old = Date.now() - 40 * 60000;
+    const insert = bench.db.prepare("INSERT INTO inbox(update_id,user_id,payload,received_at) VALUES(?,?,?,?)");
+    await bench.db.batch(Array.from({ length: 22 }, (_, i) =>
+      insert.bind(i + 1, 300, JSON.stringify({ update_id: i + 1, userId: 300, action: "today" }), old + i)));
+    await insert.bind(30, 100, JSON.stringify({ update_id: 30, userId: 100, action: "today" }), Date.now()).run();
+    const result = await (await bench.personalPost("/tick/inbox")).json();
+    await bench.drain();
+    const count = status => bench.db.prepare("SELECT COUNT(*) n FROM inbox WHERE user_id=300 AND status=?").bind(status).first("n");
+    assert.equal(await count("rejected"), 20);
+    assert.equal(await count("pending"), 2, "the stale rest waits for the next cleanup, unanswered");
+    assert.equal(await bench.db.prepare("SELECT status FROM inbox WHERE update_id=30").first("status"), "done");
+    assert.equal(result.pending, false);
+  } finally { await bench.dispose(); }
+});
+
+test("workerd Cron moves past a user whose update is busy to the next user", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 5 });
+  try {
+    await bench.db.prepare("INSERT INTO inbox(update_id,user_id,payload,received_at) VALUES(71,300,?,?),(72,100,?,?)").bind(
+      JSON.stringify({ update_id: 71, userId: 300, action: "hw:media", mediaGroup: "album" }), Date.now(),
+      JSON.stringify({ update_id: 72, userId: 100, action: "today" }), Date.now()).run();
+    const result = await (await bench.personalPost("/tick/inbox")).json();
+    await bench.drain();
+    const status = id => bench.db.prepare("SELECT status FROM inbox WHERE update_id=?").bind(id).first("status");
+    assert.equal(await status(71), "pending", "an album still gathering is left alone");
+    assert.equal(await status(72), "done", "the next user is served in the same pass");
+    assert.equal(result.pending, false, "the pump does not spin on the busy album");
+  } finally { await bench.dispose(); }
+});

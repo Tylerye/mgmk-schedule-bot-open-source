@@ -309,7 +309,7 @@ export default {
           if (!["teacher","group","room"].includes(input.kind)) return json({ ok: false }, 400);
           // Only a cache miss reads the snapshots; it is charged to the daily budget.
           const result = await directoryView(store, userId, input, now, { charge: async () => {
-            const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
+            const budget = await store.budget(now, 1, { lane: "directory" }); started = true;
             return budget.mode !== "stopped";
           } });
           return json(result, result.status === "busy" ? 429 : 200);
@@ -414,9 +414,8 @@ export default {
           : source ? 'source' : 'interactive',
       }); started = true;
       if (budget.mode === "stopped") {
-        // The batched admission stays out of the queue, as before the merge.
-        if (botInbox && admittedUpdate(budget.results?.[0]))
-          await store.run("DELETE FROM inbox WHERE update_id=? AND user_id=? AND status='pending'", update.update_id, update.userId);
+        // A refused reservation changes no row, so the batched admission
+        // (guarded by changes()=1) never entered the queue.
         // Uploaders must not mistake an uncommitted source for a successful
         // activation. A bounded Actions retry/recovery will resume it later.
         return json({ok:!source,stopped:true,pending:false}, source || app || path === "/inbox" ? 503 : 200);
@@ -445,7 +444,6 @@ export default {
           background: backgroundPolicy(now), quota: store.quota, sourceError: Boolean(await store.setting("source-error")), ...counts, budget, diagnostics: await diagnosticText(store, now, delivery) });
       }
       if (path === "/inbox") {
-        if (budget.mode === "stopped") return json({ ok: true, limited: true });
         if (app) {
           if (update.action === "hw:media") {
             await store.run("UPDATE inbox SET status='pending',payload=?,completed_at=NULL WHERE update_id=? AND user_id=? AND status='uploading' AND json_extract(payload,'$.id')=?",
@@ -531,21 +529,31 @@ export default {
         // user no longer stops the pass, and a lease holder's update is left
         // to it, including by the cleanup below.
         const free = "status='pending' AND NOT EXISTS(SELECT 1 FROM locks l WHERE l.user_id=inbox.user_id AND l.expires_at>?)";
-        const oldest = () => store.first("SELECT * FROM inbox WHERE " + free + " ORDER BY update_id LIMIT 1", now.getTime());
-        let row = await oldest();
         // An update that could not be processed for half an hour is closed
         // without a reply: retrying it kept every Cron busy (07.12.2026).
+        // Only fresh updates are ever processed, so the 21st stale one waits
+        // for the next cleanup instead of being answered half an hour late.
         const stale = now.getTime() - STALE_INBOX_MS;
-        if (row && row.received_at < stale) {
+        const oldest = await store.first("SELECT received_at FROM inbox WHERE " + free + " ORDER BY update_id LIMIT 1", now.getTime());
+        if (oldest && oldest.received_at < stale)
           await store.run("UPDATE inbox SET status='rejected',payload='{}',completed_at=? WHERE update_id IN "
             + "(SELECT update_id FROM inbox WHERE " + free + " AND received_at<? ORDER BY update_id LIMIT 20)", now.getTime(), now.getTime(), stale);
-          row = await oldest();
+        const fresh = (fields, skip) => store.first("SELECT " + fields + " FROM inbox WHERE " + free + " AND received_at>=?"
+          + (skip.length ? " AND user_id NOT IN (" + skip.map(() => "?").join(",") + ")" : "")
+          + " ORDER BY update_id LIMIT 1", now.getTime(), stale, ...skip);
+        // A busy user is left to its lease holder; the pass moves on to the
+        // next user, a few at most, so one slow user never blocks the rest.
+        const busy = [];
+        let result = null, empty = false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const row = await fresh("update_id,user_id", busy);
+          if (!row) { empty = true; break; }
+          result = await internal(env, `/inbox/${row.update_id}`);
+          if (!result?.busy) break;
+          busy.push(row.user_id); result = null;
         }
-        const result = row && await internal(env, `/inbox/${row.update_id}`);
-        // A busy update is woken by its lease holder or the next Cron; the
-        // pump does not spin on it.
         return json({ ok: true, delivery: Boolean(result?.delivery),
-          pending: Boolean(row && !result?.busy && await store.first("SELECT 1 FROM inbox WHERE " + free + " LIMIT 1", now.getTime())) });
+          pending: !empty && Boolean(await fresh("1", busy)) });
       } else if (inboxRow) {
         return json(await processInboxRow(store, env, inboxRow, now, context));
       } else if (path === "/tick/fanout") {

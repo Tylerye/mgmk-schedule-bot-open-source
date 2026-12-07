@@ -243,6 +243,8 @@ export class PersonalStore {
     return lane === 'service' ? [28000, 950000, this.quota.written]
       : lane === 'background' ? [22000, 800000, this.quota.background]
       : lane === 'source' ? [26000, 900000, this.quota.source]
+      // Its own ceiling, below the interactive one: a refusal leaves the bot room.
+      : lane === 'directory' ? [26000, 700000, this.quota.written - 2000]
       : [27900, 948000, this.quota.written - 100];
   }
   recoveryCandidate(now) {
@@ -288,7 +290,10 @@ export class PersonalStore {
     const cached = stoppedDays.get(this.db);
     // Exhausting background/source allowance must never cache a manual stop.
     if (!service && cached?.day === day && cached.lane === lane && cached.until > now.getTime()) return {mode:"stopped"};
-    this.reserved = { read: service ? 500 : 2000, written: service || router ? 20 : userWork ? 100 : 200 };
+    // The Mini App directory reserves what one snapshot read costs: many
+    // concurrent misses must not exhaust the shared allowance by reservation.
+    this.reserved = lane === 'directory' ? { read: 1000, written: 4 }
+      : { read: service ? 500 : 2000, written: service || router ? 20 : userWork ? 100 : 200 };
     // The service allowance is INSIDE the unchanged daily ceiling. Lightweight
     // orchestration does not reserve the full delivery batch's write allowance.
     const limits = this.budgetLimits(lane);

@@ -8,8 +8,11 @@ import { specialtyCode, specialtyLabel } from "../specialties.js";
 const kinds = ["group","teacher","room"];
 const labels = () => ({ group:words().groups, teacher:words().teachers, room:words().rooms });
 const display = (kind,item) => kind === "room" ? roomName(item.label) : kind === "teacher" ? person(item.label) : item.label;
-let lists = new Map(), query = "", kind = "group";
-export function clearDirectory() { lists = new Map(); }
+let lists = new Map(), listsAt = new Map(), query = "", kind = "group";
+export function clearDirectory() { lists = new Map(); listsAt = new Map(); }
+// The in-memory lists last five minutes: free rooms change with the lessons,
+// and an app left open overnight must not keep yesterday's lists.
+const LIST_FRESH_MS = 5 * 60000;
 // Group and teacher lists change at most once a day, so a copy from today is
 // reused across opens. Rooms carry "free now" and always come from the server.
 const storedKey = key => "mgmk.directory.v2." + key;
@@ -24,7 +27,9 @@ function store(key, value) {
   try { localStorage.setItem(storedKey(key), JSON.stringify({ date: today(), lang: state.lang, value })); } catch { /* Optional cache. */ }
 }
 function directory(key) {
+  if (lists.has(key) && Date.now() - listsAt.get(key) >= LIST_FRESH_MS) lists.delete(key);
   if (!lists.has(key)) {
+    listsAt.set(key, Date.now());
     const cache = lists, copy = key !== "room" && stored(key);
     const request = copy ? Promise.resolve(copy) : api("directory",{kind:key}).then(value => { if (key !== "room") store(key, value); return value; });
     cache.set(key, request.catch(error => { cache.delete(key); throw error; }));
@@ -88,21 +93,36 @@ function openDetail(key, item) {
     if (!own && (error || !result)) { painted.replaceChildren(EmptyState(words()[error || "loading"])); return; }
     // The heading comes from the server answer, not from the saved record.
     const label = own ? state.data.group.label : result.label || item.label;
-    painted.replaceChildren(DayPager(own ? state.data.week.days : result.days || [], cursor, {own,heading:display(key,{...item,label}),view:key}));
+    const pager = DayPager(own ? state.data.week.days : result.days || [], cursor, {own,heading:display(key,{...item,label}),view:key});
+    // A copy that could not be refreshed says how old it is.
+    painted.replaceChildren(...(!own && failed ? [Banner(words().staleCopy + " " + clockTime(shownAt))] : []), pager);
   }
+  let shownAt = 0, failed = false, loading = null;
   push(paint);
   if (key === "group" && item.id === state.data.group.id) return;
   // A schedule opened today shows at once from the saved copy. A copy older
   // than five minutes is refreshed in the background; a new PDF appears then.
   const copy = detailCopy(key, item.id);
-  if (copy) { result = copy.value; show(); }
-  if (copy && Date.now() - copy.at < DETAIL_FRESH_MS) return;
-  api("directory",{kind:key,id:item.id,week:true}).then(value => {
-    result = value;
-    keepDetail(key, item.id, value);
-    if (key === "group" && value.label) syncSaved("group", [{ id: item.id, label: value.label }]);
-  }, e => { if (!result) error = e.status === 429 ? "busy" : "offline"; }).finally(show);
+  if (copy) { result = copy.value; shownAt = copy.at; show(); }
+  function refresh() {
+    if (loading || (result && Date.now() - shownAt < DETAIL_FRESH_MS)) return;
+    loading = api("directory",{kind:key,id:item.id,week:true}).then(value => {
+      result = value; shownAt = Date.now(); failed = false; error = null;
+      keepDetail(key, item.id, value);
+      if (key === "group" && value.label) syncSaved("group", [{ id: item.id, label: value.label }]);
+    }, e => { if (result) failed = true; else error = e.status === 429 ? "busy" : "offline"; })
+      .finally(() => { loading = null; show(); });
+  }
+  refresh();
+  // A card left open while the app was in the background is refreshed on
+  // return, so it never shows yesterday's or a replaced schedule for long.
+  const wake = () => {
+    if (painted && !painted.isConnected) { document.removeEventListener("visibilitychange", wake); return; }
+    if (document.visibilityState === "visible") refresh();
+  };
+  document.addEventListener("visibilitychange", wake);
 }
+const clockTime = at => new Date(at).toLocaleTimeString(state.lang === "en" ? "en-GB" : "ru-RU", { hour: "2-digit", minute: "2-digit" });
 const DETAIL_FRESH_MS = 5 * 60000, DETAIL_LIMIT = 30, detailIndex = "mgmk.detail.v1.index";
 const detailKey = (key, id) => "mgmk.detail.v1." + key + "." + id;
 function detailCopy(key, id) {

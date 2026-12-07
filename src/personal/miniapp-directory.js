@@ -161,10 +161,29 @@ const minskNow = now => new Date(now.getTime() + 3 * 3600000).toISOString().slic
 // The heavy reads below scan every group's snapshot for the span. Their result
 // depends only on the published versions and the weekly plans, so an isolate
 // keeps it until either changes (checked with one small query per request).
-const SOURCE_TTL_MS = 10 * 60000, SOURCE_LIMIT = 120;
-const sourceCache = new Map();
-export class DirectoryBusy extends Error {}
-export function clearDirectoryCache() { sourceCache.clear(); }
+// Concurrent misses of one key share a single read; the cache is bounded by
+// the size of the source text it holds as well as by the number of keys.
+const SOURCE_TTL_MS = 10 * 60000, SOURCE_LIMIT = 120, SOURCE_BYTES = 12 * 1024 * 1024;
+const sourceCache = new Map(), sourceReads = new Map();
+let sourceBytes = 0;
+class DirectoryBusy extends Error {}
+export function clearDirectoryCache() { sourceCache.clear(); sourceReads.clear(); sourceBytes = 0; }
+
+function forget(key) {
+  const entry = sourceCache.get(key);
+  if (!entry) return;
+  sourceCache.delete(key);
+  sourceBytes -= entry.size;
+}
+
+function keep(key, entry, now) {
+  forget(key);
+  for (const [old, value] of sourceCache) if (now - value.at >= SOURCE_TTL_MS) forget(old);
+  sourceCache.set(key, entry);
+  sourceBytes += entry.size;
+  while (sourceCache.size > SOURCE_LIMIT || (sourceBytes > SOURCE_BYTES && sourceCache.size > 1))
+    forget(sourceCache.keys().next().value);
+}
 
 function hash(text) {
   let value = 2166136261;
@@ -187,24 +206,32 @@ async function sources(store, from, to, needle, planNeedle, options = {}) {
     sourceCache.delete(key); sourceCache.set(key, hit);
     return hit.value;
   }
-  // A miss reads many rows: it is counted in the daily budget and refused
-  // when the budget is exhausted rather than risking the account read limit.
-  if (context.charge && !await context.charge()) throw new DirectoryBusy("budget");
-  const value = await readSources(store, from, to, needle, planNeedle, options);
-  sourceCache.set(key, { at, value });
-  while (sourceCache.size > SOURCE_LIMIT) sourceCache.delete(sourceCache.keys().next().value);
-  return value;
+  if (hit) forget(key);
+  if (!sourceReads.has(key)) {
+    // A miss reads many rows: it is charged to the directory's own daily
+    // allowance, so a refusal here never stops the bot's buttons.
+    const read = (async () => {
+      if (context.charge && !await context.charge()) throw new DirectoryBusy("budget");
+      const entry = await readSources(store, from, to, needle, planNeedle, options);
+      keep(key, { at: Date.now(), ...entry }, Date.now());
+      return entry.value;
+    })().finally(() => sourceReads.delete(key));
+    sourceReads.set(key, read);
+  }
+  return sourceReads.get(key);
 }
 
 // Published snapshots for the span (all groups or those containing needle)
 // plus, only when some day has no PDF yet, the weekly plans. Two SQL at most.
 async function readSources(store, from, to, needle, planNeedle, { allPlans = false } = {}) {
+  let size = 0;
   const rows = await store.all("SELECT a.date,s.payload FROM active_versions a LEFT JOIN snapshots s "
     + "ON s.dataset_id=a.dataset_id AND instr(s.payload,?)>0 WHERE a.date BETWEEN ? AND ? ORDER BY a.date",
   needle, from, to);
   const published = new Set(rows.map(row => row.date));
   const byDate = new Map();
   for (const row of rows) if (row.payload) {
+    size += row.payload.length;
     const schedule = JSON.parse(row.payload);
     byDate.set(row.date, [...byDate.get(row.date) ?? [], { schedule, label: displayGroup(schedule.displayGroup ?? schedule.group) }]);
   }
@@ -217,6 +244,7 @@ async function readSources(store, from, to, needle, planNeedle, { allPlans = fal
     const manifest = rows[0] ? JSON.parse(rows[0].manifest) : null;
     const groups = new Set(manifest?.groups ?? []);
     for (const row of rows) if (row.key && groups.has(row.key.slice(7))) {
+      size += row.value.length;
       const plan = { ...JSON.parse(row.value), effectiveFrom: manifest.effectiveFrom };
       plans.push(plan);
       for (const date of missing) {
@@ -225,7 +253,7 @@ async function readSources(store, from, to, needle, planNeedle, { allPlans = fal
       }
     }
   }
-  return { published, byDate, plans };
+  return { value: { published, byDate, plans }, size: size * 2 + 1024 };
 }
 
 // Teacher and room of every lesson in the weekly plans, whatever the day.
