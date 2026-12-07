@@ -13,7 +13,7 @@ import { deliveryHealth } from '../src/personal/delivery.js';
 import { albumDelay, attachmentKeyValid, homeworkAttachmentKey, homeworkMediaAllowed } from "../src/personal/homework-media.js";
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
 import { homeworkReleaseCampaign, miniAppBetaCampaign } from "../src/personal/releases.js";
-import { miniAppAllowed, miniAppMenuUrl, miniAppMode } from "../src/personal/miniapp-access.js";
+import { miniAppAllowed, miniAppMember, miniAppMenuUrl, miniAppMode } from "../src/personal/miniapp-access.js";
 import { miniAppView } from "../src/personal/miniapp.js";
 import { directoryView } from "../src/personal/miniapp-directory.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
@@ -292,9 +292,9 @@ export default {
         if (mode === "off") return json({ ok: false }, 404);
         const input = await readJson(request, 1024);
         const { userId } = input;
-        if (!miniAppAllowed(mode, userId, env.ADMIN_USER_ID) || !pilotAllowed(env, userId))
+        if (!miniAppAllowed(mode, userId, env.ADMIN_USER_ID, env.PERSONAL_MINIAPP_TESTERS) || !pilotAllowed(env, userId))
           return json({ ok: false }, 403);
-        if (path !== "/miniapp/bootstrap" && String(userId) !== String(env.ADMIN_USER_ID)) return json({ ok: false }, 403);
+        if (path !== "/miniapp/bootstrap" && !miniAppMember(env, userId)) return json({ ok: false }, 403);
         if (path === "/miniapp/upload-rejected") {
           if (!Number.isSafeInteger(input.update_id) || input.update_id >= 0
             || !itemIdValid(input.itemId) || typeof input.reservationId !== "string") return json({ ok: false }, 400);
@@ -346,7 +346,7 @@ export default {
       }
       const update = path === "/inbox" ? await readJson(request, 8192) : null;
       const app = update?.source === "miniapp";
-      if (app && (String(update.userId) !== String(env.ADMIN_USER_ID) || !miniAppAllowed(miniAppMode(env.PERSONAL_MINIAPP), update.userId, env.ADMIN_USER_ID)
+      if (app && (!miniAppMember(env, update.userId) || !miniAppAllowed(miniAppMode(env.PERSONAL_MINIAPP), update.userId, env.ADMIN_USER_ID, env.PERSONAL_MINIAPP_TESTERS)
         || paused)) return json({ ok: false }, 403);
       if (path === "/inbox" && (!Number.isSafeInteger(update.update_id) || (app ? update.update_id >= 0 : update.update_id < 0)
         || !Number.isSafeInteger(update.userId) || update.userId <= 0 || !pilotAllowed(env, update.userId)

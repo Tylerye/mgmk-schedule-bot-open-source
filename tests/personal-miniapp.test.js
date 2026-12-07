@@ -9,7 +9,7 @@ import { uploadMatchesType, uploadType } from "../cloudflare/miniapp-api.js";
 import { appAction, canAttach } from "../src/personal/miniapp-actions.js";
 import { openUpload } from "../cloudflare/miniapp-upload.js";
 import { makeFileLink, verifyFileLink } from "../cloudflare/miniapp-file-link.js";
-import { miniAppMenuUrl } from "../src/personal/miniapp-access.js";
+import { miniAppAllowed, miniAppMember, miniAppMenuUrl, miniAppTesters } from "../src/personal/miniapp-access.js";
 import { menu } from "../src/personal/view.js";
 import { sendWithThemeFallback } from "../src/chat-theme.js";
 import { sampleSchedule } from "./helpers/personal-fixture.js";
@@ -547,4 +547,20 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
     assert.equal((await call()).status, 404);
     assert.equal((await meters(main)).writes + (await meters(personal)).writes, afterActions.writes);
   } finally { await mf.dispose(); }
+});
+
+test("Mini App beta testers get owner access by numeric ID only", async () => {
+  const env = { ADMIN_USER_ID: "100", PERSONAL_MINIAPP: "owner", PERSONAL_MINIAPP_TESTERS: " 200, abc, -5, 300 ", MINIAPP_URL: appUrl };
+  assert.deepEqual(miniAppTesters(env.PERSONAL_MINIAPP_TESTERS), ["200", "300"]);
+  for (const id of [100, 200, 300]) assert.equal(miniAppMember(env, id), true);
+  for (const id of [400, 0, -5, "200"]) assert.equal(miniAppMember(env, id), false);
+  assert.equal(miniAppAllowed("owner", 200, "100", env.PERSONAL_MINIAPP_TESTERS), true);
+  assert.equal(miniAppAllowed("owner", 400, "100", env.PERSONAL_MINIAPP_TESTERS), false);
+  assert.equal(miniAppAllowed("off", 200, "100", env.PERSONAL_MINIAPP_TESTERS), false);
+  assert.equal(miniAppMenuUrl(env, 200), appUrl);
+  assert.equal(miniAppMenuUrl(env, 400), null);
+  assert.equal(miniAppMenuUrl({ ...env, PERSONAL_MINIAPP_TESTERS: undefined }, 200), null);
+  const link = new URL(await makeFileLink("https://example.invalid", shared, 200, 1, 0, "file"));
+  assert.ok(await verifyFileLink(link.searchParams, shared, 200));
+  assert.equal(await verifyFileLink(link.searchParams, shared, 100), null);
 });
