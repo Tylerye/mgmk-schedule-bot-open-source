@@ -91,18 +91,18 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
       ['editMessageText',77], ['editMessageText',77],
     ]);
     const [branded, fallback] = calls.slice(4).map(call=>call.body.reply_markup.inline_keyboard[0]);
-    assert.deepEqual(branded.map(button=>button.style), ['success','success']);
+    assert.ok(branded.every(button=>!Object.hasOwn(button,'style')));
     assert.deepEqual(branded.map(button=>button.callback_data), ['personal:today','personal:tomorrow']);
     assert.ok(branded.every(button=>/^\d+$/.test(button.icon_custom_emoji_id)));
     assert.deepEqual(fallback.map(button=>button.text), ['Сегодня','Завтра']);
-    assert.deepEqual(fallback.map(button=>button.style), ['success','success']);
+    assert.ok(fallback.every(button=>!Object.hasOwn(button,'style')));
     assert.ok(fallback.every(button=>!Object.hasOwn(button,'icon_custom_emoji_id')));
     assert.match(calls[4].body.text,/<tg-emoji/u);
     assert.equal(calls[5].body.text,calls[4].body.text);
     assert.match(calls[5].body.text,/Привет!/u);
     const menu = calls[4].body.reply_markup.inline_keyboard.flat();
     assert.ok(menu.some(button => button.callback_data === 'personal:updates:0'));
-    assert.ok(menu.every(button => button.style === 'success'));
+    assert.ok(menu.every(button => !Object.hasOwn(button,'style')));
 
     rejectEmoji = false;
     async function tap(action, update_id, expectedCalls) {
@@ -122,8 +122,10 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     assert.match(calls[6].body.text,/Фото и файлы в ДЗ/u);
     assert.equal(calls[6].body.message_id,77);
     assert.ok(calls[6].body.reply_markup.inline_keyboard.flat().some(button=>button.callback_data==='personal:updates:v1.7'));
+    assert.ok(calls[6].body.reply_markup.inline_keyboard.flat().every(button=>!Object.hasOwn(button,'style')));
     await tap('updates:history',5,8);
     assert.match(calls[7].body.text,/V0\.1[\s\S]*11\.11\.2026[\s\S]*V1\.5[\s\S]*V1\.6/u);
+    assert.ok(calls[7].body.reply_markup.inline_keyboard.flat().every(button=>!Object.hasOwn(button,'style')));
     await tap('updates:v0.1',6,9);
     assert.match(calls[8].body.text,/Первый открытый выпуск/u);
     await tap('table:'+date,7,10);
@@ -132,10 +134,13 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     assert.match(calls[9].body.text,/МАТЕМАТИКА/u);
     assert.match(calls[9].body.text,/<b>1-й урок<\/b> · 08:15–09:00/u);
     assert.equal(calls[9].body.rich_message,undefined);
+    assert.ok(calls[9].body.reply_markup.inline_keyboard.flat().every(button=>!Object.hasOwn(button,'style')));
     await tap('settings',8,11);
     const switches = calls[10].body.reply_markup.inline_keyboard.flat();
     assert.equal(switches.find(button=>button.callback_data==='personal:toggle:auto_pin').style,'success');
     assert.equal(switches.find(button=>button.callback_data==='personal:toggle:sound').style,'danger');
+    assert.equal(switches.find(button=>button.callback_data==='personal:groups:0').style,'primary');
+    assert.equal(switches.find(button=>button.callback_data==='personal:language').style,'primary');
     assert.match(switches.find(button=>button.callback_data==='personal:toggle:auto_pin').text,/🟢 вкл/u);
     assert.match(switches.find(button=>button.callback_data==='personal:toggle:sound').text,/🔴 выкл/u);
     // A menu tap uses the admitted inbox invocation and leaves automatic

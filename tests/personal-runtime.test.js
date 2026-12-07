@@ -3,12 +3,43 @@ import assert from "node:assert/strict";
 import { personalFixture, sampleSchedule, installSchedules } from "./helpers/personal-fixture.js";
 import { beginDataset, stageSchedules, finishDataset, fanoutBatch } from "../src/personal/ingest.js";
 import { collectPersonalUpdate, enqueuePersonalUpdate, processPersonalInbox } from "../src/personal/inbox.js";
-import { deliverUser, telegramOperation } from "../src/personal/delivery.js";
+import { deliverUser, enqueueDue, telegramOperation } from "../src/personal/delivery.js";
+import { renderPersonal } from "../src/personal/view.js";
+import { screenHash } from "../src/personal/screen-state.js";
 import { relayPersonalUpdate, pilotAllowed } from "../cloudflare/personal-relay.js";
 
 const now = new Date("2026-11-12T07:00:00+03:00");
 const message = (id, text, update_id = 1) => ({ update_id, message: { from: { id }, chat: { id, type: "private" }, text } });
 const callback = (id, action, update_id) => ({ update_id, callback_query: { id: `cb${update_id}`, from: { id }, data: `personal:${action}`, message: { message_id: 1, chat: { id, type: "private" } } } });
+
+test("the clock keeps an unchanged card with its old color and removes color on the next real edit", async t => {
+  const fixture = await personalFixture();
+  t.after(() => fixture.close());
+  const { store } = fixture, schedule = await sampleSchedule();
+  await installSchedules(store, [schedule]);
+  await store.run("INSERT INTO users(user_id,group_id,next_due) VALUES(100,?,?)", schedule.canonicalGroup, +now);
+  await store.setSetting("auto-pin:100", false);
+  const user = await store.user(100);
+  const rendered = renderPersonal(schedule, user, { now, branded: true });
+  const legacy = structuredClone(rendered.keyboard);
+  const position = legacy.inline_keyboard.findIndex(row => row[0].callback_data?.startsWith("personal:view:"));
+  const [{ icon_custom_emoji_id, ...toggle }] = legacy.inline_keyboard[position];
+  legacy.inline_keyboard[position] = [{ ...toggle, style: "primary", icon_custom_emoji_id }];
+  const original = JSON.stringify([{ id: 77, hash: screenHash(rendered.parts[0], legacy) }]);
+  await store.run("INSERT INTO cards(user_id,group_id,date,parts,schedule_hash,schedule_payload) VALUES(100,?,?,?,?,?)",
+    schedule.canonicalGroup, schedule.date, original, schedule.hash, JSON.stringify(schedule));
+  await enqueueDue(store, +now, 100, true);
+  assert.equal(await store.first("SELECT 1 FROM jobs WHERE kind='card' AND status='pending'"), null);
+  assert.equal((await store.first("SELECT parts FROM cards WHERE user_id=100")).parts, original);
+
+  const later = new Date("2026-11-12T10:00:00+03:00"), calls = [];
+  await enqueueDue(store, +later, 100, true);
+  await deliverUser(store, { async call(method, body) { calls.push({ method, body }); return true; } },
+    100, { now: later, brandedMenu: true });
+  assert.deepEqual(calls.map(call => call.method), ["editMessageText"]);
+  assert.equal(calls[0].body.message_id, 77);
+  assert.ok(calls[0].body.reply_markup.inline_keyboard.flat().every(button => !Object.hasOwn(button, "style")));
+});
 
 test("staging is atomic, older generations cannot replace newer; one group's data stays isolated", async t => {
   const f = await personalFixture(); t.after(() => f.close());

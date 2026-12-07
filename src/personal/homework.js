@@ -288,9 +288,9 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     return screen([notice, "<b>" + escapeHtml(subjectDisplay(item.subject).label) + "</b>", item.text && escapeHtml(item.text),
       mediaSummary(item.media, en), due, item.done && tr("Выполнено", "Done")].filter(Boolean).join("\n\n"), [
       ...(mediaEnabled && item.media?.length ? [[itemButton(tr("Показать вложения", "Show attachments"), "hw:showmedia:" + item.id,
-        { icon: "homework", style: "primary" })]] : []),
+        { icon: "homework" })]] : []),
       [itemButton(tr(item.done ? "Вернуть в список" : "Выполнено", item.done ? "Reopen" : "Mark done"),
-        "hw:" + (item.done ? "reopen:" : "done:") + item.id, { style: "success", icon: "completed" })],
+        "hw:" + (item.done ? "reopen:" : "done:") + item.id, { icon: "completed" })],
       [itemButton(mediaEnabled ? tr("Изменить", "Edit") : tr("Изменить текст", "Edit text"), "hw:" + (mediaEnabled ? "change:" : "edit:") + item.id, { icon: "table" }),
         ...(item.group === user.group_id && !item.done ? [itemButton(tr("Перенести", "Move"), "hw:move:" + item.id, { icon: "today" })] : [])],
       [itemButton(tr("Удалить", "Delete"), "hw:remove:" + item.id, { style: "danger", icon: "homework" })],
@@ -353,7 +353,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
       + (item.media?.length ? " 📎" : "") + (item.done ? " ✓" : "") + (item.date ? " · " + compactDate(item.date) : ""),
       "hw:show:" + item.id, { plain: true })]);
     if (all.length > pageSize) rows.push(buttons(all.length, page, "hw:list:"));
-    if (user.group_id) rows.push([itemButton(tr("Записать ДЗ", "Add homework"), "hw:pick:0", { style: "success", icon: "table" })]);
+    if (user.group_id) rows.push([itemButton(tr("Записать ДЗ", "Add homework"), "hw:pick:0", { icon: "table" })]);
     rows.push([main]);
     const hint = shown.length ? tr("Выбери задание", "Choose an assignment")
       : tr("Здесь пока пусто", "No assignments yet");
@@ -409,7 +409,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     if (!content && !draft.media?.length && !draft.mediaTrimmed)
       return screen(tr("Напиши в чат или ответь на приглашение текстом до 1 000 символов", "Type in chat or reply to the prompt with up to 1,000 characters"));
     const id = draft.id ?? update.update_id;
-    const rows = draft.edit !== undefined ? [[itemButton(tr("Сохранить", "Save"), "hw:save:" + id, { style: "success", icon: "completed" })]]
+    const rows = draft.edit !== undefined ? [[itemButton(tr("Сохранить", "Save"), "hw:save:" + id, { icon: "completed" })]]
       : dateRows(homeworkDates(await timetable(), subjectKey(draft.subject), now), date => "hw:save:" + id + ":" + date, draft.subject);
     if (!rows.length) return screen(tr("Этой пары пока нет в расписании. Попробуй снова, когда появится дата.", "No upcoming classes yet. Try again when a date is available."));
     if (action !== "media") await persist({ ...draft, id, text: content });
@@ -445,7 +445,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
       dateRows(dates, date => "hw:save:" + arg + ":" + date, draft.subject));
     if (action === "date") return screen(["<b>" + escapeHtml(subjectDisplay(draft.subject).label) + "</b> · " + dateLabel(value),
       content && escapeHtml(content), mediaSummary(media, en)].filter(Boolean).join("\n\n"), [
-      [itemButton(tr("Сохранить", "Save"), "hw:save:" + arg + ":" + value, { style: "success", icon: "completed" })],
+      [itemButton(tr("Сохранить", "Save"), "hw:save:" + arg + ":" + value, { icon: "completed" })],
     ]);
     const saved = { id: draft.id, group: draft.group, subject: draft.subject, key, ...dueFields(selected, dates),
       text: content, done: false, ...(media.length ? { media } : {}) };

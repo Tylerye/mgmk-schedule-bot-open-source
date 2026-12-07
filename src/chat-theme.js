@@ -1,4 +1,5 @@
 const themeEmoji = {
+  app: "5195345685674768707",
   homework: "5197713793202829678",
   completed: "5195043813898370122",
   live: "5195090654811697547",
@@ -29,6 +30,7 @@ const themeEmoji = {
 };
 
 const fallback = {
+  app: "📱",
   homework: "📝",
   completed: "✅", live: "🟠",
   github: "💻", lunch: "🍴", large_break: "☕", break: "⏳",
@@ -62,7 +64,8 @@ function plainKeyboard(markup, textOnly = false) {
   if (!markup?.inline_keyboard?.some(row => row.some(item => item.icon_custom_emoji_id))) return markup;
   return { inline_keyboard: markup.inline_keyboard.map(row => row.map(item => {
     const { icon_custom_emoji_id: id, ...plain } = item;
-    return !textOnly && id && fallbackById[id] ? { ...plain, text: fallbackById[id] + " " + plain.text } : plain;
+    const alt = plain.web_app ? fallback.app : !textOnly && fallbackById[id];
+    return id && alt ? { ...plain, text: alt + " " + plain.text } : plain;
   })) };
 }
 

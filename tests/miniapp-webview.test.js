@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { readdir, readFile } from "node:fs/promises";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+
+const app = new URL("../miniapp/app/", import.meta.url);
+const bootSource = await readFile(new URL("boot-guard.js", app), "utf8");
+
+function bootFixture(alreadyStarted = false) {
+  const handlers = {}, timers = [];
+  let inserted, reloads = 0;
+  const status = { textContent: "Загружаем расписание…", parentNode: {
+    insertBefore(button) { inserted = button; },
+  } };
+  const window = { addEventListener(name, callback) { handlers[name] = callback; } };
+  runInNewContext(bootSource, {
+    window, navigator: { language: "ru", userAgent: "Chrome/89.0" },
+    document: {
+      documentElement: { getAttribute: () => alreadyStarted ? "1" : null },
+      getElementById: () => status,
+      createElement: () => ({}),
+    },
+    setTimeout(callback, delay) { timers.push({ callback, delay }); },
+    location: { reload() { reloads++; } },
+  });
+  return { handlers, timers, status, window, button: () => inserted, reloads: () => reloads };
+}
+
+test("the boot guard reports module failures and lets the user retry", () => {
+  const boot = bootFixture();
+  boot.handlers.error({ target: { tagName: "IMG" } });
+  boot.handlers.error({ target: { tagName: "SCRIPT", src: "https://telegram.org/js/telegram-web-app.js" } });
+  assert.equal(boot.timers.length, 1);
+  boot.handlers.error({ target: { tagName: "SCRIPT", src: "./app.js" } });
+  boot.timers.find(timer => timer.delay === 0).callback();
+  assert.match(boot.status.textContent, /WebView 89/u);
+  assert.equal(boot.button().textContent, "Попробовать еще раз");
+  boot.button().onclick();
+  assert.equal(boot.reloads(), 1);
+});
+
+test("the boot guard reports a slow start and is quiet after navigation starts", () => {
+  const slow = bootFixture();
+  slow.timers.find(timer => timer.delay === 20000).callback();
+  assert.match(slow.status.textContent, /Долго грузится.*WebView 89/u);
+
+  const ready = bootFixture(true);
+  ready.handlers.error({ target: ready.window });
+  ready.handlers.unhandledrejection();
+  for (const timer of ready.timers) timer.callback();
+  assert.equal(ready.button(), undefined);
+  assert.equal(ready.status.textContent, "Загружаем расписание…");
+});
+
+test("first-party UI avoids newer WebView APIs and moves the glider with --i", async () => {
+  const files = await readdir(app, { recursive: true });
+  for (const file of files.filter(name => /\.js$/u.test(name) && !/^vendor[/\\]/u.test(name))) {
+    const source = await readFile(new URL(file.replaceAll("\\", "/"), app), "utf8");
+    assert.doesNotMatch(source, /\.at\(|\bObject\.hasOwn\(|\bstructuredClone\(/u, file);
+    if (file !== "app.js") assert.doesNotMatch(source, /AbortSignal\.timeout/u, file);
+    else assert.match(source, /typeof AbortSignal\.timeout === "function" \? null : new AbortController\(\)/u);
+  }
+  const css = await readFile(new URL("app.css", app), "utf8");
+  assert.doesNotMatch(css, /(?:[;{]|^)\s*translate\s*:/mu);
+  assert.match(css, /height:100vh;[\s\S]*height:min\(100dvh/u);
+  const nav = await readFile(new URL("nav.js", app), "utf8");
+  const position = nav.slice(nav.indexOf("function position("), nav.indexOf("// Tabs switch"));
+  const properties = new Map();
+  runInNewContext(position + "\nposition(2);", {
+    at: 0, glider: { style: { setProperty: (name, value) => properties.set(name, value) } },
+  });
+  assert.equal(properties.get("--i"), 2);
+});

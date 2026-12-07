@@ -108,7 +108,7 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
   } finally { await mf.dispose(); }
 });
 
-test("owner gets a web_app button and the ordinary menu serializes exactly as before", async () => {
+test("owner gets the first blue web_app button and the rest of the menu is plain", async () => {
   const config = { PERSONAL_MINIAPP: "owner", ADMIN_USER_ID: String(owner), MINIAPP_URL: appUrl };
   for (const language of ["ru", "en"]) {
     for (const branded of [false, true]) {
@@ -120,15 +120,17 @@ test("owner gets a web_app button and the ordinary menu serializes exactly as be
   const user = { user_id: owner };
   assert.equal(miniAppMenuUrl({ ...config, PERSONAL_MINIAPP: undefined }, owner), null);
   const old = menu(user, false, true), updated = menu(user, false, true, miniAppMenuUrl(config, owner));
-  const launch = { text: "Приложение", web_app: { url: appUrl } };
+  const launch = { text: "Приложение", web_app: { url: appUrl }, style: "primary" };
+  assert.ok(old.inline_keyboard.flat().every(button => !Object.hasOwn(button, "style")));
   assert.deepEqual(updated.inline_keyboard.filter(row => !row[0].web_app), old.inline_keyboard);
-  assert.deepEqual(updated.inline_keyboard.find(row => row[0].web_app), [launch]);
+  assert.deepEqual(updated.inline_keyboard[0], [{ ...launch, icon_custom_emoji_id: "5195345685674768707" }]);
+  assert.equal(menu({ language: "en" }, false, true, appUrl).inline_keyboard[0][0].text, "App");
   let attempts = 0;
   const fallback = await sendWithThemeFallback((text, keyboard) => {
     if (++attempts === 1) throw Object.assign(new Error("emoji"), { apiRejected: true, errorCode: 400, description: "invalid emoji" });
     return keyboard;
-  }, "Menu", updated);
-  assert.deepEqual(fallback.inline_keyboard.find(row => row[0].web_app), [launch]);
+  }, "Menu", updated, { customEmojiOnly: true });
+  assert.deepEqual(fallback.inline_keyboard[0], [{ ...launch, text: "📱 Приложение" }]);
 });
 
 

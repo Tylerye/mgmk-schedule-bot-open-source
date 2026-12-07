@@ -89,7 +89,7 @@ function formatEvent(event, completed, branded) {
 export function scheduleKeyboard(date, mode, { completed = false, branded = false } = {}) {
   const full = mode === "full";
   if (branded) return { inline_keyboard: [[themedButton(full ? "Только актуальное" : completed ? "Показать всё" : "Прошедшие уроки",
-    { callback_data: `schedule:${date}:${full ? "compact" : "full"}` }, full ? "back" : "view", { branded, style: "success" })]] };
+    { callback_data: `schedule:${date}:${full ? "compact" : "full"}` }, full ? "back" : "view", { branded })]] };
   return {
     inline_keyboard: [[{
       text: full ? "↩️ Только актуальное" : completed ? "📋 Показать всё" : "🕘 Прошедшие уроки",

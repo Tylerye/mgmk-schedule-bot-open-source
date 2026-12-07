@@ -34,15 +34,20 @@ const policyOnly = page.get("policy") === "1";
 export const requestId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 const authorization = () => "tma " + initData;
 
-export async function api(route, body, { form, raw } = {}) {
+export async function api(route, body, { form, blob } = {}) {
   const started = performance.now();
-  const response = await fetch("./api/" + route + (route === "bootstrap" ? "?v=1&lang=" + state.lang : ""), { method: "POST", cache: "no-store",
-    headers: form ? { authorization: authorization() } : { authorization: authorization(), "content-type": "application/json" },
-    body: form ?? JSON.stringify(body ?? {}), signal: AbortSignal.timeout(form ? 90000 : 12000) });
-  // The owner's test mode shows where the last request spent its time.
-  state.timing = { route, total: Math.round(performance.now() - started), server: response.headers.get("server-timing") ?? "" };
-  if (!response.ok) throw Object.assign(new Error("api"), { status: response.status });
-  return raw ? response : response.json();
+  const timeout = form ? 90000 : 12000;
+  const controller = typeof AbortSignal.timeout === "function" ? null : new AbortController();
+  const timer = controller && setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch("./api/" + route + (route === "bootstrap" ? "?v=1&lang=" + state.lang : ""), { method: "POST", cache: "no-store",
+      headers: form ? { authorization: authorization() } : { authorization: authorization(), "content-type": "application/json" },
+      body: form ?? JSON.stringify(body ?? {}), signal: controller?.signal ?? AbortSignal.timeout(timeout) });
+    // The owner's test mode shows where the last request spent its time.
+    state.timing = { route, total: Math.round(performance.now() - started), server: response.headers.get("server-timing") ?? "" };
+    if (!response.ok) throw Object.assign(new Error("api"), { status: response.status });
+    return await (blob ? response.blob() : response.json());
+  } finally { if (controller) clearTimeout(timer); }
 }
 
 export function accept(result) {
@@ -326,6 +331,8 @@ async function refresh(quiet = false, rollover = false) {
 }
 
 startNav({ schedule, study, find, profile });
+// The modules ran: boot-guard.js stays quiet from here on.
+document.documentElement.dataset.started = "1";
 if (policyOnly) {
   state.lang = page.get("lang") === "en" ? "en" : "ru";
   notice = null; render();

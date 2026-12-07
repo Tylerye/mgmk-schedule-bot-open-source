@@ -193,13 +193,12 @@ export function releasePage(user, target, branded) {
       return `${end ? "◆" : "│"} <b>${release.version}</b> · <i>${release.date}</i>\n${end ? " " : "│"}  ${release[language][0]}`;
     }).join("\n");
     const buttons = chronological.map(release => button(release.version, actionFor(release), { branded,
-      style: release === releases[0] ? "primary" : undefined,
     }));
     const rows = [];
     for (let i = 0; i < buttons.length; i += 3) rows.push(buttons.slice(i, i + 3));
     return {
       text: screenText("updates", `<b>${archiveLabel} · МГМК</b>\n<i>${en ? "From the first open-source release" : "С первого открытого выпуска"}</i>\n\n${timeline}\n\n<i>${archiveExplanation}</i>`, branded),
-      keyboard: { inline_keyboard: [...rows, [themedButton("GitHub", { url: repository }, "github", { branded, style: "primary" })], ...main] },
+      keyboard: { inline_keyboard: [...rows, [themedButton("GitHub", { url: repository }, "github", { branded })], ...main] },
     };
   }
 
@@ -214,7 +213,7 @@ export function releasePage(user, target, branded) {
     text: screenText("updates", `<b>${w.updates} · ${release.version}</b>\n<i>${status} · ${release.date}</i>\n\n<b>${title}</b>\n\n${notes.map(note => "• " + note).join("\n\n")}`, branded),
     keyboard: { inline_keyboard: [
       ...(navigation.length ? [navigation] : []),
-      [button(archiveLabel, "updates:history", { branded, style: "primary" })],
+      [button(archiveLabel, "updates:history", { branded })],
       ...main,
     ] },
   };

@@ -23,7 +23,7 @@ function photoUrl(item, index, network = true) {
     const kept = file?.key ? await devicePhoto(file.key) : null;
     if (kept) return URL.createObjectURL(kept);
     if (!network) return null;
-    const blob = await (await api("file", { itemId: String(item.id), index, key: file?.key }, { raw: true })).blob();
+    const blob = await api("file", { itemId: String(item.id), index, key: file?.key }, { blob: true });
     if (file?.key) void keepPhoto(file.key, blob);
     return URL.createObjectURL(blob);
   };

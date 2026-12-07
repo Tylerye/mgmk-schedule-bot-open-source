@@ -72,7 +72,7 @@ function badgePlaces(events, tasks, group, time) {
   for (const task of tasks) {
     const matches = events.filter(event => event.type === "lesson"
       && lessonView(event, group).variants.some(v => subjectId(v.subject) === subjectId(task.subject)));
-    const place = matches.find(event => !time || event.end > time) ?? matches.at(-1);
+    const place = matches.find(event => !time || event.end > time) ?? matches[matches.length - 1];
     if (place) places.set(task.id, place);
   }
   return places;
@@ -178,7 +178,7 @@ function SlotRow(event, time, kind) {
 function mergeSlots(events) {
   const merged = [];
   for (const event of events) {
-    const last = merged.at(-1);
+    const last = merged[merged.length - 1];
     if (event.type === "lesson" && last?.type === "lesson" && last.start === event.start && last.end === event.end) last.slot.push(event);
     else merged.push(event.type === "lesson" ? { ...event, slot: [event] } : event);
   }

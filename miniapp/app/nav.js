@@ -1,13 +1,15 @@
 import { atLeast, haptic, state, webApp, words } from "./model.js";
 import { button, confirmAction, icon, make, Screen } from "./ui.js";
 
-const host = document.querySelector("#content"), island = document.querySelector("#island");
+const host = document.querySelector("#content"), island = document.querySelector("#island"), railGroup = document.querySelector("#rail-group");
 const buttons = [...island.querySelectorAll("button")], glider = island.querySelector(".glider");
 const initialTab = buttons[0].dataset.tab;
 island.style.setProperty("--tabs", buttons.length);
 const tabs = new Map();
 let active = initialTab, requested = active, roots, modal, overlayBack;
 let islandLeft = 0, slot = 0;
+// On a wide window the tabs stand in a side rail: tap only, the glider moves down.
+const rail = matchMedia("(min-width:720px)");
 const index = name => buttons.findIndex(el => el.dataset.tab === name);
 export const currentTab = () => active;
 export function invalidateRoot(name) {
@@ -20,7 +22,10 @@ const rich = () => document.body.classList.contains("rich");
 // "Smooth" motion is a little longer and springier; "Off" skips animations.
 const timing = ms => rich() ? Math.round(ms * 1.25) : ms;
 const spring = "cubic-bezier(.22,1.15,.36,1)";
-const top = () => tabs.get(active)?.stack.at(-1);
+const top = () => {
+  const stack = tabs.get(active)?.stack;
+  return stack?.[stack.length - 1];
+};
 function motion(el, frames, duration, finish, easing = "cubic-bezier(.2,.8,.25,1)") {
   el.getAnimations().forEach(animation => animation.cancel());
   if (lowMotion()) { finish?.(); return; }
@@ -35,7 +40,7 @@ function entry(draw) { return { el: Screen(), draw, stale: true }; }
 // is a compositor change, not a relayout of the whole screen.
 function shown(panel, on) {
   panel.classList.toggle("off", !on);
-  panel.inert = !on;
+  panel.toggleAttribute("inert", !on);
 }
 function paint(view) {
   if (!view?.stale) return;
@@ -88,7 +93,7 @@ function position(value) {
   const distance = Math.abs(value - at);
   at = value;
   glider.style.setProperty("--glide", Math.round(Math.min(380, 260 + 40 * distance)) + "ms");
-  glider.style.transform = "translate3d(" + value * 100 + "%,0,0)";
+  glider.style.setProperty("--i", value);
 }
 // Tabs switch at once, like native tab bars. The glider is a compositor-only
 // transform on its own layer, so painting the screen does not stall it.
@@ -117,7 +122,7 @@ function swapTab(name, root, same) {
   if (root || same) {
     next.stack.splice(1).forEach(view => view.el.remove());
     next.stack[0].el.hidden = false;
-    next.stack[0].el.inert = false;
+    next.stack[0].el.removeAttribute("inert");
     if (same) next.stack[0].el.scrollTo({ top: 0, behavior: lowMotion() ? "instant" : "smooth" });
   }
   paint(top());
@@ -128,7 +133,7 @@ export function push(draw) {
   section.stack.push(view);
   section.panel.append(view.el);
   paint(view);
-  previous.el.inert = true;
+  previous.el.setAttribute("inert", "");
   motion(previous.el, [{ opacity: 1 }, { opacity: .6 }], 260, () => { if (top() !== previous) previous.el.hidden = true; });
   motion(view.el, [{ transform: "translateX(100%)" }, { transform: "none" }], 260);
   backButton();
@@ -138,9 +143,9 @@ function pop(fraction = 0) {
   if (!stack || stack.length < 2) return;
   const view = stack.pop(), previous = top();
   previous.el.hidden = false;
-  previous.el.inert = false;
+  previous.el.removeAttribute("inert");
   previous.el.style.opacity = "";
-  view.el.inert = true;
+  view.el.setAttribute("inert", "");
   paint(previous);
   motion(previous.el, [{ opacity: .6 + .4 * fraction }, { opacity: 1 }], 260);
   motion(view.el, [{ transform: "translateX(" + fraction * 100 + "%)" }, { transform: "translateX(100%)" }], 260 * (1 - fraction), () => view.el.remove());
@@ -175,7 +180,8 @@ export function modalLayer(el, onBackdrop) {
   if (onBackdrop) shade.addEventListener("click", onBackdrop);
   layer.append(shade, el);
   document.body.append(layer);
-  host.inert = island.inert = true;
+  host.setAttribute("inert", "");
+  island.setAttribute("inert", "");
   const viewport = window.visualViewport;
   const keepVisible = () => {
     const field = document.activeElement;
@@ -195,7 +201,9 @@ export function modalLayer(el, onBackdrop) {
     viewport?.removeEventListener("scroll", resize);
     layer.remove();
     // A viewer over a sheet must not unlock the screen under the sheet.
-    host.inert = island.inert = Boolean(document.querySelector(".modal-layer"));
+    const covered = Boolean(document.querySelector(".modal-layer"));
+    host.toggleAttribute("inert", covered);
+    island.toggleAttribute("inert", covered);
     if (previous?.isConnected && !previous.closest("[hidden],.off")) previous.focus({preventScroll:true});
   };
 }
@@ -275,7 +283,7 @@ function dragToClose(el, head, body, own) {
     if (!gesture?.active) return;
     // Speed over the last 100 ms, so a finger that slows before lifting
     // still counts as a flick.
-    const [first, last] = [gesture.samples[0], gesture.samples.at(-1)];
+    const [first, last] = [gesture.samples[0], gesture.samples[gesture.samples.length - 1]];
     const speed = first && last && last[0] > first[0] ? (last[1] - first[1]) / (last[0] - first[0]) : 0;
     if (commit && modal === own && (gesture.dy > Math.min(160, el.offsetHeight * .25) || (speed > .3 && gesture.dy > 30))) {
       await closeSheet();
@@ -291,6 +299,8 @@ function dragToClose(el, head, body, own) {
 }
 export function showShell(available, options) {
   island.hidden = !available;
+  document.body.classList.toggle("shell", available);
+  railGroup.textContent = state.data?.group?.label ?? "";
   if (!available) {
     closeSheet(true);
     overlayBack?.();
@@ -337,11 +347,12 @@ let drag, suppressClick = false;
 const bounded = n => Math.max(0, Math.min(buttons.length - 1, n));
 const under = n => buttons.forEach((el, i) => el.classList.toggle("under", i === n));
 island.onpointerdown = e => {
-  if (!e.isPrimary || e.button !== 0 || !slot) return;
+  if (!e.isPrimary || e.button !== 0 || !slot || rail.matches) return;
   drag = { start: e.clientX, moved: false, target:index(active) };
 };
 island.onpointermove = e => {
   if (!drag || !e.isPrimary) return;
+  if (rail.matches) { endDrag(e, false); return; }
   if (!drag.moved && Math.abs(e.clientX - drag.start) <= 8) return;
   drag.moved = true;
   island.setPointerCapture(e.pointerId);
@@ -358,7 +369,7 @@ function endDrag(e, commit) {
     setTimeout(() => { suppressClick = false; }, 0);
     island.classList.remove("dragging");
     under(-1);
-    if (commit) switchTab(buttons[bounded(Math.floor((e.clientX - islandLeft) / slot))].dataset.tab, {quiet:true});
+    if (commit && !rail.matches) switchTab(buttons[bounded(Math.floor((e.clientX - islandLeft) / slot))].dataset.tab, {quiet:true});
     else position(index(requested));
   }
   drag = null;
@@ -377,7 +388,7 @@ let edge;
 host.onpointerdown = e => {
   const stack = tabs.get(active)?.stack;
   if (e.isPrimary && e.clientX <= 28 && stack?.length > 1)
-    edge = { x: e.clientX, y: e.clientY, view: top(), prev: stack.at(-2), fraction: 0 };
+    edge = { x: e.clientX, y: e.clientY, view: top(), prev: stack[stack.length - 2], fraction: 0 };
 };
 host.onpointermove = e => {
   if (!edge || !e.isPrimary) return;

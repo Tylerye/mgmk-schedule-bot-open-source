@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>МГМК</title>
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="./boot-guard.js"></script>
+  <script defer src="https://telegram.org/js/telegram-web-app.js"></script>
   <script type="module" src="./app.js"></script>
   <!-- Every static module is requested at once instead of import by import. -->
   <link rel="modulepreload" href="./model.js">
@@ -32,6 +33,7 @@
   <main id="content"></main>
   <nav id="island" aria-label="Разделы" hidden>
     <span class="glider" aria-hidden="true"></span>
+    <div class="rail-brand" aria-hidden="true"><span class="rail-mark"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg></span><span class="rail-name"><b>МГМК</b><small id="rail-group"></small></span></div>
     <button type="button" data-tab="schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg><span>Расписание</span></button>
     <button type="button" data-tab="study"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h9l3.5 3.5v13.5H6z"/><path d="M9 11.5h6M9 15.5h6"/></svg><span>Учёба</span></button>
     <button type="button" data-tab="find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span>Поиск</span></button>

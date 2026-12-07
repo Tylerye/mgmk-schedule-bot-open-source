@@ -8,7 +8,7 @@ import { escapeHtml } from "../schedule/format.js";
 import { ownerAlertDailyLimit } from "./parser-alert.js";
 import { dateInTimezone } from "../dates.js";
 import { backgroundPolicy } from '../background-policy.js';
-import { readScreenState, screenHash as hashScreen, richScreen } from './screen-state.js';
+import { matchesCardScreen, readScreenState, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
 import { missingGroupText } from './missing-groups.js';
 import { miniAppBetaCampaign, miniAppBetaSoundCampaign } from "./releases.js";
@@ -734,7 +734,7 @@ async function enqueueDueLocked(store, fresh, date, brandedMenu, direct) {
     // Older receipts recorded the intended hash even after losing custom emoji.
     // Check just the active pin on a scheduled pass, alongside ordinary edits.
     if (needsLegacyPinTheme(fresh, card, brandedMenu) || !Array.from({ length: count }, (_, i) =>
-      card.parts[i]?.hash === digest([rendered.parts[i] ?? t(fresh).emptyPart, i ? { inline_keyboard: [] } : rendered.keyboard])).every(Boolean)) {
+      matchesCardScreen(card.parts[i]?.hash, rendered.parts[i] ?? t(fresh).emptyPart, i ? undefined : rendered.keyboard)).every(Boolean)) {
       const pending = await store.first("SELECT 1 FROM jobs WHERE id=? AND status='pending' AND epoch=?", `${fresh.user_id}:card:${schedule.date}`, fresh.epoch);
       if (!pending) {
         statements.push(store.jobStatement(fresh, "card", schedule.date, { priority: 3, due: now }));

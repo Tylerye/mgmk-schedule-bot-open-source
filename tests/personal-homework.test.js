@@ -476,15 +476,18 @@ test("every personal keyboard callback crosses the Main collector and Personal v
     const catalog = Array.from({ length: 11 }, (_, i) => ({ id: (i + 1) + "СА", displayName: "Group " + (i + 1) }));
     const range = weekRange(now), week = { schedules: [pdf] };
     const card = renderPersonal(pdf, user, { now, branded: true });
-    const screens = [menu(user, true, true), supportKeyboard(user, true), informationKeyboard(user, true),
-      groupsKeyboard(catalog, user, 0, true), groupsKeyboard(catalog, user, 1, true),
-      ...["keep", "done", "delete"].map(mode => settingsKeyboard(user, true, mode)),
+    const plainScreens = [menu(user, true, true), supportKeyboard(user, true), informationKeyboard(user, true),
       card.keyboard, renderPersonal(pdf, user, { mode: "full", now, branded: true }).keyboard,
       homeworkOnCard(card, pdf, user, { items: [item] }, true).keyboard,
       weekPage(week, user, range, true).keyboard, weekPage(week, user, range, true, date).keyboard,
-      ...["0", "history", "v1.7"].map(page => releasePage(user, page, true).keyboard),
-      miniAppNotice(language).keyboard];
-    screens.forEach(verify);
+      ...["0", "history", "v1.7"].map(page => releasePage(user, page, true).keyboard)];
+    for (const keyboard of plainScreens) {
+      assert.ok(keyboard.inline_keyboard.flat().every(button => !Object.hasOwn(button, "style")));
+      verify(keyboard);
+    }
+    [groupsKeyboard(catalog, user, 0, true), groupsKeyboard(catalog, user, 1, true),
+      ...["keep", "done", "delete"].map(mode => settingsKeyboard(user, true, mode)),
+      miniAppNotice(language).keyboard].forEach(verify);
     const many = Array.from({ length: 8 }, (_, i) => ({ ...item, id: i + 1, text: "x".repeat(900) }));
     for (const [action, items, currentDraft] of [
       ["hw", [], null], ["hw:list:1", many, draft], ["hw:after:list", [item], draft],
@@ -498,6 +501,11 @@ test("every personal keyboard callback crosses the Main collector and Personal v
       const result = await homeworkScreen(store, user, { action, update_id: 51, homeworkText: "Sample" },
         now, true, [], { items, draft: currentDraft });
       verify(result.keyboard);
+      const buttons = result.keyboard?.inline_keyboard.flat() ?? [];
+      for (const button of buttons) {
+        const deletion = /^personal:hw:(remove|delete):/u.test(button.callback_data);
+        assert.equal(button.style, deletion ? "danger" : undefined, button.callback_data);
+      }
     }
     const withMedia = { ...item, media: [{ t: "p", id: "p_1", u: "u_1" }] };
     for (const action of ["hw:show:1", "hw:change:1", "hw:addmedia:1", "hw:removemedia:1"]) {

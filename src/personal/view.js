@@ -66,12 +66,13 @@ export function screenText(key, text, branded) {
 
 export function menu(user, widgetEnabled = false, branded = false, miniAppUrl = null) {
   const w = t(user);
-  const item = (label, action) => button(label, action, { branded, style: "success" });
+  const item = (label, action) => button(label, action, { branded });
   return { inline_keyboard: [
+    ...(miniAppUrl ? [[themedButton(user.language === "en" ? "App" : "Приложение",
+      { web_app: { url: miniAppUrl } }, "app", { branded, style: "primary" })]] : []),
     [item(w.today, "today"), item(w.tomorrow, "tomorrow")],
     [item(w.next, "next"), item(w.week, "week")],
-    [button(user.language === "en" ? "My homework" : "Мое ДЗ", "hw", { branded, icon: "homework", style: "success" })],
-    ...(miniAppUrl ? [[{ text: user.language === "en" ? "App" : "Приложение", web_app: { url: miniAppUrl } }]] : []),
+    [button(user.language === "en" ? "My homework" : "Мое ДЗ", "hw", { branded, icon: "homework" })],
     ...(widgetEnabled && user.group_id === widgetGroup ? [[item(widgetLabel(user), "widget")]] : []),
     [item(w.settings, "settings"), item(w.help, "help")],
     [item(w.updates, "updates:0")],
@@ -85,11 +86,11 @@ export function informationText(user, action) {
   return t(user)[`${action}Text`].replaceAll("{contact}", escapeHtml(AUTHOR_USERNAME));
 }
 export const informationKeyboard = (user, branded) => ({ inline_keyboard: [
-  [themedButton(t(user).contact, { url: `https://t.me/${AUTHOR_USERNAME}` }, "feedback", { branded, style: "primary" })],
+  [themedButton(t(user).contact, { url: `https://t.me/${AUTHOR_USERNAME}` }, "feedback", { branded })],
   ...backToMenu(user, branded).inline_keyboard,
 ] });
 export const supportKeyboard = (user, branded) => ({ inline_keyboard: [
-  [button(t(user).donate, "donate", { branded, style: "primary" })],
+  [button(t(user).donate, "donate", { branded })],
   [{ text: t(user).channel, url: "https://example.com" }],
   ...backToMenu(user, branded).inline_keyboard,
 ] });
@@ -301,7 +302,7 @@ export function renderPersonal(schedule, user, { mode = "compact", now = new Dat
   bodies.push(body);
   const parts = bodies.map((body, index) => `${title}${bodies.length > 1 ? ` · ${w.part} ${index + 1}/${bodies.length}` : ""}\n\n${body}`);
   const keyboard = { inline_keyboard: [
-    [button(mode === "full" ? w.compact : w.full, `view:${schedule.date}:${mode === "full" ? "compact" : "full"}`, { branded, plain: true, style: "primary" })],
+    [button(mode === "full" ? w.compact : w.full, `view:${schedule.date}:${mode === "full" ? "compact" : "full"}`, { branded, plain: true })],
     [button(w.main, "menu", { branded, plain: true })],
   ] };
   if (schedule.degraded && /^https:\/\//u.test(schedule.source?.url ?? ""))

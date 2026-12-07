@@ -186,7 +186,7 @@ export function showToast(text, actionLabel, action) {
   const release = commit => {
     const gesture = drag; drag = null;
     if (!gesture?.axis) return;
-    const [a, b] = [gesture.samples[0], gesture.samples.at(-1)];
+    const [a, b] = [gesture.samples[0], gesture.samples[gesture.samples.length - 1]];
     const speed = a && b && b[0] > a[0] ? (b[1] - a[1]) / (b[0] - a[0]) : 0;
     if (commit && gesture.axis === "x" && (Math.abs(gesture.dx) > el.offsetWidth * .3 || Math.abs(speed) > .4)) dismiss(gesture.dx || Math.sign(speed), 0);
     else if (commit && gesture.axis === "y" && (gesture.dy > 28 || speed > .3)) dismiss(0, gesture.dy);
