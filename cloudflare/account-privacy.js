@@ -42,12 +42,10 @@ export function privacyPrompt(env, chatId, lang, command) {
   const copy = legalWords(lang);
   const origin = env.WORKER_PUBLIC_ORIGIN?.replace(/\/$/u, "");
   const policy = origin && origin.startsWith("https://") ? `${origin}/app/?policy=1&lang=${lang}` : null;
-  const college = collegeScheduleUrl(env);
   return response("sendMessage", { chat_id: chatId, text: [copy.about, "", ...copy.consent].join("\n"), disable_notification: true,
     reply_markup: { inline_keyboard: [
       ...(policy ? [[{ text: copy.privacy.title, url: policy }]] : []),
-      [{ text: copy.agree, callback_data: `privacy:agree:${privacyVersion}:${command}` }],
-      ...(college ? [[{ text: copy.college, url: college }]] : []),
+      [{ text: copy.agree, callback_data: `privacy:agree:${privacyVersion}:${command}`, style: "primary" }],
     ] } });
 }
 

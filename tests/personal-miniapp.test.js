@@ -80,7 +80,10 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(await db.prepare("SELECT 1 FROM privacy_accounts WHERE user_id=?").bind(owner).first(), null);
     const prompt = await webhook({ update_id: 1, message: data(owner, "/start") }).then(r => r.json());
     assert.equal(prompt.method, "sendMessage");
-    assert.equal(prompt.reply_markup.inline_keyboard[1][0].callback_data, `privacy:agree:${privacyVersion}:start`);
+    assert.deepEqual(prompt.reply_markup.inline_keyboard, [
+      [{ text: "Политика", url: "https://example.invalid/app/?policy=1&lang=ru" }],
+      [{ text: "Согласен", callback_data: `privacy:agree:${privacyVersion}:start`, style: "primary" }],
+    ]);
     assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(owner).first(), null);
     assert.equal((await app("consent", { version: 5 })).status, 409);
     assert.equal((await app("consent", { version: choice.version })).status, 200);
