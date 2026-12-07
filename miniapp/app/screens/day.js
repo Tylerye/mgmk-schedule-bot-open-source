@@ -121,13 +121,10 @@ function LessonTime(event) {
   return when;
 }
 
-function StatusDay([first, ...rest]) {
-  const card = make("section", null, "status-day"), mark = make("div", null, "status-mark");
-  const text = make("div", null, "status-text");
-  mark.append(icon("gear"));
-  text.append(make("strong", first), make("small", words().allDay),
-    ...rest.map(note => make("p", note, "status-note")));
-  card.append(mark, text);
+function NoteRow([first, ...rest]) {
+  const card = make("article", null, "lesson lesson-note"), body = make("div", null, "lesson-body");
+  body.append(make("strong", first, "subject"), ...rest.map(note => make("p", note, "meta")));
+  card.append(body);
   return card;
 }
 // A full-width bar in the text column of the class, so it lines up with the
@@ -227,8 +224,7 @@ function WeekStrip(date, select, map) {
 function dayList(item, tasks, group, changed, view) {
   const w = words(), box = make("div", null, "day-list");
   if (!item.events.length && item.notes?.length && !item.degraded) {
-    box.classList.add("status-list");
-    box.append(StatusDay(item.notes));
+    box.append(NoteRow(item.notes));
     return box;
   }
   const note = dayBanner(item);
@@ -272,7 +268,15 @@ function demoDays(date, time) {
   ].filter(event => event.end > 0 && (event.type === "lunch" ? event.end <= 1440 : event.start < 1440))
     .map(event => ({ ...(event.type === "lesson" ? { room: "301", teacher: w.demoMeta, variants: [] } : {}), ...event,
       start: clockOf(Math.max(0, event.start)), end: clockOf(Math.min(1440, event.end)) }));
-  return [{ date, source: "demo", events }, { date: practice, source: "demo", events: [], notes: [w.demoPractice] }];
+  const weekday = noon(practice).getUTCDay();
+  const bells = [["08:15", "09:00"], ["09:10", "09:55"],
+    weekday === 6 ? ["10:15", "11:00"] : ["10:05", "10:50"],
+    weekday === 4 ? ["11:40", "12:25"] : ["11:10", "11:55"]];
+  const practiceEvents = bells.map(([start, end], index) => ({
+    type: "lesson", number: index + 1, start, end, subject: w.demoPractice,
+    room: w.demoWorkshop, teacher: w.demoMeta, variants: [],
+  }));
+  return [{ date, source: "demo", events }, { date: practice, source: "demo", events: practiceEvents }];
 }
 
 function Count(text, duration) {

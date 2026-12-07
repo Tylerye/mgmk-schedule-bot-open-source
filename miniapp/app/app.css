@@ -292,15 +292,7 @@ textarea:focus { border-color:var(--accent); outline:none }
 .when time { font-size:14px; font-weight:650; color:var(--ink-2) }
 .lesson.active .num { color:var(--link) }
 .day-list > .empty { background:var(--surface); border-radius:18px }
-.status-list { display:block }
-.status-day { display:flex; align-items:center; gap:var(--s4); padding:var(--s5) var(--s4); border-radius:22px; border:1.5px solid transparent;
-  background:linear-gradient(var(--surface),var(--surface)) padding-box,var(--amber) border-box }
-.status-mark { display:grid; place-items:center; flex:none; width:52px; height:52px; border-radius:16px; background:var(--amber); color:var(--on-accent) }
-.status-mark .icon { width:28px; height:28px; stroke-width:1.8 }
-.status-text { display:grid; gap:2px; min-width:0 }
-.status-text strong { font-size:19px; font-weight:800; line-height:1.2; letter-spacing:-.015em; overflow-wrap:anywhere }
-.status-text small { color:var(--link); font-weight:700 }
-.status-note { margin-top:var(--s1); color:var(--hint); font-size:14px }
+.lesson.lesson-note { grid-template-columns:minmax(0,1fr); padding-inline:var(--s4) }
 
 /* Study */
 .task-groups > .section-title:first-child { margin-top:var(--s3) }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
+import bells from "../config/bells.json" with { type: "json" };
 
 class Element {
   constructor(tagName) {
@@ -52,17 +53,34 @@ const byClass = (node, name) => node.findAll(element => element.className?.split
 const lesson = (number, start, end, subject = "Физика") => ({ type: "lesson", number, start, end, subject, variants: [] });
 const day = (date, events = [], extra = {}) => ({ date, source: "pdf", events, ...extra });
 
-test("all-day notes use the status card and degraded notes keep the warning", () => {
+test("days with only notes use a lesson-style card and degraded notes keep the warning", () => {
   const date = "2026-12-07";
   const practice = day(date, [], { notes: ["Производственное обучение", "По подгруппам"] });
   const render = item => DayPager([item], { date }, {});
   const card = render(practice);
-  assert.equal(byClass(card, "status-day").length, 1);
-  assert.match(byClass(card, "status-day")[0].text, /Производственное обучениеВесь деньПо подгруппам/u);
+  const rows = byClass(card, "lesson");
+  assert.equal(rows.length, 1);
+  assert.equal(byClass(rows[0], "subject")[0].text, "Производственное обучение");
+  assert.deepEqual(byClass(rows[0], "meta").map(note => note.text), ["По подгруппам"]);
+  assert.equal(byClass(rows[0], "when").length, 0);
+  assert.doesNotMatch(card.text, /Весь день|Пар нет/u);
   assert.equal(byClass(card, "banner").length + byClass(card, "empty").length, 0);
   const degraded = render({ ...practice, degraded: true, pdfUrl: "https://example.invalid/day.pdf" });
-  assert.equal(byClass(degraded, "status-day").length, 0);
+  assert.equal(byClass(degraded, "lesson").length, 0);
   assert.equal(byClass(degraded, "banner").length, 1);
+});
+
+test("published practice uses the same current lesson card and metadata as other pairs", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T06:25:00Z") });
+  const date = "2026-12-07";
+  const event = { ...lesson(2, "09:10", "09:55", "Производственное обучение"), room: "305", teacher: "Иванов ИИ" };
+  state.data = { group: { id: "8СА" }, homework: [] };
+  state.lang = "ru";
+  const view = DayPager([day(date, [event])], { date }, { own: true });
+  const active = byClass(view, "active")[0];
+  assert.equal(String(active.dataset.lesson), "2");
+  assert.match(active.text, /209:1009:55Производственное обучениекаб\. 305 · Иванов И\.И\./u);
+  assert.match(byClass(view, "now")[0].text, /Производственное обучение/u);
 });
 
 test("lesson and combined slot display only positive pair numbers", () => {
@@ -112,7 +130,19 @@ test("demo lessons and practice are local, roll over and restore the original ti
   assert.match(byClass(view, "now-next")[0].text, /История Беларуси/u);
   t.mock.timers.setTime(Date.parse("2026-12-05T06:45:00Z"));
   assert.equal(byClass(byClass(render(), "active")[0], "when")[0].children[1].text, "09:45");
-  assert.match(DayPager(days, { date: monday }, { own: true, demo: true }).text, /Производственное обучение/u);
+  for (const [today, tomorrow, weekday] of [
+    ["2026-12-05", monday, "monday"], ["2026-12-09", "2026-12-10", "thursday"], ["2026-12-11", "2026-12-12", "saturday"],
+  ]) {
+    t.mock.timers.setTime(Date.parse(today + "T06:45:00Z"));
+    const practice = DayPager(days, { date: tomorrow }, { own: true, demo: true });
+    const rows = byClass(practice, "lesson");
+    const expected = bells[weekday].filter(event => event.type === "lesson").slice(0, 4);
+    assert.deepEqual(rows.map(row => byClass(row, "when")[0].children.map(child => child.text)),
+      expected.map(({ number, start, end }) => [String(number), start, end]));
+    assert.ok(rows.every(row => byClass(row, "subject")[0].text === "Производственное обучение"
+      && byClass(row, "meta")[0].text === "каб. мастерская · проверка"));
+  }
+  t.mock.timers.setTime(Date.parse("2026-12-05T06:45:00Z"));
   assert.doesNotMatch(DayPager(days, { date }, { own: true, heading: "8Са" }).text, /Технология машиностроения/u);
   assert.equal(toggleDemo(), false);
   view = render();
