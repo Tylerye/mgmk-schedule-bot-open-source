@@ -19,7 +19,7 @@ import { directoryView } from "../src/personal/miniapp-directory.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
 import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
-import { accountPrivacy, deleteAccount, privacyAccountStatement } from "../src/personal/privacy.js";
+import { accountPrivacy, deleteAccount, deletionState, privacyAccountStatement } from "../src/personal/privacy.js";
 import { maintainPersonalRecords } from "../src/personal/retention.js";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -259,19 +259,26 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const paused = env.PERSONAL_DELIVERY_ENABLED === "false";
-    if (paused && (path.startsWith("/tick") || path.startsWith("/delivery/") || path.startsWith('/due/') || /^\/inbox\/-?\d+$/u.test(path))) {
+    if (paused && path !== "/tick/privacy" && (path.startsWith("/tick") || path.startsWith("/delivery/") || path.startsWith('/due/') || /^\/inbox\/-?\d+$/u.test(path))) {
       return json({ ok: true, paused: true, pending: false });
     }
     const store = new PersonalStore(env.DB, env);
     const now = new Date();
     let started = false;
     try {
-      if (path === "/privacy/entry" || path === "/privacy/delete") {
-        const { userId, channel, entry, accept, legacy, lang: requestedLang } = await readJson(request, 512);
+      if (path === "/privacy/entry" || path === "/privacy/delete" || path === "/privacy/delete-status") {
+        const { userId, channel, entry, accept, legacy, lang: requestedLang, messageId } = await readJson(request, 512);
         if (!Number.isSafeInteger(userId) || userId <= 0) return json({ ok: false }, 400);
+        if (path === "/privacy/delete-status") return json(await deletionState(store, userId));
         if (path === "/privacy/delete") {
-          const deleted = await deleteAccount(store, userId, now.getTime(), id => eraseMainAccount(env, id), Number(env.ADMIN_USER_ID));
-          return json({ deleted }, deleted ? 200 : 202);
+          if ((await deletionState(store, userId)).missing) return json({ deleted: true, missing: true });
+          if (messageId != null && (!Number.isSafeInteger(messageId) || messageId <= 0)) return json({ ok: false }, 400);
+          const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
+          if (budget.mode === "stopped") return json({ ok: false }, 503);
+          const notice = messageId || channel === "app" ? { messageId, lang: requestedLang === "en" ? "en" : "ru" } : null;
+          const bot = new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 2000 });
+          const result = await deleteAccount(store, userId, now.getTime(), id => eraseMainAccount(env, id), Number(env.ADMIN_USER_ID), { bot, notice });
+          return json({ ...result, deleted: result.deleted || Boolean(result.missing) }, result.deleted || result.missing ? 200 : 202);
         }
         // The account read is reused by accountPrivacy: one D1 round trip.
         await store.prefetch([privacyAccountStatement(userId)].concat([["SELECT language FROM users WHERE user_id=?", userId]]));
@@ -285,8 +292,9 @@ export default {
         if (!pending) return json({ ok: true, idle: true });
         const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
         if (budget.mode === "stopped") return json({ ok: true, paused: true });
-        const deleted = await deleteAccount(store, pending.user_id, now.getTime(), id => eraseMainAccount(env, id), Number(env.ADMIN_USER_ID));
-        return json({ ok: true, deleted });
+        const bot = new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 2000 });
+        const result = await deleteAccount(store, pending.user_id, now.getTime(), id => eraseMainAccount(env, id), Number(env.ADMIN_USER_ID), { bot });
+        return json({ ok: true, ...result });
       }
       if (path === "/tick/retention" && env.PERSONAL_PRIVACY_V28 === "true") {
         const budget = await store.budget(now, 1, { lane: "background" }); started = true;
@@ -642,7 +650,7 @@ export default {
   },
   async scheduled(controller, env, context) {
     const tick = new Date(controller.scheduledTime ?? Date.now());
-    if (env.PERSONAL_PRIVACY_V28 === "true" && tick.getUTCMinutes() % 5 === 0)
+    if (env.PERSONAL_PRIVACY_V28 === "true")
       context.waitUntil(internal(env, "/tick/privacy").catch(() => {
         console.warn(JSON.stringify({ event: "personal_privacy_deletion_deferred" }));
       }));

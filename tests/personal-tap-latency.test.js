@@ -52,6 +52,53 @@ test("workerd measures a real webhook acknowledgement and precise Personal compl
   } finally { await bench.dispose(); }
 });
 
+test("workerd erases a 15,000-row inbox in three invocations and reports progress and completion", async () => {
+  const bench = await makeTapBench({ d1Ms: 60, telegramMs: 80 });
+  const { db } = bench;
+  const chat = { id: 100, type: "private" }, from = { id: 100 };
+  const command = (update_id, text) => bench.webhook({ update_id, message: { chat, from, text } }).then(r => r.json());
+  const confirm = update_id => bench.webhook({ update_id, callback_query: {
+    id: String(update_id), from, message: { message_id: 77, chat }, data: "privacy:delete",
+  } }).then(r => r.json());
+  const progress = () => db.prepare("SELECT main_erased,inbox_cursor FROM privacy_accounts WHERE user_id=100").first();
+  try {
+    await db.prepare("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<15000) "
+      + "INSERT INTO inbox(update_id,user_id,payload,status,received_at) "
+      + "SELECT n-7501,CASE WHEN n%100=0 THEN 100 ELSE 101 END,'{}','done',? FROM seq").bind(Date.now()).run();
+    assert.equal((await command(16000, "/delete")).reply_markup.inline_keyboard[0][0].callback_data, "privacy:delete");
+    await bench.stats(true);
+    const started = performance.now();
+    assert.deepEqual(await confirm(16001), { method: "answerCallbackQuery", callback_query_id: "16001" });
+    const initialMs = Math.round(performance.now() - started);
+    assert.equal((await progress()).main_erased, 1);
+    assert.ok((await progress()).inbox_cursor > -6500);
+    const during = await command(16002, "/start");
+    assert.match(during.text, /Удаляю твои данные/u);
+    assert.deepEqual((await bench.tap(16003, "today")).response, { method: "answerCallbackQuery", callback_query_id: "16003" });
+    assert.equal(await db.prepare("SELECT 1 FROM inbox WHERE update_id=16003").first(), null);
+    const tickTimes = [];
+    for (let tick = 0; tick < 2; tick++) {
+      const at = performance.now();
+      const result = await (await bench.personalPost("/tick/privacy")).json();
+      tickTimes.push(Math.round(performance.now() - at));
+      assert.equal(result.deleted, tick === 1);
+    }
+    assert.equal(await progress(), null);
+    assert.equal(await db.prepare("SELECT COUNT(*) AS remaining FROM inbox").first("remaining"), 14850);
+    assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key='delete-notice:100'").first(), null);
+    assert.deepEqual(bench.telegram.map(call => [call.method, call.messageId]), [["editMessageText", 77], ["editMessageText", 77]]);
+    const beforeRepeat = await bench.stats(false);
+    assert.equal((await command(16004, "/delete")).text, "Данных для удаления нет");
+    assert.equal((await confirm(16005)).text, "Данных для удаления нет");
+    assert.equal(await progress(), null);
+    const afterRepeat = await bench.stats(false);
+    assert.equal(afterRepeat.personal.written, beforeRepeat.personal.written);
+    assert.ok(afterRepeat.personal.read - beforeRepeat.personal.read < 10);
+    console.log("Privacy erasure workerd:", { initialMs, tickTimes, rowsRead: beforeRepeat.personal.read,
+      rowsWritten: beforeRepeat.personal.written });
+  } finally { await bench.dispose(); }
+});
+
 for (const fault of ["429", "network"]) {
   test(`workerd durably queues an inline edit after ${fault} and retries the same message`, async () => {
     const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
@@ -99,7 +146,7 @@ test("workerd defers callback privacy without changing entry, teacher routing or
     assert.equal((await account(101)).consent_version, privacyVersion);
     const deletion = await (await message(23, 101, "/delete")).json();
     assert.equal(deletion.reply_markup.inline_keyboard[0][0].callback_data, "privacy:delete");
-    assert.equal((await (await callback(24, 101, "privacy:delete")).json()).method, "editMessageText");
+    assert.equal((await (await callback(24, 101, "privacy:delete")).json()).method, "answerCallbackQuery");
     assert.equal(await account(101), null);
 
     await db.prepare("DELETE FROM privacy_accounts WHERE user_id=100").run();
@@ -116,7 +163,8 @@ test("workerd defers callback privacy without changing entry, teacher routing or
     await bench.drain();
     assert.ok((await account(100)).last_active_at >= first.last_active_at);
     await db.prepare("UPDATE privacy_accounts SET deleting=1 WHERE user_id=100").run();
-    assert.deepEqual((await bench.tap(28, "today")).response, { ok: true });
+    assert.deepEqual((await bench.tap(28, "today")).response, { method: "answerCallbackQuery",
+      callback_query_id: "28", text: "Удаляю твои данные, пару минут" });
     assert.equal(await db.prepare("SELECT 1 FROM inbox WHERE update_id=28").first(), null);
 
     await mainDb.prepare("INSERT INTO teacher_users(teacher_id,user_id,enrolled_at) VALUES('fixture',102,'2026-12-07')").run();

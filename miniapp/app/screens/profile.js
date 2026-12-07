@@ -65,11 +65,17 @@ function settingsScreen(parent) {
   }
 }
 
-// The author's @username in a line opens the chat with them.
-function DocLine(line) {
-  const p = make("p", null, "doc-line"), mention = "@" + AUTHOR_CONTACT, at = line.indexOf(mention);
-  if (at < 0) { p.textContent = line; return p; }
-  p.append(line.slice(0, at), button(mention, "inline-link", writeAuthor), line.slice(at + mention.length));
+function withMention(parent, text) {
+  const mention = "@" + AUTHOR_CONTACT, at = text.indexOf(mention);
+  if (at < 0) parent.append(text);
+  else parent.append(text.slice(0, at), button(mention, "inline-link", writeAuthor), text.slice(at + mention.length));
+  return parent;
+}
+// "What — why": the what reads first, the why is a quiet second line.
+function DocLine(line, split = false) {
+  const p = make("p", null, "doc-line"), dash = split ? line.indexOf(" — ") : -1;
+  if (dash < 0) return withMention(p, line);
+  p.append(withMention(make("b"), line.slice(0, dash)), withMention(make("small"), line.slice(dash + 3)));
   return p;
 }
 
@@ -78,13 +84,22 @@ function legalScreen(parent, kind) {
   renderLegal(parent, kind);
 }
 
+const legalIcons = { privacy: ["data", "globe", "trash"], terms: ["doc"] };
 export function renderLegal(parent, kind) {
-  const text = legal(state.lang, kind);
-  parent.append(LargeTitle(text.title, null, text.updated));
-  for (const [heading, lines] of text.sections) {
-    if (heading) parent.append(SectionHeader(heading));
-    parent.append(Card(...lines.map(DocLine)));
-  }
+  const text = legal(state.lang, kind), mark = make("div", null, "legal-mark");
+  mark.append(icon(kind === "privacy" ? "shield" : "doc"));
+  parent.append(mark, LargeTitle(text.title, null, text.updated));
+  text.sections.forEach(([heading, lines], index) => {
+    if (heading) {
+      const title = SectionHeader(heading);
+      title.classList.add("legal-title");
+      title.prepend(icon(legalIcons[kind]?.[index] ?? "doc", "icon section-icon"));
+      parent.append(title);
+    }
+    const card = Card(...lines.map(line => DocLine(line, kind === "privacy")));
+    card.classList.add("legal-card");
+    parent.append(card);
+  });
 }
 
 // Five taps on the footnote switch the owner's local test schedule.

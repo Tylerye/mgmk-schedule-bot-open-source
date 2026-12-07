@@ -1,4 +1,5 @@
-import { rowidStart, walkRows } from "../rowid-retention.js";
+import { rowidCandidates, rowidDeletion, rowidStart } from "../rowid-retention.js";
+import { isMessageNotModified, isMessageUneditable } from "../telegram.js";
 
 export const privacyVersion = 2;
 const DAY = 86_400_000;
@@ -61,42 +62,133 @@ export function purgeAccountStatements(id) {
 
 export const eraseBatchSize = 64;
 
-export async function deleteAccount(store, id, now, deleteMain, ownerId) {
+const accountExists = "EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=?) OR EXISTS(SELECT 1 FROM users WHERE user_id=?)";
+const noticeKey = id => `delete-notice:${id}`;
+const scanPage = 1024, scanPages = 8, scanMs = 2500, deleteLimit = 384;
+
+export async function deletionState(store, id) {
+  const row = await store.first("SELECT (" + accountExists + ") AS present,"
+    + " (SELECT deleting FROM privacy_accounts WHERE user_id=?) AS deleting", id, id, id);
+  return { missing: !row.present, deleting: Boolean(row.deleting) };
+}
+
+async function sweepInbox(store, id, cursor) {
+  const target = { table: "inbox", where: "user_id=?", args: [id] };
+  const deadline = Date.now() + scanMs;
+  let exhausted = false;
+  let limit = 256;
+  const selected = [];
+  for (let page = 0; page < scanPages && !exhausted; page++) {
+    const rows = await store.all(...rowidCandidates(target, cursor, limit));
+    const matches = rows.filter(row => row.eligible);
+    const remaining = deleteLimit - selected.length;
+    selected.push(...matches.slice(0, remaining).map(row => row.position));
+    const cut = matches.length > remaining;
+    cursor = cut ? selected.at(-1) : rows.at(-1)?.position ?? cursor;
+    exhausted = !cut && rows.length < limit;
+    if (selected.length >= deleteLimit || Date.now() >= deadline) break;
+    // Narrow the next read once there are many hits, without shrinking pages
+    // in the usual case where almost all inbox rows belong to other users.
+    limit = matches.length > eraseBatchSize ? Math.min(256, deleteLimit - selected.length) : scanPage;
+  }
+  const statements = [];
+  for (let i = 0; i < selected.length; i += eraseBatchSize)
+    statements.push(rowidDeletion(target, selected.slice(i, i + eraseBatchSize)));
+  await store.batch([...statements, ["UPDATE privacy_accounts SET inbox_cursor=?,inbox_swept=? WHERE user_id=?",
+    cursor, Number(exhausted), id]]);
+  return exhausted;
+}
+
+async function finishNotice(store, id, bot, notice, now) {
+  if (!bot || !notice || notice.sending) return true;
+  if (notice.retryAt > now) return false;
+  const key = noticeKey(id);
+  const text = notice.lang === "en" ? "Your data was deleted. Open the Mini App to clear its cache on this phone"
+    : "Твои данные удалены. Открой Mini App, чтобы очистить кеш на этом телефоне";
+  const retry = async error => {
+    const attempts = (notice.attempts ?? 0) + 1;
+    if (attempts >= 3) return true;
+    const after = Math.max(1, Number(error.parameters?.retry_after) || 30);
+    await store.setSetting(key, { ...notice, attempts, retryAt: Date.now() + after * 1000 });
+    return false;
+  };
+  if (notice.messageId) {
+    try {
+      await bot.call("editMessageText", { chat_id: id, message_id: notice.messageId, text });
+      return true;
+    } catch (error) {
+      if (error.errorCode === 403 || isMessageNotModified(error)) return true;
+      if (!isMessageUneditable(error)) return retry(error);
+    }
+    notice = { ...notice, messageId: null };
+  }
+  // An ambiguous send may have reached Telegram. Record the attempt first,
+  // and only retry when Telegram explicitly rejected it with a rate limit.
+  await store.setSetting(key, { ...notice, sending: true });
+  try { await bot.call("sendMessage", { chat_id: id, text }); }
+  catch (error) {
+    if (error.errorCode === 429 && error.apiRejected) return retry(error);
+  }
+  return true;
+}
+
+async function erasePersonalRows(store, id, now, ownerId, progress) {
+  // Let a previously admitted upload finish before dropping its reservation.
+  // No new upload can reserve a slot after the deletion marker is written.
+  if (await store.first("SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>? LIMIT 1",
+    id, now - 120000)) return false;
+  const targets = accountRows(id, ownerId);
+  const batch = targets.map(([table, where, ...params]) =>
+    [`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${where} LIMIT ${eraseBatchSize})`, ...params]);
+  // Keep requests small enough for D1 even for accounts with old histories.
+  await store.batch(batch);
+  if (!progress?.inbox_swept && !await sweepInbox(store, id, progress?.inbox_cursor ?? rowidStart)) return false;
+  const exists = targets.map(([table, where]) => `EXISTS(SELECT 1 FROM ${table} WHERE ${where})`).join(" OR ");
+  return !await store.first("SELECT 1 WHERE " + exists, ...targets.flatMap(target => target.slice(2)));
+}
+
+export async function deleteAccount(store, id, now, deleteMain, ownerId, { notice, bot } = {}) {
   let deleted = false;
-  await store.lock(id, now, async (_token, _work, complete) => {
+  const acquired = await store.lock(id, now, async (_token, _work, complete) => {
+    const progress = await store.first("SELECT deleting,main_erased,inbox_cursor,inbox_swept FROM privacy_accounts WHERE user_id=?", id);
+    const key = noticeKey(id);
+    let delivery = await store.setting(key);
+    const legacyNotice = bot && progress?.deleting && !delivery && !notice
+      ? { lang: (await store.first("SELECT language FROM users WHERE user_id=?", id))?.language } : null;
+    const newNotice = !delivery && (notice || legacyNotice);
     // Keep a retryable marker if either database is temporarily unavailable.
     // While present it also rejects new consent and data-bearing requests.
-    await store.batch([
+    const mark = progress?.deleting ? [] : [
       ["INSERT INTO privacy_accounts(user_id,last_active_at,deleting) VALUES(?,?,1) "
         + "ON CONFLICT(user_id) DO UPDATE SET deleting=1 WHERE deleting=0", id, now],
       ["UPDATE users SET paused=1,blocked=1,next_due=NULL WHERE user_id=? AND blocked=0", id],
-    ]);
-    const progress = await store.first("SELECT main_erased,inbox_cursor,inbox_swept FROM privacy_accounts WHERE user_id=?", id);
-    if (!progress?.main_erased) {
-      await deleteMain(id);
-      await store.run("UPDATE privacy_accounts SET main_erased=1 WHERE user_id=?", id);
+    ];
+    if (newNotice) {
+      delivery = newNotice;
+      mark.push(store.settingStatement(key, delivery));
     }
-    // Let a previously admitted upload finish before dropping its reservation.
-    // No new upload can reserve a slot after the deletion marker is written.
-    if (await store.first("SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>? LIMIT 1",
-      id, now - 120000)) return;
-    const targets = accountRows(id, ownerId);
-    const found = targets.map(([table, where, ...params]) => [`SELECT 1 FROM ${table} WHERE ${where} LIMIT 1`, ...params]);
-    const batch = targets.map(([table, where, ...params]) =>
-      [`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${where} LIMIT ${eraseBatchSize})`, ...params]);
-    // Keep requests small enough for D1 even for accounts with old histories.
-    await store.batch(batch);
-    if (!progress?.inbox_swept) {
-      const erased = await walkRows({ all: store.all.bind(store), run: store.run.bind(store) },
-        { table: "inbox", where: "user_id=?", args: [id] },
-        { cursor: progress?.inbox_cursor ?? rowidStart, scanLimit: 256, deleteLimit: eraseBatchSize });
-      await store.run("UPDATE privacy_accounts SET inbox_cursor=?,inbox_swept=? WHERE user_id=?",
-        erased.next, Number(erased.exhausted), id);
-      if (!erased.exhausted) return;
+    await store.batch(mark);
+    let erased = false;
+    try {
+      if (!progress?.main_erased) {
+        await deleteMain(id);
+        await store.run("UPDATE privacy_accounts SET main_erased=1 WHERE user_id=?", id);
+      }
+      erased = await erasePersonalRows(store, id, now, ownerId, progress);
+    } finally {
+      if (!erased && newNotice?.messageId && bot) {
+        const text = delivery.lang === "en" ? "I’m deleting your data. This should take a couple of minutes. I’ll let you know when it’s done"
+          : "Удаляю данные. Это займет пару минут, я напишу, когда закончу";
+        try { await bot.call("editMessageText", { chat_id: id, message_id: delivery.messageId, text }); }
+        catch { /* The completion edit or fallback will report the outcome. */ }
+      }
     }
-    if ((await store.batch(found)).some(result => result.results.length)) return;
-    await complete(profileRows(id));
-    deleted = true;
-  });
-  return deleted;
+    if (erased) {
+      await store.run("DELETE FROM users WHERE user_id=?", id);
+      if (!await finishNotice(store, id, bot, delivery, now)) return;
+      await complete([...profileRows(id).slice(1), ["DELETE FROM settings WHERE key=?", key]]);
+      deleted = true;
+    }
+  }, { admit: [accountExists, id, id] });
+  return acquired ? { deleted } : { deleted: false, busy: true, ...await deletionState(store, id) };
 }

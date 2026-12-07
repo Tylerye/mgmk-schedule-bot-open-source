@@ -1,5 +1,6 @@
 import { collectPersonalUpdate } from "../src/personal/update.js";
 import { homeworkMediaAllowed } from "../src/personal/homework-media.js";
+import { deletionReply } from "./account-privacy.js";
 
 export function pilotAllowed(env, id) {
   if (env.PERSONAL_PUBLIC === "true" && Number.isSafeInteger(Number(id)) && Number(id)>0) return true;
@@ -27,7 +28,7 @@ export async function relayPersonalUpdate(env, update, teacherAccounts = [], { t
   if (!response.ok) return new Response(JSON.stringify({ ok: false, error: "personal inbox unavailable" }), { status: 503, headers: { "content-type": "application/json" } });
   if (deferPrivacy) {
     const result = await response.json();
-    if (result.privacy === "deleting") return Response.json({ ok: true });
+    if (result.privacy === "deleting") return deletionReply(update.callback_query, from);
     if (result.privacy === "entry") return Response.json({
       method: "answerCallbackQuery", callback_query_id: collected.callbackId,
       text: from.language_code?.startsWith("en") ? "Send /start first" : "Сначала отправь /start",

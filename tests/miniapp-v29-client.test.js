@@ -12,6 +12,7 @@ class Element {
     this.classList = { add: value => { this.className = ((this.className ?? "") + " " + value).trim(); }, toggle() {} };
   }
   append(...children) { this.children.push(...children); }
+  prepend(...children) { this.children.unshift(...children); }
   replaceChildren(...children) { this.children = children; }
   setAttribute(name, value) { this[name] = value; }
   addEventListener(name, callback) { this[name] = callback; }
@@ -37,18 +38,22 @@ const bundle = await build({
   stdin: { contents: `
     export {schedule} from "./miniapp/app/screens/schedule.js";
     export {DayPager} from "./miniapp/app/screens/day.js";
+    export {renderLegal} from "./miniapp/app/screens/profile.js";
+    export {AUTHOR_CONTACT} from "./miniapp/app/legal.js";
     export {state,toggleDemo} from "./miniapp/app/model.js";
   `, resolveDir: process.cwd() },
   bundle: true, write: false, format: "esm",
   plugins: [{ name: "day-renderer", setup(builder) {
-    builder.onResolve({ filter: /^(\.\.\/nav|\.\/study)\.js$/ }, args => ({ path: args.path, namespace: "stub" }));
+    builder.onResolve({ filter: /^(\.\.\/(nav|app)|\.\/(study|find))\.js$/ }, args => ({ path: args.path, namespace: "stub" }));
     builder.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: args.path === "./study.js"
       ? "export function openTask() {}"
-      : "export const lowMotion=()=>true; export function closeSheet() {} export function invalidateRoot() {} export function Sheet() {}",
+      : args.path === "./find.js" ? "export function groupPicker() {}"
+      : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {}"
+      : "export const lowMotion=()=>true; export function closeSheet() {} export function invalidateRoot() {} export function Sheet() {} export function back() {} export function push() {}",
     }));
   } }],
 });
-const { schedule, DayPager, state, toggleDemo } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const { schedule, DayPager, state, toggleDemo, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const byClass = (node, name) => node.findAll(element => element.className?.split(" ").includes(name));
 const lesson = (number, start, end, subject = "Физика") => ({ type: "lesson", number, start, end, subject, variants: [] });
 const day = (date, events = [], extra = {}) => ({ date, source: "pdf", events, ...extra });
@@ -77,10 +82,28 @@ test("published practice uses the same current lesson card and metadata as other
   state.data = { group: { id: "8СА" }, homework: [] };
   state.lang = "ru";
   const view = DayPager([day(date, [event])], { date }, { own: true });
+  assert.deepEqual(view.children, ["day-title", "week-strip", "now", "day-pager"].map(name => byClass(view, name)[0]));
   const active = byClass(view, "active")[0];
   assert.equal(String(active.dataset.lesson), "2");
   assert.match(active.text, /209:1009:55Производственное обучениекаб\. 305 · Иванов И\.И\./u);
   assert.match(byClass(view, "now")[0].text, /Производственное обучение/u);
+});
+
+test("legal cards split policy lines only and keep the author's Telegram button", () => {
+  state.lang = "ru";
+  const policy = new Element("fragment"), terms = new Element("fragment");
+  renderLegal(policy, "privacy");
+  renderLegal(terms, "terms");
+  const [first] = byClass(policy, "doc-line");
+  assert.deepEqual(first.children.map(child => [child.tagName, child.text]), [
+    ["b", "Telegram ID, группа, язык и настройки"], ["small", "для расписания и уведомлений"],
+  ]);
+  const contact = byClass(policy, "inline-link")[0];
+  assert.equal(contact.tagName, "button");
+  assert.equal(contact.text, "@" + AUTHOR_CONTACT);
+  const line = byClass(terms, "doc-line").at(-1);
+  assert.match(line.text, / — /u);
+  assert.deepEqual(line.findAll(el => el.tagName === "b" || el.tagName === "small"), []);
 });
 
 test("lesson and combined slot display only positive pair numbers", () => {

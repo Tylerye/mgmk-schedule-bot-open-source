@@ -87,7 +87,7 @@ async function handle(request, env, route, timing) {
   if (route === "delete") {
     const input = await readJson(request, 128);
     if (input.confirm !== true) return fail(400);
-    const outcome = await accountRequest(env, "delete", { userId: id });
+    const outcome = await accountRequest(env, "delete", { userId: id, channel: "app", lang: url.searchParams.get("lang") });
     return outcome ? Response.json({ deleted: outcome.deleted }, { status: outcome.deleted ? 200 : 202, headers: jsonHeaders }) : fail(503);
   }
   const account = async (entry, accept) => {

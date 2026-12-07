@@ -45,9 +45,15 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
   const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
     PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook",
     PERSONAL_PRIVACY_V28: "true", WORKER_PUBLIC_ORIGIN: "https://example.invalid", DRIVE_FOLDER_ID: "fixture_schedule_folder" };
+  const telegram = [];
+  const outboundService = async request => {
+    assert.equal(new URL(request.url).hostname, "api.telegram.org");
+    telegram.push({ method: new URL(request.url).pathname.split("/").at(-1), ...await request.json() });
+    return Response.json({ ok: true, result: true });
+  };
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...base, name: "main", script: mainScript, bindings, d1Databases: { DB: "legacy" }, serviceBindings: { PERSONAL: "personal" } },
-    { ...base, name: "personal", script: personalScript, bindings, d1Databases: { DB: "personal" }, serviceBindings: { SELF: "personal", LEGACY: "main" } },
+    { ...base, name: "personal", script: personalScript, bindings, outboundService, d1Databases: { DB: "personal" }, serviceBindings: { SELF: "personal", LEGACY: "main" } },
   ] }));
   try {
     const [main, personal, db, mainDb] = await Promise.all([mf.getWorker("main"), mf.getWorker("personal"), mf.getD1Database("DB", "personal"), mf.getD1Database("DB", "main")]);
@@ -103,7 +109,11 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(confirm.reply_markup.inline_keyboard[0][0].callback_data, "privacy:delete");
     const done = await webhook({ update_id: 3, callback_query: { id: "delete-test", from: { id: old },
       message: { message_id: 7, chat: chat(old) }, data: "privacy:delete" } }).then(r => r.json());
-    assert.equal(done.method, "editMessageText");
+    assert.equal(done.method, "answerCallbackQuery");
+    assert.equal(telegram[0].method, "sendMessage");
+    assert.equal(telegram.at(-1).method, "editMessageText");
+    assert.equal(telegram.at(-1).message_id, 7);
+    assert.match(telegram.at(-1).text, /Твои данные удалены/u);
     assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(old).first(), null);
   } finally { await mf.dispose(); }
 });

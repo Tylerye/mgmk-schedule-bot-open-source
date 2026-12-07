@@ -436,11 +436,20 @@ textarea:focus { border-color:var(--accent); outline:none }
   .week-strip { margin-inline:0 }
 }
 @media (min-width:960px) {
-  .screen { padding-inline:max(var(--s6),calc((100% - 1040px)/2)) }
-  .day-view { display:grid; grid-template-columns:minmax(300px,360px) minmax(0,1fr); grid-auto-rows:min-content; column-gap:var(--s6); align-content:start }
-  .day-view > :not(.day-pager) { grid-column:1 }
-  .day-view > .day-pager { grid-column:2; grid-row:1 / span 6 }
-  .week-strip { position:static }
+  /* One column, as on the phone, but wider: the title and the week share the
+     top row, "Now" is a wide ticket, the day's cards follow below. */
+  .screen { padding-inline:max(var(--s6),calc((100% - 820px)/2)) }
+  .day-view { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:var(--s5); row-gap:var(--s3); align-items:end; align-content:start }
+  .day-view > * { grid-column:1 / -1 }
+  .day-view > .day-title { grid-column:1; padding-bottom:var(--s2) }
+  .day-view > .week-strip { grid-column:2; width:400px; position:static; margin:0 }
+  .day-view > .day-pager { margin-top:var(--s1) }
+  /* The ticket lies flat: minutes on the left, the class on the right */
+  .now { grid-template-columns:minmax(170px,auto) minmax(0,1fr); column-gap:var(--s6); row-gap:2px; padding:var(--s5) var(--s6) }
+  .now > * { grid-column:1 / -1 }
+  .now-head { grid-column:1; grid-row:1 / span 2; align-self:center }
+  .now strong { grid-column:2; grid-row:1; margin-top:0; align-self:end; font-size:24px }
+  .now .meta { grid-column:2; grid-row:2; align-self:start }
 }
 @media (min-width:1100px) {
   :root { --rail:244px; --item:50px; --brand:84px }
@@ -454,3 +463,30 @@ textarea:focus { border-color:var(--accent); outline:none }
 }
 /* A mouse cannot swipe: the hint is for touch screens only */
 @media (hover:hover) and (pointer:fine) { .swipe-hint { display:none } }
+
+/* Policy and terms: an amber mark on top, each point with an amber dot,
+   "what" in bold and "why" as a quiet second line. */
+.legal-mark { display:grid; place-items:center; width:56px; height:56px; margin-top:var(--s3); border-radius:18px; background:var(--amber); color:var(--on-accent);
+  box-shadow:0 10px 26px -12px rgb(230 140 50 / .55) }
+.legal-mark .icon { width:30px; height:30px; stroke-width:1.7 }
+.legal-title { display:flex; align-items:center; gap:var(--s2); color:var(--link) }
+.legal-title .section-icon { width:18px; height:18px; stroke-width:2 }
+.legal-card .doc-line { position:relative; padding:var(--s3) 0 var(--s3) var(--s5); font-size:16px; line-height:1.4 }
+.legal-card .doc-line::before { content:""; position:absolute; left:3px; top:calc(var(--s3) + .55em); width:7px; height:7px; border-radius:50%; background:var(--amber) }
+.legal-card .doc-line b { display:block; font-weight:650 }
+.legal-card .doc-line small { display:block; margin-top:2px; color:var(--hint); font-size:14px; line-height:1.35 }
+
+/* Touch feedback: a tapped card or button gives a little under the finger.
+   Transform only; "Off" keeps the press without the motion. */
+.now,.chip,.day-cell,.primary,.secondary,.hw-link,.list-row,.task-open { transition:transform 160ms cubic-bezier(.2,.8,.25,1) }
+.now:active { transform:scale(.985) }
+.chip:active,.day-cell:active,.primary:active,.secondary:active,.hw-link:active { transform:scale(.96) }
+.list-row:active,.task-open:active { transform:scale(.99) }
+button:focus:not(:focus-visible) { outline:none }
+#island button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
+/* A mouse gets a hover, a finger does not */
+@media (hover:hover) and (pointer:fine) {
+  .chip,.day-cell:not([aria-pressed="true"]),.list-row,.task-open,.hw-link { cursor:pointer }
+  .chip:not(.on):hover,.day-cell:not([aria-pressed="true"]):hover { background:var(--raised) }
+  .list-row:hover .row-label { color:var(--link) }
+}

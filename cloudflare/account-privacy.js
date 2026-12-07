@@ -22,6 +22,21 @@ export async function accountRequest(env, action, input) {
 const response = (method, fields) => Response.json({ method, ...fields });
 const failed = () => Response.json({ ok: false }, { status: 503 });
 const readLanguage = user => user?.language_code?.startsWith("en") ? "en" : "ru";
+const deletionReplies = new Map();
+const empty = () => Response.json({ ok: true });
+
+export function deletionReply(callback, from, now = Date.now()) {
+  const previous = deletionReplies.get(from.id);
+  if (previous != null && now - previous < 60000) {
+    return callback ? response("answerCallbackQuery", { callback_query_id: callback.id }) : empty();
+  }
+  deletionReplies.delete(from.id);
+  if (deletionReplies.size >= 1024) deletionReplies.delete(deletionReplies.keys().next().value);
+  deletionReplies.set(from.id, now);
+  const text = readLanguage(from) === "en" ? "I’m deleting your data. Give me a couple of minutes" : "Удаляю твои данные, пару минут";
+  return callback ? response("answerCallbackQuery", { callback_query_id: callback.id, text })
+    : response("sendMessage", { chat_id: from.id, text, disable_notification: true });
+}
 
 export function privacyPrompt(env, chatId, lang, command) {
   const copy = legalWords(lang);
@@ -46,16 +61,21 @@ export async function telegramPrivacy(env, update, { teacher: enrolled, deferCal
   const command = !callback && /^\/(start|student|app|delete|teacher)(?:@\w+)?(?:\s|$)/iu.exec(message.text ?? "")?.[1]?.toLowerCase();
   const consent = /^privacy:agree:(\d{1,5}):(start|student|app|teacher)$/u.exec(callback?.data ?? "");
   const deleteConfirmed = callback?.data === "privacy:delete";
-  if (command === "delete") return { stop: response("sendMessage", { chat_id: from.id,
-    text: en ? "Delete your profile, settings and homework? Messages from the bot will stop" : "Удалить профиль, настройки и ДЗ? Бот перестанет присылать сообщения",
-    reply_markup: { inline_keyboard: [[{ text: en ? "Delete my data" : "Удалить мои данные", callback_data: "privacy:delete" }]] } }) };
+  const missing = en ? "There’s no data to delete" : "Данных для удаления нет";
+  if (command === "delete") {
+    const status = await accountRequest(env, "delete-status", { userId: from.id });
+    if (!status) return { stop: failed() };
+    if (status.deleting) return { stop: deletionReply(null, from) };
+    const copy = legalWords(language);
+    return { stop: response("sendMessage", { chat_id: from.id, text: status.missing ? missing : copy.confirm,
+      ...(!status.missing && { reply_markup: { inline_keyboard: [[{ text: copy.remove, callback_data: "privacy:delete" }]] } }) }) };
+  }
   if (deleteConfirmed) {
-    const done = await accountRequest(env, "delete", { userId: from.id });
-    return { stop: done?.deleted ? response("editMessageText", { chat_id: from.id, message_id: message.message_id,
-      text: en ? "Your data was deleted. Open the Mini App to clear its cache on this phone" : "Твои данные удалены. Открой Mini App, чтобы очистить кеш на этом телефоне" })
-      : response("answerCallbackQuery", { callback_query_id: callback.id, show_alert: true,
-        text: done ? (en ? "Deletion is still in progress" : "Удаление данных еще идет")
-          : (en ? "Try deleting again in a minute" : "Попробуй удалить данные еще раз через минуту") }) };
+    const done = await accountRequest(env, "delete", { userId: from.id, messageId: message.message_id, lang: language });
+    if (done?.deleting) return { stop: deletionReply(callback, from) };
+    return { stop: response("answerCallbackQuery", { callback_query_id: callback.id,
+      ...(done?.missing ? { text: missing }
+        : !done || done.busy ? { text: en ? "Try deleting again in a minute" : "Попробуй удалить данные еще раз через минуту" } : {}) }) };
   }
   const action = collectPersonalUpdate(update, Number(env.BOT_TOKEN?.split(":", 1)[0]));
   const teacherButton = callback?.data?.startsWith("teacher:");
@@ -67,7 +87,7 @@ export async function telegramPrivacy(env, update, { teacher: enrolled, deferCal
   const status = await accountRequest(env, "entry", { userId: from.id, channel: "bot", entry,
     ...(consent && { accept: Number(consent[1]) }), legacy: teacher, lang: language });
   if (!status) return { stop: failed() };
-  if (status.deleting) return { stop: Response.json({ ok: true }) };
+  if (status.deleting) return { stop: deletionReply(callback, from) };
   const notice = status.prompt ? privacyPrompt(env, from.id, status.lang, command || "start") : null;
   if (!status.allowed) return { stop: notice ?? (callback
     ? response("answerCallbackQuery", { callback_query_id: callback.id, text: en ? "Send /start first" : "Сначала отправь /start" })

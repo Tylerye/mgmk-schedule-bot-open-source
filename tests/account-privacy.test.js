@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { accountPrivacy, deleteAccount, privacyVersion, purgeAccountStatements } from "../src/personal/privacy.js";
+import { accountPrivacy, deleteAccount, deletionState, privacyVersion, purgeAccountStatements } from "../src/personal/privacy.js";
+import { TelegramApiError } from "../src/telegram.js";
 import { dormantQuery, maintainPersonalRecords, retentionTargets } from "../src/personal/retention.js";
 import { rowidCandidates, rowidDeletion } from "../src/rowid-retention.js";
 import { personalFixture } from "./helpers/personal-fixture.js";
@@ -69,7 +70,7 @@ test("erasure progresses across signed inbox rowids without a user-wide index", 
       + "SELECT n,CASE WHEN n%3=0 THEN 201 ELSE 202 END,'{}','done',? FROM rows", now);
     let main = 0, deleted = false;
     for (let rounds = 0; rounds < 8 && !deleted; rounds++) {
-      deleted = await deleteAccount(store, 201, now, async () => { main++; });
+      ({ deleted } = await deleteAccount(store, 201, now, async () => { main++; }));
       if (!deleted) assert.equal((await store.user(201)).blocked, 1);
     }
     assert.equal(deleted, true);
@@ -90,11 +91,31 @@ test("a failed cross-database erase stops delivery and can be retried", async ()
     await assert.rejects(deleteAccount(store, 201, now, async () => { throw Error("service unavailable"); }), /service unavailable/);
     assert.equal((await store.user(201)).blocked, 1);
     assert.deepEqual(await accountPrivacy(store, 201, { now, channel: "app", accept: privacyVersion }), { allowed: false, deleting: true });
-    assert.equal(await deleteAccount(store, 201, now + 5, async id => assert.equal(id, 201)), true);
+    assert.deepEqual(await deleteAccount(store, 201, now + 5, async id => assert.equal(id, 201)), { deleted: true });
     assert.equal(await store.user(201), null);
     assert.equal(await store.setting("homework:201"), null);
     assert.equal(await store.setting("screen-v1:201:12"), null);
     assert.equal(await store.setting("screen-v1:202:12"), "another account");
     assert.equal(await store.first("SELECT 1 FROM locks WHERE user_id=201"), null);
+  } finally { close(); }
+});
+
+test("final notice falls back once when the original Telegram message is gone", async () => {
+  const { store, close } = await fixture();
+  const now = Date.now(), id = 201, calls = [];
+  const bot = { async call(method, body) {
+    calls.push({ method, ...body });
+    if (method === "editMessageText" && body.text.startsWith("Твои"))
+      throw new TelegramApiError(method, "message to edit not found", 400);
+    if (method === "sendMessage") throw new TelegramApiError(method, "network request failed");
+  } };
+  try {
+    await store.run("INSERT INTO users(user_id) VALUES(?)", id);
+    const erase = () => deleteAccount(store, id, now, async () => {}, null, { bot, notice: { messageId: 7 } });
+    assert.deepEqual(await erase(), { deleted: true });
+    assert.deepEqual(await deletionState(store, id), { missing: true, deleting: false });
+    assert.equal((await erase()).missing, true);
+    assert.equal(await store.setting(`delete-notice:${id}`), null);
+    assert.deepEqual(calls.map(call => [call.method, call.message_id]), [["editMessageText", 7], ["sendMessage", undefined]]);
   } finally { close(); }
 });
