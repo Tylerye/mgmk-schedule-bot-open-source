@@ -79,7 +79,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
   const { dateTitle } = await import(pathToFileURL(join(resolveDir, "src/schedule/format.js")));
   const { PersonalStore } = await import(pathToFileURL(join(resolveDir, "src/personal/store.js")));
   const telegram = [];
-  let origin = performance.now(), holdBackground;
+  let origin = performance.now(), holdBackground, nextEditError;
   const today = dateInTimezone(new Date(), "Europe/Minsk"), tomorrow = addDays(today, 1);
   const elapsed = () => Math.round(performance.now() - origin);
   const outboundService = async request => {
@@ -99,6 +99,12 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
     await wait(telegramMs);
     call.doneAt = elapsed();
     call.completedAt = Date.now();
+    if (method === "editMessageText" && body.message_id === 77 && nextEditError) {
+      const fault = nextEditError;
+      nextEditError = null;
+      if (fault === "network") return new Response("broken upstream", { status: 502 });
+      return Response.json({ ok: false, error_code: 429, parameters: { retry_after: 15 } }, { status: 429 });
+    }
     return Response.json({ ok: true, result: method === "sendMessage" ? { message_id: 700 } : true });
   };
   const shared = { PERSONAL_SHARED_SECRET: "bench-personal", ADMIN_USER_ID: "999", BOT_TOKEN: "123456:benchmark",
@@ -152,7 +158,8 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
     };
     const personalPost = path => personal.fetch("http://bench" + path, { method: "POST",
       headers: { authorization: "Bearer bench-personal" }, body: "{}" });
-    return { db, mainDb, stats, drain, tap, webhook, personalPost, today, tomorrow, telegram, dispose: () => mf.dispose(),
+    return { db, mainDb, stats, drain, tap, webhook, personalPost, today, tomorrow, telegram,
+      failNextEdit(reason) { nextEditError = reason; }, dispose: () => mf.dispose(),
       async measure(scenario) {
         await tap(1, scenario === "settings" ? "menu" : "settings");
         await drain();

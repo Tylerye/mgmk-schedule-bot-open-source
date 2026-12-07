@@ -46,26 +46,31 @@ function confirmedCardTheme(body, text, markup, result) {
   return sameEmojiIds(textIds, entities) && sameEmojiIds(buttonIds, buttonEmojiIds(result.reply_markup));
 }
 
-async function claimTelegramSlot(store, user, interval, now, clock) {
+async function claimTelegramSlot(store, user, interval, now, clock, deadline = Infinity) {
   const claimSql = "INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at "
     + "WHERE rate_gate.next_at<=? RETURNING next_at";
   let claimedAt;
   for (let attempt = 0; ; attempt++) {
     claimedAt = clock?.() ?? now;
     if (user.last_api_at + interval > claimedAt) return { retryAt: user.last_api_at + interval };
-    if (await store.first(claimSql, claimedAt + 84, claimedAt)) return { claimedAt };
+    if (await store.first(claimSql, claimedAt + 84, claimedAt)) {
+      const receivedAt = clock?.() ?? now;
+      return receivedAt > deadline ? { retryAt: Math.max(receivedAt, claimedAt + 84) } : { claimedAt };
+    }
     const retryAt = Math.max(claimedAt + 84, (await store.first("SELECT next_at FROM rate_gate WHERE key='telegram'")).next_at);
     const delay = retryAt - (clock?.() ?? now);
     // A neighboring lane can win the same short slot while D1 is busy.
     // Wait inside this invocation instead of rewriting the job and relaunching it.
-    if (!clock || attempt >= 2 || delay > 170) return { retryAt };
+    if (!clock || attempt >= 2 || delay > 170 || Math.max(retryAt, clock()) >= deadline) return { retryAt };
     await new Promise(resolve => setTimeout(resolve, Math.max(1, delay)));
   }
 }
 
 // Every send has a durable intent. If a process stops between intent and
 // receipt, the attempt remains uncertain and is never resent automatically.
-export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), { queuedEdit = false, strictTheme = false, checkCardTheme = false, clock } = {}) {
+export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), {
+  queuedEdit = false, strictTheme = false, checkCardTheme = false, clock, deferEditStamp,
+} = {}) {
   const id = `${user.user_id}:${key}`;
   const sendsMessage = sendMethods.includes(method);
   // Repeating an edit targets the same message. The job and screen hash are
@@ -80,10 +85,11 @@ export async function telegramOperation(store, client, user, key, method, body, 
   if (old?.status === "failed") return { failed: true, ...(old.result ? JSON.parse(old.result) : {}) };
   const command = method === "setMyCommands";
   const interval = command ? 0 : ["editMessageText", "answerCallbackQuery"].includes(method) ? 120 : 1050;
-  const slot = await claimTelegramSlot(store, user, interval, now, clock);
+  const slot = await claimTelegramSlot(store, user, interval, now, clock, deferEditStamp ? now + 170 : Infinity);
   if (slot.retryAt) return slot;
   const { claimedAt } = slot;
-  await store.batch([
+  if (deferEditStamp) deferEditStamp(claimedAt);
+  else await store.batch([
     ...(journal ? [["INSERT INTO operations(id,user_id,method,status,started_at) VALUES(?,?,?,'started',?) ON CONFLICT(id) DO UPDATE SET status='started',started_at=excluded.started_at", id, user.user_id, method, claimedAt]] : []),
     ...(command ? [] : [["UPDATE users SET last_api_at=? WHERE user_id=?", claimedAt, user.user_id]]),
   ]);
@@ -138,6 +144,15 @@ export async function telegramOperation(store, client, user, key, method, body, 
     if (journal) await store.run("UPDATE operations SET status=?,result=? WHERE id=?", permanent ? "failed" : "retry", JSON.stringify(failure), id);
     return permanent ? { failed: true, ...failure } : { retryAt: now + 5000 };
   }
+}
+
+export async function editInlineScreen(store, client, user, reply) {
+  let claimedAt;
+  const result = await telegramOperation(store, client, user, "", "editMessageText", {
+    chat_id: user.user_id, message_id: reply.editId, text: reply.text, parse_mode: "HTML",
+    disable_web_page_preview: true, disable_notification: true, reply_markup: reply.keyboard,
+  }, Date.now(), { queuedEdit: true, clock: Date.now, deferEditStamp: at => { claimedAt = at; } });
+  return { ...result, claimedAt };
 }
 
 function finishJobStatement(job, status = "done") {

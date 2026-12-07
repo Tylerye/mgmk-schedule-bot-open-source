@@ -150,7 +150,7 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     for(let i=0;i<60 && calls.length<12;i++) await new Promise(resolve=>setTimeout(resolve,50));
     assert.equal(calls.length,12);
     assert.match(calls[11].body.text,/Привет!/u);
-    assert.deepEqual(lanes.slice(menuLanes),['/delivery/100']);
+    assert.deepEqual(lanes.slice(menuLanes),[]);
     assert.equal((await db.prepare("SELECT status FROM jobs WHERE id='auto-owner'").first()).status,'pending');
     await db.prepare("UPDATE locks SET expires_at=? WHERE user_id=100").bind(Date.now()+240).run();
     assert.equal((await post({update_id:1001,userId:100,action:'settings',messageId:77,acknowledged:true})).status,200);

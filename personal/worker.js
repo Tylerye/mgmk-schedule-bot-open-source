@@ -1,5 +1,5 @@
 import { PersonalStore } from "../src/personal/store.js";
-import { earlierScreenReply, enqueuePersonalUpdate, isScheduleTap, processPersonalInbox, screenHandoffMs } from "../src/personal/inbox.js";
+import { earlierScreenReply, enqueuePersonalUpdate, isInlineNavigation, isScheduleTap, processPersonalInbox, screenHandoffMs } from "../src/personal/inbox.js";
 import { activeSourceStatus, beginDataset, stageSchedules, finishDataset, fanoutBatch, mergeCatalogObservations, MAX_STAGE_BYTES, MAX_STAGE_SCHEDULES } from "../src/personal/ingest.js";
 import { deliverUser, diagnosticText } from "../src/personal/delivery.js";
 import { TelegramClient } from "../src/telegram.js";
@@ -152,7 +152,7 @@ async function deliverInteractive(env, id) {
   }
 }
 
-async function processInboxRow(store, env, row, now) {
+async function processInboxRow(store, env, row, now, context) {
   const acquired = await processPersonalInbox(store, row, now, {
     ownerId: env.ADMIN_USER_ID,
     homeworkMedia: homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, row.user_id, env.ADMIN_USER_ID),
@@ -160,6 +160,8 @@ async function processInboxRow(store, env, row, now) {
     miniAppUrl: miniAppMenuUrl(env, row.user_id),
     syncCommands: true,
     brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
+    inlineClient: context && new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }),
+    onInbox: context && wakeAfterDelivery(env, context, row.user_id),
   });
   if (acquired?.earlier != null) return { ok:true, busy:true, earlier:acquired.earlier };
   return { ok: true, busy: acquired === false, delivery: Boolean(acquired?.delivery) };
@@ -195,9 +197,8 @@ function wakeAfterDelivery(env, context, userId) {
 
 async function processQueuedBotUpdate(store, env, context, update, now) {
   // Keep the existing short menu path but take it off the webhook response.
-  let processed = (update.action === "menu" || update.action === "settings" || update.action.startsWith("hw:showmedia:"))
-    && update.acknowledged === true
-    ? await processInboxRow(store, env, { update_id: update.update_id, user_id: update.userId, payload: JSON.stringify(update) }, now)
+  let processed = isInlineNavigation(update) || (update.action.startsWith("hw:showmedia:") && update.acknowledged === true)
+    ? await processInboxRow(store, env, { update_id: update.update_id, user_id: update.userId, payload: JSON.stringify(update) }, now, context)
     : await internal(env, `/inbox/${update.update_id}`);
   for (let i = 0; processed.earlier != null && i < 4; i++) {
     const older = await internal(env, `/inbox/${processed.earlier}`);
@@ -487,7 +488,7 @@ export default {
         return json({ ok: true, delivery: Boolean(result?.delivery),
           pending: Boolean(row && await store.first("SELECT 1 FROM inbox WHERE status='pending' LIMIT 1")) });
       } else if (inboxRow) {
-        return json(await processInboxRow(store, env, inboxRow, now));
+        return json(await processInboxRow(store, env, inboxRow, now, context));
       } else if (path === "/tick/fanout") {
         // One batch spans groups while fitting the existing D1 reservation.
         return json(await internal(env, '/fanout'));

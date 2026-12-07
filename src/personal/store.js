@@ -152,7 +152,7 @@ export class PersonalStore {
       + conflict.replace('revision=excluded.revision', 'revision=jobs.revision+1'), id, user.user_id, user.epoch, kind, date, priority, due, JSON.stringify(payload)];
   }
   async enqueue(user, kind, date, options) { return this.batch([this.jobStatement(user, kind, date, options)]); }
-  async lock(id, now, action, { deliveryMode, dueOnly = false, onInbox, admit } = {}) {
+  async lock(id, now, action, { deliveryMode, dueOnly = false, onInbox, admit, inboxWork } = {}) {
     const token = (onInbox ? "delivery:" : "") + crypto.randomUUID();
     const admission = dueOnly
       ? ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=?)", id, now]
@@ -163,7 +163,16 @@ export class PersonalStore {
       + " ON CONFLICT(user_id) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at WHERE locks.expires_at<=? RETURNING token",
     id, token, now + 90000, ...admission.slice(1), now];
     let row, work;
-    if (deliveryMode === undefined) row = await this.first(...claim);
+    if (inboxWork) {
+      const { updateId, commandKeys, privacy } = inboxWork;
+      const [sql, ...args] = selectUser(id, commandKeys, privacy);
+      const [locked, first, user] = await this.batch([claim,
+        ["SELECT update_id FROM inbox WHERE user_id=? AND status='pending' AND update_id<=?" + ownsLock
+          + " ORDER BY update_id LIMIT 1", id, updateId, id, token],
+        [sql + (privacy ? " WHERE 1" : "") + ownsLock, ...args, id, token]]);
+      row = locked.results[0];
+      work = { first: first.results[0], user: decodeUser(user.results[0]) };
+    } else if (deliveryMode === undefined) row = await this.first(...claim);
     else {
       const [sql, ...args] = selectUser(id);
       const [locked, user, job] = await this.batch([claim, [sql + ownsLock, ...args, id, token], selectJob(id, now, deliveryMode, token)]);
@@ -183,6 +192,7 @@ export class PersonalStore {
       const result = await this.batch([...statements, unlock]);
       released = true;
       wakeInbox(result.at(-1));
+      return result.slice(0, -1);
     };
     try { await action(token, work, complete); return true; }
     finally { if (!released) wakeInbox(await this.run(...unlock)); }

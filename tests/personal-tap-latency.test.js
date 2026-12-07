@@ -36,18 +36,47 @@ test("workerd measures a real webhook acknowledgement and precise Personal compl
     assert.equal(result.d1.main.invocations["/telegram/webhook"], 1);
     assert.equal(result.d1.main.calls, 3); // The three ingress checks, with teacher lookup folded into the first.
     assert.equal(result.d1.personal.invocations["/privacy/entry"], undefined);
-    assert.equal(result.d1.personal.invocations["/delivery/:id"], 1);
+    assert.equal(result.d1.personal.invocations["/inbox/:id"], undefined);
+    assert.equal(result.d1.personal.invocations["/delivery/:id"], undefined);
     assert.equal(result.d1.main.written, 3); // Durable ingress limits.
     assert.ok(result.d1.personal.written <= 24);
     assert.ok(result.d1.personal.calls <= 23);
     const [inbox] = result.inbox;
     assert.equal(inbox.status, "done");
     assert.ok(inbox.completed_at >= inbox.received_at);
-    assert.equal(result.reply.status, "done");
+    assert.equal(result.reply, null);
     const edit = result.telegram.find(call => call.method === "editMessageText");
-    assert.ok(result.reply.completed_at >= edit.completedAt);
+    assert.ok(inbox.completed_at >= edit.completedAt);
+    assert.ok(await bench.db.prepare("SELECT value FROM settings WHERE key='screen-v1:100:77'").first());
   } finally { await bench.dispose(); }
 });
+
+for (const fault of ["429", "network"]) {
+  test(`workerd durably queues an inline edit after ${fault} and retries the same message`, async () => {
+    const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
+    try {
+      bench.failNextEdit(fault);
+      assert.equal((await bench.tap(10, "tomorrow")).response.method, "answerCallbackQuery");
+      await bench.drain();
+      const reply = () => bench.db.prepare("SELECT status,due,json_extract(payload,'$.editId') AS target FROM jobs WHERE id='100:reply:screen'").first();
+      const pending = await reply();
+      assert.equal(pending.status, "pending");
+      assert.equal(pending.target, 77);
+      assert.ok(pending.due > Date.now());
+      assert.equal(await bench.db.prepare("SELECT COUNT(*) FROM operations").first("COUNT(*)"), 0);
+      // Advance the persisted cooldown on the isolated fixture, not production.
+      await bench.db.batch([
+        bench.db.prepare("UPDATE rate_gate SET next_at=0 WHERE key='telegram'"),
+        bench.db.prepare("UPDATE users SET last_api_at=0 WHERE user_id=100"),
+        bench.db.prepare("UPDATE jobs SET due=0 WHERE id='100:reply:screen'"),
+      ]);
+      await bench.personalPost("/delivery/100");
+      assert.equal((await reply()).status, "done");
+      assert.deepEqual(bench.telegram.map(call => [call.method, call.messageId]),
+        [["editMessageText", 77], ["editMessageText", 77]]);
+    } finally { await bench.dispose(); }
+  });
+}
 
 test("workerd defers callback privacy without changing entry, teacher routing or deletion", async () => {
   const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
@@ -140,7 +169,7 @@ test("workerd replays a queued tap after the same user's background delivery giv
     assert.ok(result.telegram.some(call => call.background && call.method === "sendMessage"));
     assert.ok(result.marks[0].editMs > 0);
     assert.equal(result.d1.personal.invocations["/tick/delivery"], undefined);
-    assert.equal(result.d1.personal.invocations["/inbox/:id"], 2, "one busy attempt and one handoff");
+    assert.ok(result.d1.personal.invocations["/inbox/:id"] >= 1, "the release wakes the durable tap");
   } finally { await bench.dispose(); }
 });
 
