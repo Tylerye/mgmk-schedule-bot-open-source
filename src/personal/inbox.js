@@ -49,7 +49,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     let user = await store.user(row.user_id);
     const app = update.source === "miniapp";
     const reject = (status = "rejected") => store.run("UPDATE inbox SET status=?,payload='{}',completed_at=? WHERE update_id=?",
-      status, now.getTime(), row.update_id);
+      status, Date.now(), row.update_id);
     if (update.requirePrivacy && !await store.first("SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0", row.user_id)) {
       await reject(); return;
     }
@@ -64,7 +64,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
       const draft = homeworkState.draft;
       if (update.action === "hw:plain" && !(draft?.plainUntil > now.getTime() && draft.group === user.group_id)) update.action = groupSearch(update.homeworkText);
       if (!update.action || (update.action.startsWith("hw:") && (!draft || draft.text))) {
-        await store.run("UPDATE inbox SET status='done',payload='{}',completed_at=COALESCE(completed_at,unixepoch()*1000) WHERE update_id=?", row.update_id);
+        await store.run("UPDATE inbox SET status='done',payload='{}',completed_at=COALESCE(completed_at,?) WHERE update_id=?", Date.now(), row.update_id);
         return;
       }
     }
@@ -95,7 +95,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
         } }));
       }
       await store.batch([...statements,
-        ["UPDATE inbox SET status='done',payload='{}',completed_at=COALESCE(completed_at,unixepoch()*1000) WHERE update_id=?", row.update_id]]);
+        ["UPDATE inbox SET status='done',payload='{}',completed_at=COALESCE(completed_at,?) WHERE update_id=?", Date.now(), row.update_id]]);
       return;
     }
     const original = { ...user };
@@ -140,9 +140,9 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     let action = update.action;
     if (action.startsWith("table:")) action = "preview:" + action.slice("table:".length) + ":full";
     // Only the latest navigation request should survive rapid taps
-    const supersedeNavigation = ["UPDATE jobs SET status='superseded',completed_at=COALESCE(completed_at,unixepoch()*1000),"
+    const supersedeNavigation = ["UPDATE jobs SET status='superseded',completed_at=COALESCE(completed_at,?),"
       + "payload=CASE WHEN json_extract(payload,'$.homework')=1 THEN '{}' ELSE payload END "
-      + "WHERE user_id=? AND status='pending' AND kind IN ('reply','callback')", user.user_id];
+      + "WHERE user_id=? AND status='pending' AND kind IN ('reply','callback')", now.getTime(), user.user_id];
     if (!app && !action.startsWith("hw:showmedia:")) jobs.push(supersedeNavigation);
     if (action === "start" || (action === "app" && !miniAppUrl)) action = user.group_id ? "menu" : "language";
     if ((action === "menu" || update.action === "start") && user.has_homework) jobs.push(discardHomeworkDraft(user.user_id));
@@ -391,7 +391,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     // first; the transient acknowledgement must not delay the screen edit.
     if (update.callbackId && !update.acknowledged) jobs.push(job(user, "callback", String(row.update_id), { priority: -1, payload: { callbackId: update.callbackId, manual: true } }));
     await store.batch([...(changed.length ? [[`UPDATE users SET ${changed.map(k => `${k}=?`).join(",")} WHERE user_id=?`, ...changed.map(k => user[k]), user.user_id]] : []), ...jobs, ...commandJobs,
-      ["UPDATE inbox SET status='done',payload='{}',completed_at=COALESCE(completed_at,unixepoch()*1000) WHERE update_id=?", row.update_id]]);
+      ["UPDATE inbox SET status='done',payload='{}',completed_at=COALESCE(completed_at,?) WHERE update_id=?", Date.now(), row.update_id]]);
   });
   return earlier === null ? acquired : { earlier };
 }

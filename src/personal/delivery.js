@@ -140,12 +140,13 @@ export async function telegramOperation(store, client, user, key, method, body, 
 }
 
 async function finishJob(store, job, status = "done") {
-  const complete = ['done','superseded','cancelled'].includes(status) ? ',completed_at=COALESCE(completed_at,unixepoch()*1000)' : '';
+  const completedAt = ['done','superseded','cancelled'].includes(status) ? Date.now() : null;
   const clearHomework = job.kind === "reply"
     ? ",payload=CASE WHEN json_extract(payload,'$.homework')=1 THEN '{}' ELSE payload END" : "";
-  await store.run("UPDATE jobs SET status=?" + complete + clearHomework + " WHERE id=? AND revision=?", status, job.id, job.revision);
+  await store.run("UPDATE jobs SET status=?,completed_at=COALESCE(completed_at,?)" + clearHomework + " WHERE id=? AND revision=?",
+    status, completedAt, job.id, job.revision);
 }
-const doneJob = job => ["UPDATE jobs SET status='done',completed_at=COALESCE(completed_at,unixepoch()*1000) WHERE id=? AND revision=?", job.id, job.revision];
+const doneJob = job => ["UPDATE jobs SET status='done',completed_at=COALESCE(completed_at,?) WHERE id=? AND revision=?", Date.now(), job.id, job.revision];
 async function applyOutcome(store, job, outcome) {
   if (outcome.done) return true;
   if (outcome.retryAt) {
