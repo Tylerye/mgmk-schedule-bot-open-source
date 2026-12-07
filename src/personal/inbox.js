@@ -441,7 +441,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     const only = replies.length === 1 ? replies[0] : null;
     const canSkip = only && !only.supportDetails && update.acknowledged && !changed.length && jobs.length === 1 && cacheScreen;
     const canInline = inline && only && !only.supportDetails && !only.texts;
-    let unchanged = false, retryAt, replace = false, claimedAt;
+    let unchanged = false, retryAt, replace = false, claimedAt, textOnly = false;
     const receipts = [];
     if (only?.editId && (canSkip || canInline)) {
       const saved = await readScreenState(store, user, only.editId, cacheScreen);
@@ -449,6 +449,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       if (!saved.timetable && canInline && !unchanged) {
         const result = await editInlineScreen(store, inlineClient, user, only, work?.slot ? slotAt : undefined);
         ({ claimedAt, retryAt } = result);
+        textOnly = result.rich === false && Boolean(only.richHtml);
         if (result.done) {
           unchanged = true;
           if (cacheScreen) receipts.push(store.settingStatement(`screen-v1:${user.user_id}:${only.editId}`,
@@ -468,7 +469,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       }
       for (const [index, payload] of replies.entries()) jobs.push(job(user, "reply", payload.editId ? "screen" : `${row.update_id}:${index}`, {
         priority: -2, replacePending: Boolean(payload.editId), ...(retryAt && { due: retryAt }),
-        payload: { ...payload, ...(replace && { editId: null }), manual: true, ...(navigation != null && { navigation }),
+        payload: { ...payload, ...(replace && { editId: null }), ...(textOnly && { richHtml: null }),
+          manual: true, ...(navigation != null && { navigation }),
           ...(action === "hw" || action.startsWith("hw:") ? { homework: true } : {}) },
       }));
     }

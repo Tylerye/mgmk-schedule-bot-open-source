@@ -24,19 +24,22 @@ import { relayPersonalUpdate } from '../cloudflare/personal-relay.js';
 test('a real D1 trigger admits a tap and delivers its timetable without Cron or other users', async () => {
   const script = (await build({entryPoints:['personal/worker.js'],bundle:true,write:false,format:'esm',platform:'neutral',external:['node:crypto']})).outputFiles[0].text;
   const lanes=[], calls=[];
-  let rejectEmoji = false, rejectRich = false;
+  let rejectEmoji = false, rejectRich = false, db;
   const mf=new Miniflare(convertV4MiniflareOptions({name:'personal',modules:true,script,compatibilityDate:'2026-09-14',compatibilityFlags:['nodejs_compat'],
     d1Databases:{DB:'interactive'},bindings:{PERSONAL_SHARED_SECRET:'local-test',ADMIN_USER_ID:'100',BOT_TOKEN:'fake',PERSONAL_PUBLIC:'true',PERSONAL_BRANDED_MENU:'true',
       PERSONAL_DAILY_WRITES:'45000',PERSONAL_BACKGROUND_WRITES:'30000',PERSONAL_SOURCE_WRITES:'35000'},
     serviceBindings:{SELF:async(request,runtime)=>{lanes.push(new URL(request.url).pathname);return (await runtime.getWorker('personal')).fetch(request);}},
     outboundService:async request=>{calls.push({method:new URL(request.url).pathname.split('/').at(-1),body:await request.json()});
-      if (rejectRich && calls.at(-1).body.rich_message) return Response.json({ok:false,error_code:400,description:"Bad Request: RICH_MESSAGE_INVALID"},{status:400});
+      if (rejectRich && calls.at(-1).body.rich_message) {
+        await db.prepare("UPDATE rate_gate SET next_at=MAX(next_at,?) WHERE key='telegram'").bind(Date.now()+500).run();
+        return Response.json({ok:false,error_code:400,description:"Bad Request: RICH_MESSAGE_INVALID"},{status:400});
+      }
       if (rejectEmoji && calls.at(-1).body.reply_markup?.inline_keyboard.flat().some(button => button.icon_custom_emoji_id)) {
         return Response.json({ok:false,error_code:400,description:'Bad Request: BUTTON_CUSTOM_EMOJI_INVALID'},{status:400});
       }
       return new Response(JSON.stringify({ok:true,result:{message_id:700}}),{headers:{'content-type':'application/json'}});}}));
   try {
-    const db=await mf.getD1Database('DB');
+    db=await mf.getD1Database('DB');
     for(const file of (await readdir('personal/migrations')).filter(f=>f.endsWith('.sql')).sort())
       for(const sql of (await readFile('personal/migrations/'+file,'utf8')).replace(/--[^\n]*/gu,'').replace(/;\s*END;/gi,'__TRIGGER_END__;').split(';').map(s=>s.replaceAll('__TRIGGER_END__','; END;')).filter(s=>s.trim())) await db.prepare(sql).run();
     const date=dateInTimezone(new Date(),'Europe/Minsk'), schedule=await sampleSchedule('8Са',date);
@@ -215,6 +218,7 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     });
     rejectRich = true;
     await tap('week',11,15);
+    assert.ok(calls[13].body.rich_message, 'Telegram rejected the first rich edit');
     assert.equal(calls[14].body.message_id,77);
     assert.match(calls[14].body.text,/МАТЕМАТИКА/u);
     assert.match(calls[14].body.text,/<\/b>\n<i>Кабинет 245/u);

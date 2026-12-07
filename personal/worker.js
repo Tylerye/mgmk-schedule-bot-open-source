@@ -12,7 +12,7 @@ import { backgroundPolicy } from '../src/background-policy.js';
 import { deliveryHealth } from '../src/personal/delivery.js';
 import { albumDelay, attachmentKeyValid, homeworkAttachmentKey, homeworkMediaAllowed } from "../src/personal/homework-media.js";
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
-import { homeworkReleaseCampaign, miniAppBetaCampaign } from "../src/personal/releases.js";
+import { homeworkReleaseCampaign, miniAppBetaCampaign, miniAppReleaseCampaign } from "../src/personal/releases.js";
 import { miniAppAllowed, miniAppMenuUrl, miniAppMode } from "../src/personal/miniapp-access.js";
 import { miniAppView } from "../src/personal/miniapp.js";
 import { directoryView } from "../src/personal/miniapp-directory.js";
@@ -246,8 +246,8 @@ async function processQueuedBotUpdate(store, env, context, update, now) {
   else if (!processed.busy && !processed.stopped && processed.delivery !== false)
     context.waitUntil(deliverInteractive(env, update.userId).catch(() => {}));
   if (update.action === "diagnostics" && String(update.userId) === String(env.ADMIN_USER_ID)
-    && await store.first("SELECT 1 FROM jobs WHERE kind='alert' AND date IN (?,?) AND status='pending' LIMIT 1",
-      homeworkReleaseCampaign, miniAppBetaCampaign)) {
+    && await store.first("SELECT 1 FROM jobs WHERE kind='alert' AND date IN (?,?,?) AND status='pending' LIMIT 1",
+      homeworkReleaseCampaign, miniAppBetaCampaign, miniAppReleaseCampaign)) {
     context.waitUntil(kick(env, { inbox: false, deadline: Date.now() + CRON_PUMP_MS }).catch(() => {}));
   }
 }
