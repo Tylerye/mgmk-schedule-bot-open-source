@@ -1,4 +1,5 @@
 import { miniAppCampaign, miniAppNotice, miniAppReminderCampaign, miniAppStatus } from "./miniapp-poll.js";
+import { miniAppUsageText } from "./miniapp-usage.js";
 import { sendWithThemeFallback, themeIcon } from "../chat-theme.js";
 import { createHash } from "node:crypto";
 import { renderPersonal, t, button, subjectChanges, choosePersonalPin, nextRenderAt, nextPersonalPinAt, noticeParts, supportDetailsText, widgetGroup, screenText } from "./view.js";
@@ -786,5 +787,6 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
   const budget = await store.first("SELECT * FROM budgets WHERE day=?", now.toISOString().slice(0, 10));
   const policy = backgroundPolicy(now);
   const mode = budget && store.backgroundPaused(budget) ? 'saving' : 'normal';
-  return `Personal timetable\nQueue: ${queue.count}; lag: ${delivery.jobLagSeconds}s\nDue users: ${delivery.dueUsers}; lag: ${delivery.dueLagSeconds}s\nDelivery: ${delivery.late ? 'delayed' : 'on time'}\nBackground: ${policy.night ? 'night (15 min)' : 'day (1 min)'}\nUncertain: ${uncertain.count}\nFailed: ${failed.count}\n429: ${await store.setting("429", 0)}\nParser: ${source ? 'error (last good version retained)' : 'ok'}${degraded.length ? ", degraded: " + degraded.map(row => row.group_id).join(", ") : ""}\nQuota (D1 meta + accounting reserve): ${JSON.stringify(budget)}\nMode: ${mode}${showUpdateRating ? await miniAppStatus(store, page, resolveVoter) : ""}`;
+  const appUsage = showUpdateRating ? "\n" + await miniAppUsageText(store, now) : "";
+  return `Personal timetable\nQueue: ${queue.count}; lag: ${delivery.jobLagSeconds}s\nDue users: ${delivery.dueUsers}; lag: ${delivery.dueLagSeconds}s\nDelivery: ${delivery.late ? 'delayed' : 'on time'}\nBackground: ${policy.night ? 'night (15 min)' : 'day (1 min)'}\nUncertain: ${uncertain.count}\nFailed: ${failed.count}\n429: ${await store.setting("429", 0)}\nParser: ${source ? 'error (last good version retained)' : 'ok'}${degraded.length ? ", degraded: " + degraded.map(row => row.group_id).join(", ") : ""}\nQuota (D1 meta + accounting reserve): ${JSON.stringify(budget)}\nMode: ${mode}${appUsage}${showUpdateRating ? await miniAppStatus(store, page, resolveVoter) : ""}`;
 }

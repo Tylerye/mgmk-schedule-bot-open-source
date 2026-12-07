@@ -5,6 +5,7 @@ import { earliestHomework, homeworkCalendar, homeworkDates, listSubjects, normal
 import { homeworkAttachmentKey, homeworkMediaLimits, mediaCounts } from "./homework-media.js";
 import { subjectDisplay, subjectKey } from "./subjects.js";
 import { plannedDay, weekRange } from "./week.js";
+import { miniAppOpenStatements } from "./miniapp-usage.js";
 
 const utf8 = new TextEncoder();
 const maxBytes = 64 * 1024;
@@ -81,7 +82,7 @@ function boundedJson(result, today) {
   return encode();
 }
 
-export async function miniAppView(store, id, now, v1 = false) {
+export async function miniAppView(store, id, now, v1 = false, countOpen = false) {
   const user = v1 ? await store.user(id) : await store.first("SELECT group_id,language,blocked FROM users WHERE user_id=?", id);
   const lang = user?.language === "en" ? "en" : "ru";
   if (!user || user.blocked || !user.group_id)
@@ -99,7 +100,7 @@ export async function miniAppView(store, id, now, v1 = false) {
   const anchor = earliestHomework(groupState.items, user.group_id, now);
   if (anchor && anchor < from) from = anchor;
   if (v1 || anchor) through = addDays(today, 28);
-  const data = await store.weekSchedules(user.group_id, from, through);
+  const data = await store.weekSchedules(user.group_id, from, through, countOpen ? miniAppOpenStatements(id, today) : []);
   const calendar = homeworkCalendar(data, today, through);
   const datesBySubject = new Map();
   const datesFor = key => {

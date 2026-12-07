@@ -101,6 +101,10 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     const existing = await app("bootstrap?v=1", {}, old).then(r => r.json());
     assert.equal(existing.existing, true);
     assert.equal((await app("bootstrap?v=1", {}, old).then(r => r.json())).status, "ready");
+    const opens = await Promise.all([app("bootstrap?v=1", {}, old), app("bootstrap?v=1", {}, old)]);
+    assert.ok(opens.every(response => response.status === 200));
+    assert.equal(await db.prepare("SELECT value FROM settings WHERE key='appusers:2026-12-05'").first("value"), "1");
+    assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key='appday:100'").first(), null);
     assert.equal((await db.prepare("SELECT group_id FROM users WHERE user_id=?").bind(old).first()).group_id, "OLD");
     const teacher = 400;
     await mainDb.prepare("INSERT INTO teacher_users(teacher_id,user_id,enrolled_at) VALUES('fixture',?,'2026-12-07')").bind(teacher).run();
@@ -136,6 +140,8 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(telegram.at(-1).message_id, 7);
     assert.match(telegram.at(-1).text, /Твои данные удалены/u);
     assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(old).first(), null);
+    assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key=?").bind(`appday:${old}`).first(), null);
+    assert.equal(await db.prepare("SELECT value FROM settings WHERE key='appusers:2026-12-05'").first("value"), "1");
   } finally { await mf.dispose(); }
 });
 
@@ -452,7 +458,7 @@ async function instrumented(entry) {
   return result.outputFiles[0].text;
 }
 
-test("workerd Mini App serves only the signed account and writes zero D1 rows across both Workers", async () => {
+test("workerd Mini App isolates accounts and writes daily usage only on the first student open", async () => {
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
   const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
@@ -570,8 +576,13 @@ test("workerd Mini App serves only the signed account and writes zero D1 rows ac
     const studentMain = v1Cost(await meters(main), studentMainBefore);
     const studentPersonal = v1Cost(await meters(personal), studentPersonalBefore);
     assert.equal(studentMain.sql, 1);
-    assert.deepEqual([studentMain.writes, studentPersonal.writes], [0, 0]);
-    console.log("Mini App student bootstrap D1:", JSON.stringify({ main: studentMain, personal: studentPersonal }));
+    // Two new settings rows, their primary-key entries and the storage counter.
+    assert.deepEqual([studentMain.writes, studentPersonal.writes], [0, 6]);
+    const repeatStart = await meters(personal);
+    assert.equal((await call(200, true)).status, 200);
+    const repeat = v1Cost(await meters(personal), repeatStart);
+    assert.equal(repeat.writes, 0);
+    console.log("Mini App student bootstrap D1:", JSON.stringify({ main: studentMain, personal: studentPersonal, repeat }));
     assert.equal(empty.lang, "en");
     assert.ok(empty.week.days.every(day => day.source === "none" && !day.events.length));
     for (const [id, status] of [[300, "blocked"], [400, "no-group"], [500, "no-user"]]) {

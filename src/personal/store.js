@@ -156,8 +156,12 @@ export class PersonalStore {
       + "AND EXISTS (SELECT 1 FROM json_each(m.value,'$.groups') WHERE value=?) ORDER BY 1",
     group, start, end, "weekly:" + group, end, group];
   }
-  async weekSchedules(group, start, end) {
-    const rows = await this.all(...this.weekStatement(group, start, end));
+  async weekSchedules(group, start, end, extra = []) {
+    const statement = this.weekStatement(group, start, end);
+    // The report is optional. If its batch fails, still serve the timetable.
+    const rows = extra.length
+      ? await this.batch([statement, ...extra]).then(([week]) => week.results, () => this.all(...statement))
+      : await this.all(...statement);
     const plan = rows.find(row => row.effective_from);
     return { schedules: rows.filter(row => row.date && row.payload).map(row => JSON.parse(row.payload)),
       publishedDates: rows.filter(row => row.date).map(row => row.date),

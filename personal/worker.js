@@ -360,7 +360,8 @@ export default {
           const caption = item.media?.length ? "" : homeworkMediaCaption(item, user);
           return json({ caption, reservationId });
         }
-        return new Response(await miniAppView(store, userId, now, input.v === 1),
+        return new Response(await miniAppView(store, userId, now, input.v === 1,
+          input.countOpen === true && String(userId) !== String(env.ADMIN_USER_ID)),
           { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
       }
       const update = path === "/inbox" ? await readJson(request, 8192) : null;

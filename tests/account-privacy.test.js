@@ -4,6 +4,8 @@ import { accountPrivacy, deleteAccount, deletionState, privacyVersion, purgeAcco
 import { TelegramApiError } from "../src/telegram.js";
 import { dormantQuery, maintainPersonalRecords, retentionTargets } from "../src/personal/retention.js";
 import { rowidCandidates, rowidDeletion } from "../src/rowid-retention.js";
+import { diagnosticText } from "../src/personal/delivery.js";
+import { miniAppOpenStatements, miniAppUsageStatement, pruneMiniAppUsage } from "../src/personal/miniapp-usage.js";
 import { personalFixture } from "./helpers/personal-fixture.js";
 
 const DAY = 86_400_000;
@@ -11,6 +13,36 @@ const fixture = () => personalFixture([
   "0005_partial_queue_indexes.sql", "0006_partial_diagnostics_indexes.sql",
   "0007_inbox_uploading_index.sql", "0008_account_privacy.sql",
 ]);
+
+test("Mini App opens use the Minsk day, bounded keys, and survive midnight request reordering", async () => {
+  const { sqlite, store, close } = await fixture();
+  const before = new Date("2026-12-07T20:59:59Z"), after = new Date("2026-12-07T21:00:00Z");
+  try {
+    await store.run("INSERT INTO users(user_id,group_id) VALUES(201,'FIXTURE')");
+    const prev = miniAppOpenStatements(201, "2026-12-07");
+    const next = miniAppOpenStatements(201, "2026-12-08");
+    for (const [sql, ...args] of [...prev, miniAppUsageStatement(after), pruneMiniAppUsage(after)]) {
+      const plan = sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...args).map(row => row.detail);
+      assert.ok(plan.every(detail => !/SCAN (?:settings|users|privacy_accounts)\b/u.test(detail)), String(plan));
+      console.log("Mini App usage plan:", plan.join(" | ") || "UPSERT target uses the settings primary key");
+    }
+    for (const day of [prev, prev, next, prev, next]) await store.batch(day);
+    assert.equal(await store.setting("appusers:2026-12-07"), 1);
+    assert.equal(await store.setting("appusers:2026-12-08"), 1);
+    assert.equal(await store.setting("appday:201"), "2026-12-08");
+    assert.match(await diagnosticText(store, before, null, { showUpdateRating: true }), /Приложение: сегодня 1 · вчера 0/u);
+    assert.match(await diagnosticText(store, after, null, { showUpdateRating: true }), /Приложение: сегодня 1 · вчера 1 · 7 дней в ср\. 0,3/u);
+    await store.setSetting("appusers:2026-11-07", 99);
+    await store.setSetting("appusers:2026-11-08", 98);
+    await store.run(...pruneMiniAppUsage(after));
+    assert.equal(await store.setting("appusers:2026-11-07"), null);
+    assert.equal(await store.setting("appusers:2026-11-08"), 98);
+    await store.run("INSERT INTO privacy_accounts(user_id,last_active_at,deleting) VALUES(201,0,1)");
+    await store.batch(miniAppOpenStatements(201, "2026-12-09"));
+    assert.equal(await store.setting("appusers:2026-12-09"), null);
+    assert.equal(await store.setting("appday:201"), "2026-12-08");
+  } finally { close(); }
+});
 
 test("consent is explicit and versioned, with one notice per entry surface for existing users", async () => {
   const { store, close } = await fixture();

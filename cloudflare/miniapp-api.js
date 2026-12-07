@@ -88,7 +88,7 @@ export async function miniAppApi(request, env, route) {
     return result;
   };
   const bootstrap = async v => {
-    const result = await personal("miniapp/bootstrap", { v });
+    const result = await personal("miniapp/bootstrap", { v, countOpen: route === "bootstrap" });
     return privacy ? Response.json({ ...await result.json(), privacy: true }, { headers: jsonHeaders })
       : new Response(result.body, { headers: jsonHeaders });
   };

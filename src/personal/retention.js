@@ -1,5 +1,6 @@
 import { rowidCandidates, rowidStart, walkRows } from "../rowid-retention.js";
 import { purgeAccountStatements } from "./privacy.js";
+import { pruneMiniAppUsage } from "./miniapp-usage.js";
 
 const DAY = 86_400_000;
 export const personalRetentionDays = { inbox: 14, jobs: 30, operations: 30, inactive: 180 };
@@ -87,5 +88,6 @@ export async function maintainPersonalRecords(store, { now = Date.now(), enabled
     stats[name] = result.selected;
   }
   await seedLegacyProfiles(store, now);
+  await store.run(...pruneMiniAppUsage(new Date(now)));
   return { ...stats, profiles: await pruneInactive(store, now, ownerId), bounded: true, applied: true };
 }
