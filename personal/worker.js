@@ -193,6 +193,27 @@ function wakeAfterDelivery(env, context, userId) {
   };
 }
 
+async function processQueuedBotUpdate(store, env, context, update, now) {
+  // Keep the existing short menu path but take it off the webhook response.
+  let processed = (update.action === "menu" || update.action === "settings" || update.action.startsWith("hw:showmedia:"))
+    && update.acknowledged === true
+    ? await processInboxRow(store, env, { update_id: update.update_id, user_id: update.userId, payload: JSON.stringify(update) }, now)
+    : await internal(env, `/inbox/${update.update_id}`);
+  for (let i = 0; processed.earlier != null && i < 4; i++) {
+    const older = await internal(env, `/inbox/${processed.earlier}`);
+    if (older.busy || older.stopped) break;
+    processed = await internal(env, `/inbox/${update.update_id}`);
+  }
+  if (processed.busy && !processed.handoff) context.waitUntil(retryInteractiveInbox(env, update).catch(() => {}));
+  else if (!processed.busy && !processed.stopped && processed.delivery !== false)
+    context.waitUntil(deliverInteractive(env, update.userId).catch(() => {}));
+  if (update.action === "diagnostics" && String(update.userId) === String(env.ADMIN_USER_ID)
+    && await store.first("SELECT 1 FROM jobs WHERE kind='alert' AND date IN (?,?) AND status='pending' LIMIT 1",
+      homeworkReleaseCampaign, miniAppBetaCampaign)) {
+    context.waitUntil(kick(env, { inbox: false, deadline: Date.now() + CRON_PUMP_MS }).catch(() => {}));
+  }
+}
+
 export default {
   async fetch(request, env, context) {
     if (!env.PERSONAL_SHARED_SECRET || request.headers.get("authorization") !== `Bearer ${env.PERSONAL_SHARED_SECRET}`) return json({ ok: false }, 403);
@@ -353,7 +374,7 @@ export default {
       if (budget.mode === "stopped") {
         // Uploaders must not mistake an uncommitted source for a successful
         // activation. A bounded Actions retry/recovery will resume it later.
-        return json({ok:!source,stopped:true,pending:false}, source || app ? 503 : 200);
+        return json({ok:!source,stopped:true,pending:false}, source || app || path === "/inbox" ? 503 : 200);
       }
 
       if (path === "/tick") {
@@ -402,30 +423,19 @@ export default {
             if (account.deleting) return json({ ok: true, queued: false, privacy: "deleting" });
             if (account.deleting == null && !account.legacy) return json({ ok: true, queued: false, privacy: "entry" });
           }
+          // A full queue is retryable. A stored update or deliberately ignored
+          // draft input must not keep Telegram retrying.
+          if (update.action !== "hw:text" && update.action !== "hw:plain"
+            && !await store.first("SELECT 1 FROM inbox WHERE update_id=?", update.update_id))
+            return json({ ok: false, queued: false }, 503);
           return json({ ok: true, queued: false });
         }
         if (!paused) {
-          // Menu and settings are bounded; heavier actions keep their own CPU lane.
-          let processed = (update.action === 'menu' || update.action === 'settings' || update.action.startsWith('hw:showmedia:')) && update.acknowledged === true
-            ? await processInboxRow(store, env, { update_id: update.update_id, user_id: update.userId, payload: JSON.stringify(update) }, now)
-            : await internal(env, `/inbox/${update.update_id}`);
-          for (let i=0; processed.earlier != null && i<4; i++) {
-            const older = await internal(env, `/inbox/${processed.earlier}`);
-            if (older.busy || older.stopped) break;
-            processed = await internal(env, `/inbox/${update.update_id}`);
-          }
-          if (processed.busy && !processed.handoff)
-            context.waitUntil(retryInteractiveInbox(env, update).catch(() => {}));
-          else if (!processed.busy && !processed.stopped && processed.delivery !== false)
-            context.waitUntil(deliverInteractive(env, update.userId).catch(() => {}));
-          // An owner status check can start the queued release immediately,
-          // including between the normal 15-minute night passes.
-          if (update.action === "diagnostics" && String(update.userId) === String(env.ADMIN_USER_ID)
-            && await store.first("SELECT 1 FROM jobs WHERE kind='alert' AND date IN (?,?) AND status='pending' LIMIT 1",
-              homeworkReleaseCampaign, miniAppBetaCampaign)) {
-            context.waitUntil(kick(env, { inbox: false, deadline: Date.now() + CRON_PUMP_MS }).catch(() => {}));
-          }
+          started = false;
+          context.waitUntil(processQueuedBotUpdate(store, env, context, update, now)
+            .finally(() => store.flushBudget(now)).catch(() => {}));
         }
+        return json({ ok: true, queued: true });
       } else if (path === "/week-source") {
         return json(await activateWeeklyPlan(store, await readJson(request, 320_000)));
       } else if (path === "/source-status") {

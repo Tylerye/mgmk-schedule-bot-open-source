@@ -3,6 +3,27 @@ import test from "node:test";
 import { makeTapBench } from "../scripts/measure-tap-latency.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 
+test("workerd acknowledges a durable callback before processing and retries a full inbox", async () => {
+  const bench = await makeTapBench({ d1Ms: 40, telegramMs: 20 });
+  try {
+    const tap = await bench.tap(10, "tomorrow");
+    assert.deepEqual(tap.response, { method: "answerCallbackQuery", callback_query_id: "10" });
+    const row = () => bench.db.prepare("SELECT status FROM inbox WHERE update_id=10").first("status");
+    assert.equal(await row(), "pending");
+    assert.equal(bench.telegram.length, 0);
+    await bench.drain();
+    assert.equal(await row(), "done");
+    assert.equal(bench.telegram.filter(call => call.method === "editMessageText").length, 1);
+    assert.equal((await bench.tap(10, "tomorrow")).status, 200);
+    await bench.drain();
+    assert.equal(bench.telegram.filter(call => call.method === "editMessageText").length, 1);
+    for (let id = 20; id < 25; id++)
+      await bench.db.prepare("INSERT INTO inbox(update_id,user_id,payload,received_at) VALUES(?,100,'{}',?)").bind(id, Date.now()).run();
+    assert.equal((await bench.tap(30, "today")).status, 503);
+    assert.equal(await bench.db.prepare("SELECT 1 FROM inbox WHERE update_id=30").first(), null);
+  } finally { await bench.dispose(); }
+});
+
 test("workerd measures a real webhook acknowledgement and precise Personal completion", async () => {
   const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
   try {

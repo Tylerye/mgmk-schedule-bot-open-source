@@ -154,7 +154,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
       headers: { authorization: "Bearer bench-personal" }, body: "{}" });
     return { db, mainDb, stats, drain, tap, webhook, personalPost, today, tomorrow, telegram, dispose: () => mf.dispose(),
       async measure(scenario) {
-        await tap(1, "settings");
+        await tap(1, scenario === "settings" ? "menu" : "settings");
         await drain();
         await db.prepare("UPDATE users SET last_api_at=0 WHERE user_id=100").run();
         if (scenario === "first") await db.prepare("DELETE FROM settings WHERE key IN ('commands-v2:100:','commands-v2:100:ru','commands-v2:100:en')").run();
@@ -169,12 +169,14 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
           background = personalPost("/delivery/100?background=1");
           await Promise.race([started, background, wait(7000, undefined, { ref: false })]);
         }
-        const marks = await Promise.all(scenario === "rapid" ? [tap(10, "tomorrow"), tap(11, "today", 300)] : [tap(10, "tomorrow")]);
+        const action = ["menu", "settings"].includes(scenario) ? scenario : "tomorrow";
+        const marks = await Promise.all(scenario === "rapid" ? [tap(10, "tomorrow"), tap(11, "today", 300)] : [tap(10, action)]);
         await background;
         const d1 = await drain();
         const edits = telegram.filter(call => call.method === "editMessageText" && call.messageId === 77);
         for (const mark of marks) {
-          const edit = edits.find(call => call.date === (mark.action === "today" ? today : tomorrow));
+          const edit = ["menu", "settings"].includes(mark.action) ? edits[0]
+            : edits.find(call => call.date === (mark.action === "today" ? today : tomorrow));
           mark.editMs = edit ? edit.at - mark.start : null;
         }
         const { results: inbox } = await db.prepare("SELECT update_id,status,received_at,completed_at FROM inbox WHERE update_id IN (10,11) ORDER BY update_id").all();
@@ -190,7 +192,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [scenario = "steady", root = ".", d1 = "60", telegram = "80"] = process.argv.slice(2);
-  if (!["steady", "first", "rapid", "background"].includes(scenario)) throw new Error("Unknown tap scenario: " + scenario);
+  if (!["steady", "first", "rapid", "background", "menu", "settings"].includes(scenario)) throw new Error("Unknown tap scenario: " + scenario);
   const bench = await makeTapBench({ root, d1Ms: Number(d1), telegramMs: Number(telegram) });
   try { console.log(JSON.stringify(await bench.measure(scenario), null, 2)); }
   finally { await bench.dispose(); }

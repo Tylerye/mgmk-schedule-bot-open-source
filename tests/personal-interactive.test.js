@@ -50,10 +50,10 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     const post=body=>mf.dispatchFetch('http://localhost/inbox',{method:'POST',headers:{authorization:'Bearer local-test'},body:JSON.stringify(body)});
     const update={update_id:1,userId:100,action:'schedule',messageId:77,callbackId:'cb1'};
     const response=await post(update);assert.equal(response.status,200);
-    assert.equal((await db.prepare('SELECT status FROM inbox WHERE update_id=1').first()).status,'done');
     // waitUntil must finish the visible reply and acknowledgement, without Cron.
     for(let i=0;i<100 && calls.length<2;i++) await new Promise(resolve=>setTimeout(resolve,50));
     assert.deepEqual(calls.map(c=>c.method),['editMessageText','answerCallbackQuery']);
+    assert.equal((await db.prepare('SELECT status FROM inbox WHERE update_id=1').first()).status,'done');
     // Either fixture lesson can be the remaining one at the runner's real
     // Minsk time; finishing lesson 1 must not make this test fail at 09:00.
     assert.match(calls[0].body.text,/МАТЕМАТИКА|ФИЗИКА|На сегодня все/u);
