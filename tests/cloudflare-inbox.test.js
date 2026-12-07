@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { build } from "esbuild";
 import { DatabaseSync } from "node:sqlite";
 import { D1StateStore, withStateLock } from "../cloudflare/d1-store.js";
+import { sqliteAdapter } from "../src/attention-local.js";
 
 test("D1 lease excludes overlap, recovers expired owners and skips unchanged state writes", async () => {
   const sqlite = new DatabaseSync(":memory:");
@@ -38,14 +39,7 @@ test("webhook commands bypass busy state lease without duplicate replies or over
   const bundle = await build({ entryPoints: ["cloudflare/worker.js"], bundle: true, write: false, format: "esm", platform: "node", external: ["node:crypto"] });
   const { default: worker } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
   const sqlite = new DatabaseSync(":memory:");
-  const db = { prepare(sql) {
-    const statement = sqlite.prepare(sql);
-    let params = [];
-    return { bind(...values) { params = values; return this; },
-      async run() { return { meta: statement.run(...params) }; },
-      async first() { return statement.get(...params) ?? null; },
-      async all() { return { results: statement.all(...params) }; } };
-  } };
+  const db = sqliteAdapter(sqlite);
   const pending = [];
   const telegramCalls = [];
   const originalFetch = globalThis.fetch;

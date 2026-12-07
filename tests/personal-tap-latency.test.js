@@ -34,7 +34,7 @@ test("workerd measures a real webhook acknowledgement and precise Personal compl
     assert.equal(tap.response.callback_query_id, "10");
     assert.ok(tap.editMs > 0);
     assert.equal(result.d1.main.invocations["/telegram/webhook"], 1);
-    assert.equal(result.d1.main.calls, 3); // The three ingress checks, with teacher lookup folded into the first.
+    assert.equal(result.d1.main.calls, 1); // The three ingress checks share a batch and keep the teacher lookup.
     assert.equal(result.d1.personal.invocations["/privacy/entry"], undefined);
     assert.equal(result.d1.personal.invocations["/inbox/:id"], undefined);
     assert.equal(result.d1.personal.invocations["/delivery/:id"], undefined);
