@@ -9,7 +9,7 @@ import { ensureDesiredState } from "../src/reconcile.js";
 import { reapplyFutureBellSchedule } from "../src/schedule/reapply-bells.js";
 import { hasSourceChanged, inspectNewestDriveFiles, listDriveFiles } from "../src/source/drive.js";
 import { acknowledgeScheduleCallbacks, isReadOnlyTelegramUpdate, processTelegramUpdates, TelegramClient } from "../src/telegram.js";
-import { D1StateStore, patchHealth, withStateLock } from "./d1-store.js";
+import { D1StateStore, patchHealth, sourceTickSeen, withStateLock } from "./d1-store.js";
 import { drainParserResults, queueParserResult } from "./parser-results.js";
 import { AttentionStore, collectAttentionUpdate } from "../src/attention.js";
 import { attentionMaintenance, configuredChat, drainAttentionInbox } from "./attention-runtime.js";
@@ -104,6 +104,26 @@ async function ensureParseJob(database, source, nowIso) {
   ).bind(source.id, fingerprint).first();
 }
 
+function findParseJob(database, source) {
+  return database.prepare("SELECT * FROM parse_jobs WHERE source_id=? AND fingerprint=?")
+    .bind(source.id, sourceFingerprint(source)).first();
+}
+
+async function studentParseCandidates(database, state, candidates, now, create = false) {
+  const ready = [];
+  for (const candidate of candidates) {
+    if (!needsStudentParse(state, candidate)) continue;
+    const job = await findParseJob(database, candidate)
+      ?? (create ? await ensureParseJob(database, candidate, now.toISOString()) : null);
+    if (!job) { ready.push(candidate); continue; }
+    if (job.attempts >= 5 || await database.prepare("SELECT 1 FROM parser_results WHERE job_id=?").bind(job.id).first()) continue;
+    const stale = !job.dispatched_at || Date.parse(job.dispatched_at) < now.getTime() - 20 * 60_000;
+    const failedRetry = job.status === "failed" && Date.parse(job.updated_at) < now.getTime() - 5 * 60_000;
+    if (job.status === "pending" || (job.status === "dispatched" && stale) || failedRetry) ready.push(job);
+  }
+  return ready;
+}
+
 async function dispatchJob(env, job) {
   const nowIso = new Date().toISOString();
   const claimed = await env.DB.prepare(
@@ -134,25 +154,6 @@ async function dispatchJob(env, job) {
     ).bind(error.message, new Date().toISOString(), job.id, nowIso).run();
     throw error;
   }
-}
-
-async function pollSourceAndDispatch(env, store, config, logger, now, candidates) {
-  const nowIso = now.toISOString();
-  const ready = [];
-  const health = { lastSourcePollAt: nowIso, nextSourcePollAt: new Date(now.getTime() + 60_000).toISOString() };
-  for (const candidate of candidates) {
-    if (!needsStudentParse(store.state, candidate)) continue;
-    health.lastSourceChangeAt = nowIso;
-    const job = await ensureParseJob(env.DB, candidate, nowIso);
-    if (await env.DB.prepare("SELECT 1 FROM parser_results WHERE job_id = ?").bind(job.id).first()) continue;
-    const stale = !job.dispatched_at || Date.parse(job.dispatched_at) < now.getTime() - 20 * 60_000;
-    const failedRetry = job.status === "failed" && Date.parse(job.updated_at) < now.getTime() - 5 * 60_000;
-    if ((job.status === "pending" || (job.status === "dispatched" && stale) || failedRetry) && job.attempts < 5) {
-      ready.push(job);
-    }
-  }
-  health.lastSourcePollSuccessAt = new Date().toISOString();
-  return { ready, health };
 }
 
 function telegramClient(env, logger, budgetMs = 25_000) {
@@ -439,14 +440,6 @@ async function handleMaintenance(request, env, pathname, context) {
   if (!maintenanceLanes(env).includes(lane)) return json({ ok: false }, 404);
   if (request.method !== "POST") return json({ ok: false }, 405);
   const interval = Math.floor(Number(request.headers.get("x-maintenance-time")) / 60000);
-  // Extra ticks only take the source lease if a PDF needs processing. The
-  // regular poll rechecks Drive under lock before it can dispatch a job.
-  if (probe) {
-    const candidates = await discoverCandidates(configFromEnv(env), new Date(), createLogger(env.LOG_LEVEL || "info"));
-    if (!candidates.length) return json({ ok: true });
-    const state = await studentSourceSnapshot(env.DB);
-    if (!candidates.some(candidate => needsStudentParse(state, candidate))) return json({ ok: true });
-  }
   const combinedSourceLease = lane === "source" || lane === "teacher-source";
   const claim = async () => (await env.DB.prepare("INSERT INTO runtime_locks(name,owner,locked_until) VALUES(?,'maintenance',?) ON CONFLICT(name) DO UPDATE SET locked_until=excluded.locked_until WHERE runtime_locks.locked_until<excluded.locked_until").bind(`maintenance-admission:${lane}`, interval).run()).meta?.changes > 0;
   // Idle probes only read current state and coalesce health. Claim the signed
@@ -461,7 +454,7 @@ async function handleMaintenance(request, env, pathname, context) {
       if (result?.duplicate) return result;
       await patchHealth(env.DB, { lastAttentionSuccessAt: new Date().toISOString(), attentionError: null }, { heartbeatKey: "lastAttentionSuccessAt" });
     })
-    : scheduled(env, lane, combinedSourceLease || lane === "live" ? interval : null, lane === "queues" ? claim : null);
+    : scheduled(env, lane, combinedSourceLease || lane === "live" ? interval : null, lane === "queues" ? claim : null, probe);
   // Keep the claimed work alive if the caller disconnects. Never retry an
   // ambiguous dispatch inside the same tick; durable queues resume next minute.
   context.waitUntil(task.catch(() => {}));
@@ -482,28 +475,37 @@ async function handleMaintenance(request, env, pathname, context) {
 }
 
 async function pollTeacherSource(env, config, logger, interval = null) {
-  return withStateLock(env.DB, async () => {
-    const files = await discoverTeacherFiles({ config, database: env.DB });
+  if (await sourceTickSeen(env.DB, "teacher-source", interval)) return { duplicate: true };
+  const files = await discoverTeacherFiles({ config, database: env.DB });
+  const readyFiles = async create => {
     const documents = files.length ? (await env.DB.prepare(
       "SELECT source_id,fingerprint FROM teacher_documents WHERE source_id IN (SELECT value FROM json_each(?))",
     ).bind(JSON.stringify(files.map(file => file.id))).all()).results : [];
     const fingerprints = new Map(documents.map(row => [row.source_id, row.fingerprint]));
-    let dispatched = 0;
+    const ready = [];
     for (const file of files) {
       if (fingerprints.get(file.id) === sourceFingerprint(file)) continue;
-      const job = await ensureParseJob(env.DB, file, new Date().toISOString());
+      const job = await findParseJob(env.DB, file)
+        ?? (create ? await ensureParseJob(env.DB, file, new Date().toISOString()) : null);
+      if (!job) return [file];
       const retryAt = Date.parse(job.updated_at) + (job.status === "failed" ? 300000 : 1200000);
-      if ((job.status === "pending" || (["failed", "dispatched"].includes(job.status) && retryAt < Date.now())) && job.attempts < 5 && dispatched < 2) {
-        await dispatchJob(env, job);
-        dispatched++;
-      }
+      if ((job.status === "pending" || (["failed", "dispatched"].includes(job.status) && retryAt < Date.now())) && job.attempts < 5)
+        ready.push(job);
+      if (ready.length === 2) break;
     }
+    return ready;
+  };
+  if (!(await readyFiles(false)).length) return { checked: true, value: { files: files.length, dispatched: 0 } };
+  return withStateLock(env.DB, async () => {
+    const jobs = await readyFiles(true);
+    for (const job of jobs) await dispatchJob(env, job);
+    const dispatched = jobs.length;
     logger.info("teacher_source_complete", { files: files.length, dispatched });
     return { files: files.length, dispatched };
   }, { name: "teacher-source", leaseMs: 180000, interval });
 }
 
-async function scheduled(env, lane = "all", interval = null, admit = null) {
+async function scheduled(env, lane = "all", interval = null, admit = null, probe = false) {
   const config = configFromEnv(env);
   const now = new Date();
   const cacheKey = JSON.stringify([env.CF_VERSION_METADATA?.id ?? "local", config.bells, config.pinSwitchTime, config.timezone, config.displayGroup]);
@@ -565,25 +567,39 @@ async function scheduled(env, lane = "all", interval = null, admit = null) {
   // The source lease is independent of Telegram's state lease. Discovery and
   // GitHub dispatch continue during a busy or interrupted Telegram invocation.
   if (lane === "source" || lane === "all") {
-  const source = await phase("source_poll", () => withStateLock(env.DB, async () => {
+  const source = await phase("source_poll", async () => {
+    if (await sourceTickSeen(env.DB, "source", interval)) return { acquired: false, duplicate: true };
     const candidates = await discoverCandidates(config, new Date(), logger);
-    // Discovery needs document fingerprints and the existence of dates, not
-    // the complete lesson bodies and their published copies.
-    const store = { state: await studentSourceSnapshot(env.DB) };
-    const { ready, health } = await pollSourceAndDispatch(env, store, config, logger, new Date(), candidates);
-    for (const job of ready) {
-      await phase("github_dispatch", async () => {
-        await dispatchJob(env, job);
-        logger.info("parse_job_dispatched", { jobId: job.id, date: job.schedule_date, attempt: job.attempts + 1 });
-      });
+    const health = () => {
+      const at = new Date();
+      return { lastSourcePollAt: at.toISOString(), lastSourcePollSuccessAt: at.toISOString(),
+        nextSourcePollAt: new Date(at.getTime() + 60_000).toISOString() };
+    };
+    if (!candidates.length || !(await studentParseCandidates(env.DB, await studentSourceSnapshot(env.DB), candidates, new Date())).length) {
+      return { acquired: true, value: health() };
     }
-    return health;
-  }, { name: "source", leaseMs: 180_000, interval }));
+    return withStateLock(env.DB, async () => {
+      // Re-read durable source state under the execution lease before writing.
+      const ready = await studentParseCandidates(env.DB, await studentSourceSnapshot(env.DB), candidates, new Date(), true);
+      for (const job of ready) {
+        await phase("github_dispatch", async () => {
+          await dispatchJob(env, job);
+          logger.info("parse_job_dispatched", { jobId: job.id, date: job.schedule_date, attempt: job.attempts + 1 });
+        });
+      }
+      return { ...health(), ...(ready.length ? { lastSourceChangeAt: new Date().toISOString() } : {}) };
+    }, { name: "source", leaseMs: 180_000, interval });
+  });
   if (source?.acquired) sourceHealth = source.value;
   if (source && !source.acquired) {
     logger.warn("source_poll_deferred", { reason: "source_lock_busy_or_tick_seen" });
     return source; // No successful poll: retain its error and heartbeat.
   }
+  }
+  if (probe && !errors.length && !sourceHealth.lastSourceChangeAt) {
+    // Keep an idle extra poll from clearing a dispatch failure recorded by
+    // the regular lane. Its next regular check still advances the heartbeat.
+    return;
   }
   const latest = errors.at(-1);
   const failure = latest ? { at: new Date().toISOString(), event: latest.event, message: latest.error.message } : null;

@@ -25,7 +25,7 @@ if (baseline) {
   ({ PersonalStore, deliverUser, enqueueDue, renderPersonal }=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64')));
 }
 
-const names = ['idle', 'unchanged', 'lesson-end-with-tomorrow', 'new-single', 'new-multipart', 'subject-change', 'metadata-only'];
+const names = ['idle', 'obsolete-delivery', 'unchanged', 'lesson-end-with-tomorrow', 'new-single', 'new-multipart', 'subject-change', 'metadata-only'];
 const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("local benchmark")}}',
   compatibilityDate: '2026-09-14', d1Databases: Object.fromEntries(names.map((_, i) => ['DB'+i, 'cost-'+i])) }));
 const output = [];
@@ -67,7 +67,7 @@ try {
       }
     }
     const now = name==='lesson-end-with-tomorrow' ? new Date('2026-11-12T09:00:00+03:00') : at;
-    if(name!=='idle' && name!=='lesson-end-with-tomorrow') await store.enqueue(user,'card',today.date,{due:now.getTime()});
+    if(!['idle','obsolete-delivery','lesson-end-with-tomorrow'].includes(name)) await store.enqueue(user,'card',today.date,{due:now.getTime()});
     measuring=true;
     const invoke = async (time, action, router=false) => { counts.invocations++; store=new PersonalStore(db); await store.budget(new Date(time),1,{router,userWork:!router});
       const realNow=Date.now; Date.now=()=>time;
@@ -77,6 +77,7 @@ try {
     if(name==='lesson-end-with-tomorrow') await invoke(now.getTime(),s=>enqueueDue(s,now.getTime()),true);
     let time=now.getTime(),turns=0;
     const client={async call(method,body){counts.telegram.push(method);return method==='sendMessage'?{message_id:1000+counts.telegram.length}:true;}};
+    if(name==='obsolete-delivery') await invoke(time,s=>deliverUser(s,client,100,{now}));
     while(true) {
       const job=await raw.prepare("SELECT due FROM jobs WHERE status='pending' ORDER BY due LIMIT 1").first();
       if(!job) break;

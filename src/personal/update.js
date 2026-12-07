@@ -49,7 +49,7 @@ export function collectPersonalUpdate(update, botId) {
       return { update_id: update.update_id, userId: from.id, action: "hw:text",
         homeworkPrompt: title, homeworkPromptId: prompt.message_id, homeworkText: content.length <= homeworkTextLimit ? content : "" };
     }
-    action = ({ "/student": "start", "/start": "start", "/today": "today", "/day": "today", "/tomorrow": "tomorrow", "/next": "next", "/latest": "schedule", "/stop": "pause", "/status": "diagnostics" })[command];
+    action = ({ "/student": "start", "/start": "start", "/app": "app", "/today": "today", "/day": "today", "/tomorrow": "tomorrow", "/next": "next", "/latest": "schedule", "/stop": "pause", "/status": "diagnostics" })[command];
     const statusPage = action === "diagnostics" && /^\/status(?:@\w+)?\s+([1-9]\d{0,4})$/iu.exec(message.text.trim());
     if (statusPage) action += ":" + statusPage[1];
     if (!action && !command.startsWith("/") && !prompt && typeof message.text === "string" && message.text.trim()) {

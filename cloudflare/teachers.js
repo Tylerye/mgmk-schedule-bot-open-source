@@ -5,6 +5,8 @@ import { addDays, dateInTimezone, timeInTimezone } from "../src/dates.js";
 import { withStateLock } from "./d1-store.js";
 import { createHash } from "node:crypto";
 import { TelegramClient, isMessageNotModified, isMessageUneditable } from "../src/telegram.js";
+import { PRIVATE_COMMAND_LANGUAGES, privateCommands, privateCommandsVersion } from "../src/bot-commands.js";
+import { miniAppMenuUrl } from "../src/personal/miniapp-access.js";
 
 // The owner's preview has its own seat and delivery state. It reads the real
 // teacher's schedule without claiming that teacher's enrollment or pins.
@@ -14,10 +16,10 @@ export const TEACHER_ACCOUNTS = [...TEACHERS, {
 }];
 function sourceTeacherId(id) { return TEACHER_ACCOUNTS.find(t => t.id === id)?.sourceTeacherId ?? id; }
 
-const commands = new Map([["/start", "next"], ["/today", "today"], ["/tomorrow", "tomorrow"], ["/latest", "next"], ["/previous", "previous"], ["/stop", "pause"]]);
+const commands = new Map([["/start", "next"], ["/app", "app"], ["/today", "today"], ["/tomorrow", "tomorrow"], ["/latest", "next"], ["/previous", "previous"], ["/stop", "pause"]]);
 const teacherIcon = (key, branded) => branded ? themeIcon(key, true) + " " : "";
 const teacherHeading = (key, title, branded) => teacherIcon(key, branded) + "<b>" + title + "</b>";
-const actions = new Set(["today", "tomorrow", "next", "previous", "full", "compact", "pause", "resume"]);
+const actions = new Set(["today", "tomorrow", "next", "previous", "full", "compact", "pause", "resume", "app"]);
 function clientFor(env, logger) { return new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000, abortSignal: AbortSignal.timeout(25000) }); }
 
 export async function collectTeacherUpdate(database, update, config = {}) {
@@ -200,19 +202,24 @@ async function commandSchedule(database, teacherId, action, today, reference) {
     ?? await database.prepare(base + " ORDER BY date DESC LIMIT 1").bind(source).first();
 }
 
-async function drainTeacherInbox({ database, client, teacher, user, config, now }) {
+async function drainTeacherInbox({ database, client, teacher, user, config, now, appUrl }) {
   const rows = (await database.prepare("SELECT * FROM teacher_inbox WHERE teacher_id=? AND status='pending' AND retry_at<=? ORDER BY update_id LIMIT 3").bind(teacher.id, now.getTime()).all()).results;
   for (const row of rows) {
     const action = JSON.parse(row.payload);
     if (action.userId !== user.user_id || action.teacherId !== teacher.id) continue;
-    if (action.welcome && client.call) await client.call("setMyCommands", { scope: { type: "chat", chat_id: user.user_id }, commands: [
-      { command: "start", description: "Личный кабинет преподавателя" },
-      { command: "today", description: "Мое расписание на сегодня" },
-      { command: "tomorrow", description: "Мое расписание на завтра" },
-      { command: "latest", description: "Ближайшее опубликованное расписание" },
-      { command: "previous", description: "Предыдущее расписание" },
-      { command: "stop", description: "Приостановить автообновления" },
-    ] });
+    if (!user.previewManual && client.call) {
+      for (const language_code of PRIVATE_COMMAND_LANGUAGES) {
+        const key = `commands-v2:${teacher.id}:${language_code}`;
+        const version = privateCommandsVersion(language_code, Boolean(appUrl));
+        if ((await database.prepare("SELECT value FROM teacher_settings WHERE key=?").bind(key).first())?.value === version) continue;
+        try {
+          await client.call("setMyCommands", { scope: { type: "chat", chat_id: user.user_id }, language_code,
+            commands: privateCommands(language_code, Boolean(appUrl)) });
+        } catch { break; } // A failed menu update must not hold up the timetable.
+        await database.prepare("INSERT INTO teacher_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+          .bind(key, version).run();
+      }
+    }
     if (action.action === "pause" || action.action === "resume") {
       user.notifications = action.action === "resume" ? 1 : 0;
       await database.prepare("UPDATE teacher_users SET notifications=? WHERE teacher_id=? AND user_id=?").bind(user.notifications, teacher.id, user.user_id).run();
@@ -222,13 +229,14 @@ async function drainTeacherInbox({ database, client, teacher, user, config, now 
     const target = ownerPreview && TEACHERS.find(item => item.id === action.target);
     const shownTeacher = target ? { ...target, sourceTeacherId: target.id } : teacher;
     const list = action.action === "list";
+    const openApp = action.action === "app" && appUrl;
     const today = dateInTimezone(now, config.timezone);
-    const selected = list ? null : await commandSchedule(database, target?.id ?? teacher.id, action.action, today, action.date);
+    const selected = list || openApp ? null : await commandSchedule(database, target?.id ?? teacher.id, action.action, today, action.date);
     const full = action.action === "full" || (action.action !== "compact" && selected?.date < today);
     const formatted = selected && formatTeacherSchedule(JSON.parse(selected.payload), shownTeacher, {
       now, timezone: config.timezone, full, branded: user.branded,
     });
-    const text = list ? teacherHeading("group", "Выберите преподавателя", user.branded) : action.welcome
+    const text = openApp ? "Приложение" : list ? teacherHeading("group", "Выберите преподавателя", user.branded) : action.welcome
       ? teacherHeading("menu", "Здравствуйте! Это ваш кабинет МГМК", user.branded)
         + "\n\nВыберите день, чтобы посмотреть уроки\nНовое расписание и правки придут сюда"
       : ["pause", "resume"].includes(action.action)
@@ -236,7 +244,8 @@ async function drainTeacherInbox({ database, client, teacher, user, config, now 
           ? "\n\nБуду присылать новое расписание и правки"
           : "\n\nАвтообновления на паузе\nУроки можно посмотреть кнопками")
         : formatted || teacherHeading("view", action.action === "previous" ? "Предыдущего расписания пока нет" : "Расписания на этот день пока нет", user.branded);
-    const replyMarkup = list ? { inline_keyboard: TEACHERS.map(item => [themedButton(item.name,
+    const replyMarkup = openApp ? { inline_keyboard: [[{ text: "Приложение", web_app: { url: appUrl } }]] }
+      : list ? { inline_keyboard: TEACHERS.map(item => [themedButton(item.name,
       { callback_data: "teacher:next:" + item.id }, "group", { branded: user.branded, style: "success", plain: true })]) }
       : teacherKeyboard(user, selected?.date, full, target?.id);
     if (action.callbackId && selected && !target && !["pause", "resume"].includes(action.action)) {
@@ -414,7 +423,8 @@ export async function teacherMaintenance(env, config, logger, teacherId, now = n
     user.previewManual = env.PERSONAL_ENABLED === "true" && Boolean(teacher.sourceTeacherId);
     user.branded = env.TEACHER_BRANDED_MENU === "true";
     const client = suppliedClient ?? clientFor(env, logger);
-    const context = { database: env.DB, client, teacher, user, config, now };
+    const appUrl = miniAppMenuUrl({ ...env, MINIAPP_URL: env.WORKER_PUBLIC_ORIGIN?.replace(/\/$/u, "") + "/app/" }, user.user_id);
+    const context = { database: env.DB, client, teacher, user, config, now, appUrl };
     await drainTeacherInbox(context);
     if (!user.notifications || user.previewManual) { await saveTeacherCheck(env,config,teacher,now); return; }
     const today = dateInTimezone(now, config.timezone);

@@ -81,7 +81,15 @@ function measure() {
   islandLeft = rect.left + island.clientLeft;
   slot = island.clientWidth / buttons.length;
 }
-function position(value) { glider.style.transform = "translate3d(" + value * 100 + "%,0,0)"; }
+// A longer trip takes a little longer, so the glider keeps one speed feel
+// instead of jumping across the bar in the same time as a single step.
+let at = 0;
+function position(value) {
+  const distance = Math.abs(value - at);
+  at = value;
+  glider.style.setProperty("--glide", Math.round(Math.min(380, 260 + 40 * distance)) + "ms");
+  glider.style.transform = "translate3d(" + value * 100 + "%,0,0)";
+}
 // Tabs switch at once, like native tab bars. The glider is a compositor-only
 // transform on its own layer, so painting the screen does not stall it.
 let swapFrame;

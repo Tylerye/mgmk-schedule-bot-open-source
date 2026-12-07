@@ -43,8 +43,8 @@ export async function telegramPrivacy(env, update) {
     || from.is_bot || message.chat.id !== from.id) return {};
   const language = readLanguage(from);
   const en = language === "en";
-  const command = !callback && /^\/(start|student|delete|teacher)(?:@\w+)?(?:\s|$)/iu.exec(message.text ?? "")?.[1]?.toLowerCase();
-  const consent = /^privacy:agree:(\d{1,5}):(start|student|teacher)$/u.exec(callback?.data ?? "");
+  const command = !callback && /^\/(start|student|app|delete|teacher)(?:@\w+)?(?:\s|$)/iu.exec(message.text ?? "")?.[1]?.toLowerCase();
+  const consent = /^privacy:agree:(\d{1,5}):(start|student|app|teacher)$/u.exec(callback?.data ?? "");
   const deleteConfirmed = callback?.data === "privacy:delete";
   if (command === "delete") return { stop: response("sendMessage", { chat_id: from.id,
     text: en ? "Delete your profile, settings and homework? Messages from the bot will stop" : "Удалить профиль, настройки и ДЗ? Бот перестанет присылать сообщения",
@@ -97,6 +97,7 @@ export async function deleteMainAccount(database, id) {
         ...["teacher_inbox", "teacher_publications", "teacher_notices"].map(table => [`DELETE FROM ${table} WHERE teacher_id=?`, key]),
         ...["view", "render"].map(type => prefix("DELETE FROM teacher_settings WHERE key>=? AND key<?", `${type}:${key}`)),
         ["DELETE FROM teacher_settings WHERE key=?", `maintenance:${key}`],
+        prefix("DELETE FROM teacher_settings WHERE key>=? AND key<?", `commands-v2:${key}`),
         ["DELETE FROM teacher_users WHERE user_id=?", id],
       );
     }

@@ -11,8 +11,9 @@ const decodeUser = row => row && { ...row, auto_pin: row.auto_pin === null ? tru
 const selectUser = id => ["SELECT u.*, p.value AS auto_pin, EXISTS(SELECT 1 FROM settings WHERE key=?) AS has_homework "
   + "FROM users u LEFT JOIN settings p ON p.key=? WHERE u.user_id=?", `homework:${id}`, `auto-pin:${id}`, id];
 const ownsLock = ' AND EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)';
-const selectJob = (id, due, mode, token) => ["SELECT * FROM jobs WHERE user_id=? AND status='pending' AND due<=?"
-  + manualJobsOnly(mode) + (token ? ownsLock : '') + " ORDER BY priority,due,id LIMIT 1", id, due, ...(token ? [id, token] : [])];
+const readyJob = " FROM jobs WHERE user_id=? AND status='pending' AND due<=?";
+const selectJob = (id, due, mode, token) => ["SELECT *" + readyJob + manualJobsOnly(mode)
+  + (token ? ownsLock : '') + " ORDER BY priority,due,id LIMIT 1", id, due, ...(token ? [id, token] : [])];
 export function jobConflictUpdate({ publication = false } = {}) {
   // An automatic refresh can also satisfy a pending manual request. Keep its
   // priority and verification, while allowing a publication to create a card.
@@ -142,10 +143,16 @@ export class PersonalStore {
       + conflict.replace('revision=excluded.revision', 'revision=jobs.revision+1'), id, user.user_id, user.epoch, kind, date, priority, due, JSON.stringify(payload)];
   }
   async enqueue(user, kind, date, options) { return this.batch([this.jobStatement(user, kind, date, options)]); }
-  async lock(id, now, action, { deliveryMode } = {}) {
+  async lock(id, now, action, { deliveryMode, dueOnly = false } = {}) {
     const token = crypto.randomUUID();
-    const claim = ["INSERT INTO locks(user_id,token,expires_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
-      + "token=excluded.token,expires_at=excluded.expires_at WHERE locks.expires_at<=? RETURNING token", id, token, now + 90000, now];
+    const admission = dueOnly
+      ? ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=?)", id, now]
+      : deliveryMode === undefined ? ["1"]
+        : ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) AND EXISTS(SELECT 1" + readyJob + manualJobsOnly(deliveryMode) + ")", id, id, now];
+    const claim = ["INSERT INTO locks(user_id,token,expires_at) SELECT ?,?,? WHERE "
+      + admission[0]
+      + " ON CONFLICT(user_id) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at WHERE locks.expires_at<=? RETURNING token",
+    id, token, now + 90000, ...admission.slice(1), now];
     let row, work;
     if (deliveryMode === undefined) row = await this.first(...claim);
     else {

@@ -41,6 +41,8 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
       for(const sql of (await readFile('personal/migrations/'+file,'utf8')).replace(/--[^\n]*/gu,'').replace(/;\s*END;/gi,'__TRIGGER_END__;').split(';').map(s=>s.replaceAll('__TRIGGER_END__','; END;')).filter(s=>s.trim())) await db.prepare(sql).run();
     const date=dateInTimezone(new Date(),'Europe/Minsk'), schedule=await sampleSchedule('8Са',date);
     await db.prepare("INSERT INTO users(user_id,group_id,sound) VALUES(100,'8СА',0),(200,'8СА',1)").run();
+    for (const code of ['', 'ru', 'en'])
+      await db.prepare("INSERT INTO settings VALUES(?,?)").bind(`commands-v2:100:${code}`, JSON.stringify(`${code || 'ru'}:0`)).run();
     await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES('today',?,1,'{}',1,'ready')").bind(date).run();
     await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,'today',1)").bind(date).run();
     await db.prepare("INSERT INTO snapshots(dataset_id,group_id,hash,payload) VALUES('today','8СА',?,?)").bind(schedule.hash,JSON.stringify(schedule)).run();

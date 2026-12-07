@@ -7,6 +7,7 @@ import { screenHash, isTimetableMessage, richScreen } from './screen-state.js';
 import { hasLessonSummary, lessonDetailsChanges } from "./lesson-summary.js";
 import { discardHomeworkDraft, homeworkOnCard, homeworkScreen, readCardHomework, readHomework } from "./homework.js";
 import { groupSearch } from "./update.js";
+import { PRIVATE_COMMAND_LANGUAGES, privateCommandsVersion } from "../bot-commands.js";
 import { t, menu, button, backToMenu, screenText, supportKeyboard, settingsKeyboard, groupsKeyboard, initialDates, selectedDate, renderPersonal, informationText, informationKeyboard, widgetGroup, widgetLabel } from "./view.js";
 
 export { collectPersonalUpdate } from "./update.js";
@@ -37,7 +38,7 @@ export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
   return Number(inserted.meta?.changes ?? 0) > 0;
 }
 
-export async function processPersonalInbox(store, row, now = new Date(), { ownerId, widgetEnabled = false, brandedMenu = false, homeworkMedia = false, miniAppUrl = null } = {}) {
+export async function processPersonalInbox(store, row, now = new Date(), { ownerId, widgetEnabled = false, brandedMenu = false, homeworkMedia = false, miniAppUrl = null, syncCommands = false } = {}) {
   const update = JSON.parse(row.payload);
   const job = (user, kind, date, options = {}) => store.jobStatement(user, kind, date, { due: now.getTime(), ...options });
   let earlier = null;
@@ -105,6 +106,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     const groups = async () => catalog ??= (await store.groups()).sort((a, b) =>
       Number.parseInt(a.id, 10) - Number.parseInt(b.id, 10) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const jobs = [], replies = [];
+    const commandJobs = [];
     const mainMenu = () => menu(user, widgetEnabled, brandedMenu, miniAppUrl);
     const reply = (text, keyboard = mainMenu(), editId = update.messageId ?? null) => { if (!app) replies.push({ text, keyboard, editId }); };
     const titled = (icon, text) => screenText(icon, text, brandedMenu);
@@ -140,9 +142,9 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     // Only the latest navigation request should survive rapid taps
     const supersedeNavigation = ["UPDATE jobs SET status='superseded',completed_at=COALESCE(completed_at,unixepoch()*1000),"
       + "payload=CASE WHEN json_extract(payload,'$.homework')=1 THEN '{}' ELSE payload END "
-      + "WHERE user_id=? AND status='pending' AND kind IN ('reply','callback','commands')", user.user_id];
+      + "WHERE user_id=? AND status='pending' AND kind IN ('reply','callback')", user.user_id];
     if (!app && !action.startsWith("hw:showmedia:")) jobs.push(supersedeNavigation);
-    if (action === "start") action = user.group_id ? "menu" : "language";
+    if (action === "start" || (action === "app" && !miniAppUrl)) action = user.group_id ? "menu" : "language";
     if ((action === "menu" || update.action === "start") && user.has_homework) jobs.push(discardHomeworkDraft(user.user_id));
     if (action === "hw" || action.startsWith("hw:")) {
       const refreshDates = new Set();
@@ -161,6 +163,9 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
           + "epoch=excluded.epoch,due=excluded.due,payload=excluded.payload,revision=excluded.revision,status='pending',completed_at=NULL "
           + "WHERE jobs.status<>'pending'", jobId, user.user_id, user.epoch, String(view.mediaItem), now.getTime(), row.update_id, user.user_id]);
       } else if (!view.silent) reply(view.text, view.keyboard, view.editId);
+    } else if (action === "app" && miniAppUrl) {
+      const label = user.language === "en" ? "App" : "Приложение";
+      reply(label, { inline_keyboard: [[{ text: label, web_app: { url: miniAppUrl } }]] }, null);
     } else if (action === "language") {
       const en = user.language === "en";
       reply(titled("language", en ? "<b>Pick a language</b>" : "<b>На каком языке будем общаться?</b>"), {
@@ -319,10 +324,16 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     // Returning from a block re-enables delivery, but pause remains a choice.
     if (app) { user.screen = original.screen; user.support_seen = original.support_seen; }
     else user.blocked = 0;
-    if (update.action.startsWith("lang:")) {
-      for (const languageCode of ["", "ru", "en"]) {
-        if (await store.setting(`commands-v1:${user.user_id}:${languageCode}`) !== user.language)
-          jobs.push(job(user, "commands", languageCode, { priority: 5, payload: { manual: true } }));
+    if (!app && syncCommands) {
+      const keys = PRIVATE_COMMAND_LANGUAGES.map(code => `commands-v2:${user.user_id}:${code}`);
+      const markers = new Map((await store.all("SELECT key,value FROM settings WHERE key IN (?,?,?)", ...keys))
+        .map(row => [row.key, JSON.parse(row.value)]));
+      for (const [index, code] of PRIVATE_COMMAND_LANGUAGES.entries()) {
+        const version = privateCommandsVersion(code || user.language, Boolean(miniAppUrl));
+        if (markers.get(keys[index]) === version) continue;
+        const pending = await store.first("SELECT 1 FROM jobs WHERE id=? AND status='pending' AND epoch=? AND json_extract(payload,'$.version')=?",
+          `${user.user_id}:commands:${code}`, user.epoch, version);
+        if (!pending) commandJobs.push(job(user, "commands", code, { priority: 5, payload: { manual: true, version } }));
       }
     }
     const starting = update.action === "start" && user.group_id;
@@ -379,7 +390,7 @@ export async function processPersonalInbox(store, row, now = new Date(), { owner
     // Insert after superseding older navigation jobs. Keep the visible reply
     // first; the transient acknowledgement must not delay the screen edit.
     if (update.callbackId && !update.acknowledged) jobs.push(job(user, "callback", String(row.update_id), { priority: -1, payload: { callbackId: update.callbackId, manual: true } }));
-    await store.batch([...(changed.length ? [[`UPDATE users SET ${changed.map(k => `${k}=?`).join(",")} WHERE user_id=?`, ...changed.map(k => user[k]), user.user_id]] : []), ...jobs,
+    await store.batch([...(changed.length ? [[`UPDATE users SET ${changed.map(k => `${k}=?`).join(",")} WHERE user_id=?`, ...changed.map(k => user[k]), user.user_id]] : []), ...jobs, ...commandJobs,
       ["UPDATE inbox SET status='done',payload='{}',completed_at=COALESCE(completed_at,unixepoch()*1000) WHERE update_id=?", row.update_id]]);
   });
   return earlier === null ? acquired : { earlier };

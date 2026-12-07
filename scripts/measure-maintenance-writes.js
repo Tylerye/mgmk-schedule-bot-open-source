@@ -12,12 +12,14 @@ const wrapper=`import worker from './cloudflare/worker.js';
 const RealDate=Date;let clock=Date.parse('2026-11-12T07:00:00+03:00');
 globalThis.Date=class extends RealDate{constructor(...args){super(...(args.length?args:[clock]));}static now(){return clock;}};
 let counts;
-function dbProxy(db){const record=(sql,r)=>{counts.rowsWritten+=r.meta?.rows_written??0;counts.rowsRead+=r.meta?.rows_read??0;counts.queries++;return r;};
+function dbProxy(db){const record=(sql,r)=>{const written=r.meta?.rows_written??0;counts.rowsWritten+=written;counts.rowsRead+=r.meta?.rows_read??0;counts.queries++;
+ const table=sql.match(/^\\s*(?:INSERT(?: OR \\w+)? INTO|UPDATE|DELETE FROM) (\\w+)/iu)?.[1];
+ if(written&&table)counts.writesByTable[table]=(counts.writesByTable[table]??0)+written;return r;};
  const statement=(sql,args=[])=>{const raw=db.prepare(sql).bind(...args);return{raw,sql,bind(...a){return statement(sql,a)},async all(){return record(sql,await raw.all())},async run(){return record(sql,await raw.run())},async first(col){const r=record(sql,await raw.all()),row=r.results[0]??null;return col?row?.[col]??null:row;}};};
  return{prepare:statement,async batch(ss){return(await db.batch(ss.map(s=>s.raw))).map((r,i)=>record(ss[i].sql,r));}};
 }
 export default{async fetch(req,env,ctx){
- if(new URL(req.url).pathname==='/measure'){clock+=60000;counts={rowsWritten:0,rowsRead:0,queries:0};const pending=[];
+ if(new URL(req.url).pathname==='/measure'){clock+=60000;counts={rowsWritten:0,rowsRead:0,queries:0,writesByTable:{}};const pending=[];
  await worker.scheduled({cron:'* * * * *'},env,{waitUntil(p){pending.push(p)}});await Promise.all(pending);return Response.json(counts);}
  return worker.fetch(req,{...env,DB:dbProxy(env.DB)},ctx);
 }};`;
@@ -42,6 +44,8 @@ try{
  {const r=await mf.dispatchFetch('http://localhost/measure');if(!r.ok)throw Error((await r.text()).slice(0,1200));} // Warm-up excluded.
  telegram=0;lanes=0;drive=0;
  const minutes=[];for(let i=0;i<9;i++){const r=await mf.dispatchFetch('http://localhost/measure');if(!r.ok)throw Error((await r.text()).slice(0,1200));minutes.push(await r.json());}
- const result={minutes,totals:minutes.reduce((a,r)=>({rowsWritten:a.rowsWritten+r.rowsWritten,rowsRead:a.rowsRead+r.rowsRead,queries:a.queries+r.queries}),{rowsWritten:0,rowsRead:0,queries:0}),httpLanes:lanes,telegram,drive};
+ const writesByTable={};
+ for(const minute of minutes)for(const [table,written] of Object.entries(minute.writesByTable))writesByTable[table]=(writesByTable[table]??0)+written;
+ const result={minutes,totals:minutes.reduce((a,r)=>({rowsWritten:a.rowsWritten+r.rowsWritten,rowsRead:a.rowsRead+r.rowsRead,queries:a.queries+r.queries}),{rowsWritten:0,rowsRead:0,queries:0}),writesByTable,httpLanes:lanes,telegram,drive};
  console.log(JSON.stringify(result,null,2));if(process.argv[2])await writeFile(process.argv[2],JSON.stringify(result,null,2)+'\n');
 }finally{await mf.dispose();}

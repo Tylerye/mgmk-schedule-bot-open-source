@@ -88,6 +88,14 @@ export async function patchHealth(database, patch, { heartbeatKey, now = new Dat
 
 // Telegram work is bounded to 25 seconds. An interrupted invocation must not
 // stall more than the next minute tick; slow discovery has a separate lease.
+export async function sourceTickSeen(database, name, interval) {
+  if (interval === null) return false;
+  return Boolean(await database.prepare("SELECT 1 FROM runtime_locks WHERE "
+    + "(name=? AND (locked_until>? OR COALESCE(json_extract(CASE WHEN json_valid(owner) THEN owner ELSE '{}' END,'$.interval'),-1)>=?)) "
+    + "OR (name=? AND locked_until>=?) LIMIT 1")
+    .bind(name, Date.now(), interval, `maintenance-admission:${name}`, interval).first());
+}
+
 export async function withStateLock(database, task, { name = "state", leaseMs = name === "state" ? 60_000 : 180_000, interval = null } = {}) {
   const lane = name === 'state' ? 'live' : name.replace(/^teacher:/u, 'teacher-');
   if (interval !== null && (!(['state', 'source', 'teacher-source'].includes(name) || name.startsWith('teacher:')) || !Number.isSafeInteger(interval) || interval < 0)) throw new Error('Invalid maintenance interval');

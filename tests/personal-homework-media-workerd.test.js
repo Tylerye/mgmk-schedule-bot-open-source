@@ -145,6 +145,8 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     const date = addDays(dateInTimezone(new Date(), "Europe/Minsk"), 1), schedule = await sampleSchedule(group, date);
     const subject = schedule.lessons[0].variants[0].subject;
     await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?,?),(200,?)").bind(owner, group, group).run();
+    for (const id of [owner, 200]) for (const code of ["", "ru", "en"])
+      await db.prepare("INSERT INTO settings VALUES(?,?)").bind(`commands-v2:${id}:${code}`, JSON.stringify(`${code || "ru"}:0`)).run();
     await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES('sample',?,1,'{}',1,'ready')").bind(date).run();
     await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,'sample',1)").bind(date).run();
     await db.prepare("INSERT INTO snapshots(dataset_id,group_id,hash,payload) VALUES('sample',?,?,?)").bind(group, schedule.hash, JSON.stringify(schedule)).run();

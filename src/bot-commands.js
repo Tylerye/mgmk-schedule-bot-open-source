@@ -6,6 +6,18 @@ export const GROUP_COMMANDS = [
   { command: "latest", description: "Последнее загруженное расписание" },
 ];
 
+export const PRIVATE_COMMAND_LANGUAGES = ["", "ru", "en"];
+
+export function privateCommands(language, hasApp) {
+  const en = language === "en";
+  return [
+    { command: "start", description: en ? "Personal timetable" : "Личное расписание" },
+    ...(hasApp ? [{ command: "app", description: en ? "App" : "Приложение" }] : []),
+  ];
+}
+
+export const privateCommandsVersion = (language, hasApp) => `${language}:${Number(hasApp)}`;
+
 export async function configureGroupCommands(client, chatId, adminUserId, curatorUserId = null) {
   if (!/^-\d+$/.test(String(chatId))) throw new Error("A negative group chat ID is required");
   if (!/^\d+$/.test(String(adminUserId))) throw new Error("A numeric admin user ID is required");

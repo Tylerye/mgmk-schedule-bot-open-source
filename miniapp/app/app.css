@@ -141,10 +141,12 @@ textarea:focus { border-color:var(--accent); outline:none }
 #island { position:fixed; z-index:3; left:50%; translate:-50% 0; bottom:calc(var(--s2) + var(--bottom)); width:min(calc(100% - 24px),420px);
   display:grid; grid-template-columns:repeat(var(--tabs),minmax(0,1fr)); border:4px solid var(--surface); border-radius:24px; background:var(--surface);
   box-shadow:0 0 0 1px var(--line),0 6px 24px rgb(0 0 0 / .28); touch-action:none }
-#island button { z-index:1; display:grid; justify-items:center; gap:2px; padding:7px 0 6px; font-size:11px; font-weight:600; line-height:1.15; color:var(--hint); transition:color 160ms }
-#island button[aria-current] { color:var(--link) }
+#island button { z-index:1; display:grid; justify-items:center; gap:2px; padding:7px 0 6px; font-size:11px; font-weight:600; line-height:1.15; color:var(--hint); transition:color 180ms ease }
+/* The new label lights up as the glider arrives, not before it leaves */
+#island button[aria-current] { color:var(--link); transition-delay:60ms }
+#island.dragging button { transition-delay:0s }
 #island svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; pointer-events:none }
-.glider { position:absolute; left:0; top:0; bottom:0; width:calc(100% / var(--tabs)); border-radius:20px; background:var(--tint); transition:transform 260ms var(--ease); will-change:transform; backface-visibility:hidden }
+.glider { position:absolute; left:0; top:0; bottom:0; width:calc(100% / var(--tabs)); border-radius:20px; background:var(--tint); transition:transform var(--glide,300ms) cubic-bezier(.25,1,.5,1); will-change:transform; backface-visibility:hidden }
 .rich .glider { transition:transform 380ms cubic-bezier(.3,1.3,.5,1) }
 .dragging .glider { transition:none }
 /* While held, the label under the finger lights up */

@@ -84,6 +84,8 @@ test('workerd repeat tap has no delivery invocation and fresh preferences still 
   try{
     const db=await mf.getD1Database('DB');
     for(const f of(await readdir('personal/migrations')).filter(f=>f.endsWith('.sql')).sort())for(const sql of(await readFile('personal/migrations/'+f,'utf8')).replace(/--[^\n]*/gu,'').replace(/;\s*END;/gi,'__END__;').split(';').map(s=>s.replaceAll('__END__','; END;')).filter(s=>s.trim()))await db.prepare(sql).run();
+    for (const code of ['', 'ru', 'en'])
+      await db.prepare("INSERT INTO settings VALUES(?,?)").bind(`commands-v2:200:${code}`, JSON.stringify(`${code || 'ru'}:0`)).run();
     const post=id=>mf.dispatchFetch('http://localhost/inbox',{method:'POST',headers:{authorization:'Bearer local'},body:JSON.stringify({update_id:id,userId:200,action:'settings',messageId:77,callbackId:'cb'+id,acknowledged:true})});
     assert.equal((await post(1)).status,200);
     for(let i=0;i<100;i++){if(await db.prepare("SELECT 1 FROM settings WHERE key='screen-v1:200:77'").first())break;await new Promise(r=>setTimeout(r,50));}

@@ -38,7 +38,7 @@ function accountRows(id, ownerId) {
     ...["jobs", "operations"].map(table => [table, "id>=? AND id<? AND user_id=?", `${id}:`, `${id};`, id]),
     ...(id === ownerId ? [["jobs", "id>=? AND id<? AND user_id=?", "owner:alert:", "owner:alert;", id]] : []),
     ["settings", "key IN (?,?,?,?)", ...settingNames.map(key => `${key}:${id}`)],
-    ...["screen-v1", "commands-v1"].map(prefix =>
+    ...["screen-v1", "commands-v1", "commands-v2"].map(prefix =>
       ["settings", "key>=? AND key<?", `${prefix}:${id}:`, `${prefix}:${id};`]),
   ];
 }

@@ -158,6 +158,7 @@ async function processInboxRow(store, env, row, now) {
     homeworkMedia: homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, row.user_id, env.ADMIN_USER_ID),
     widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true",
     miniAppUrl: miniAppMenuUrl(env, row.user_id),
+    syncCommands: true,
     brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
   });
   if (acquired?.earlier != null) return { ok:true, busy:true, earlier:acquired.earlier };
@@ -478,7 +479,7 @@ export default {
         const id = Number(path.split('/')[2]);
         if (budget.mode === 'normal' && pilotAllowed(env, id)) {
           await deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
-            { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS,
+            { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
               clock: Date.now, catchUp: true, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true" });
         }
       }
@@ -511,7 +512,7 @@ export default {
         if (pilotAllowed(env, id)) {
           const background = url.searchParams.get("background") === "1";
           const acquired = await deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
-            { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS,
+            { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
               homeworkMedia: homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, id, env.ADMIN_USER_ID),
               clock: Date.now, interactive: !background, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true" });
           if (background) return json({ ok: true });

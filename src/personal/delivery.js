@@ -11,7 +11,8 @@ import { backgroundPolicy } from '../background-policy.js';
 import { isTimetableMessage, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
 import { missingGroupText } from './missing-groups.js';
-import { miniAppBetaCampaign } from "./releases.js";
+import { miniAppBetaCampaign, miniAppBetaSoundCampaign } from "./releases.js";
+import { PRIVATE_COMMAND_LANGUAGES, privateCommands, privateCommandsVersion } from "../bot-commands.js";
 
 const updateSurvey = "rating-update-20261123-v1";
 const surveyFormatJob = "format-" + updateSurvey;
@@ -69,7 +70,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
   const sendsMessage = sendMethods.includes(method);
   // Repeating an edit targets the same message. The job and screen hash are
   // the existing receipt, so queued text edits need no separate intent.
-  const journal = !(queuedEdit && method === 'editMessageText');
+  const journal = method !== "setMyCommands" && !(queuedEdit && method === 'editMessageText');
   const old = journal ? await store.first("SELECT * FROM operations WHERE id=?", id) : null;
   if (old?.status === "succeeded") return { done: true, result: JSON.parse(old.result) };
   if (old?.status === "uncertain" || (old?.status === "started" && sendsMessage)) {
@@ -147,7 +148,9 @@ async function finishJob(store, job, status = "done") {
 const doneJob = job => ["UPDATE jobs SET status='done',completed_at=COALESCE(completed_at,unixepoch()*1000) WHERE id=? AND revision=?", job.id, job.revision];
 async function applyOutcome(store, job, outcome) {
   if (outcome.done) return true;
-  if (outcome.retryAt) await store.run("UPDATE jobs SET due=? WHERE id=? AND revision=?", outcome.retryAt, job.id, job.revision);
+  if (outcome.retryAt) {
+    if (outcome.retryAt !== job.due) await store.run("UPDATE jobs SET due=? WHERE id=? AND revision=?", outcome.retryAt, job.id, job.revision);
+  }
   else await finishJob(store, job, outcome.uncertain ? "uncertain" : outcome.blocked ? "blocked" : "failed");
   return false;
 }
@@ -258,7 +261,7 @@ async function pinStatement(store, user, cards, now, manual = false) {
 }
 
 export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock,
-  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, homeworkMedia = false } = {}) {
+  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, homeworkMedia = false, miniAppUrl = null } = {}) {
   const jobMode = interactive ? 'saving' : mode;
   return store.lock(id, now.getTime(), async (token, claimed, complete) => {
     const work = catchUp ? { user: await store.user(id) } : claimed;
@@ -314,13 +317,15 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       if (!item?.media?.length) { await finishJob(store, job, "cancelled"); return; }
       return deliverHomeworkMedia(store, client, user, job, homeworkMediaRequests(item, user), now.getTime(), clock, complete);
     } else if (job.kind === "commands") {
-      const w = t(user);
-      const commands = [{ command: "start", description: user.language === "en" ? "Personal timetable" : "Личное расписание" }, { command: "today", description: w.today }, { command: "tomorrow", description: w.tomorrow },
-        { command: "next", description: w.next }, { command: "stop", description: w.pause },
-        ...(String(id) === String(ownerId) ? [{ command: "teacher", description: user.language === "en" ? "Teacher timetable preview" : "Просмотр расписания преподавателя" }] : [])];
-      const result = await op(`commands:${job.date}:${job.revision}:${user.language}`, "setMyCommands", { scope: { type: "chat", chat_id: id }, language_code: job.date, commands });
+      if (!PRIVATE_COMMAND_LANGUAGES.includes(job.date)) { await finishJob(store, job, "cancelled"); return; }
+      const language = job.date || user.language;
+      const version = privateCommandsVersion(language, Boolean(miniAppUrl));
+      const key = `commands-v2:${id}:${job.date}`;
+      if (await store.setting(key) === version) { await complete([doneJob(job)]); return; }
+      const commands = privateCommands(language, Boolean(miniAppUrl));
+      const result = await op("", "setMyCommands", { scope: { type: "chat", chat_id: id }, language_code: job.date, commands });
       if (await applyOutcome(store, job, result)) {
-        await store.batch([["INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value", `commands-v1:${id}:${job.date}`, JSON.stringify(user.language)],
+        await complete([["INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value", key, JSON.stringify(version)],
           doneJob(job)]);
       }
     } else if (job.kind === "callback") {
@@ -400,10 +405,11 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       const editId = protectedMessage ? null : payload.editId;
       const rich = job.kind === "reply" ? richScreen(payload.richHtml) : null;
       const method = editId ? "editMessageText" : rich ? "sendRichMessage" : "sendMessage";
-      const betaNotice = job.kind === "alert" && job.date === miniAppBetaCampaign;
+      const betaWithSound = job.kind === "alert" && job.date === miniAppBetaSoundCampaign;
+      const betaNotice = betaWithSound || (job.kind === "alert" && job.date === miniAppBetaCampaign);
       const content = rich
         ? { chat_id: id, rich_message: rich, reply_markup: payload.keyboard, ...(editId ? {} : { disable_notification: true }) }
-        : betaNotice ? { chat_id: id, text, reply_markup: payload.keyboard, disable_web_page_preview: true, disable_notification: true }
+        : betaNotice ? { chat_id: id, text, reply_markup: payload.keyboard, disable_web_page_preview: true, disable_notification: !betaWithSound }
         : sendBody(text, payload.keyboard, job.kind !== "alert" || miniAppReminder || !user.sound);
       const body = { ...content, ...(editId ? { message_id: editId } : {}) };
       // Only standalone screens are cached: automatic cards and the owner's
@@ -599,7 +605,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       statements.push(doneJob(job));
       await complete(statements);
     } else await finishJob(store, job, "cancelled");
-  }, { deliveryMode: catchUp ? undefined : jobMode });
+  }, { deliveryMode: catchUp ? undefined : jobMode, dueOnly: catchUp });
 }
 
 // The overdue deadline survives a crash. Invalidate the old Telegram hash
