@@ -89,7 +89,6 @@ export function render() {
       cover.append(mark, LargeTitle(policy.about), Card(...policy.consent.map(line => make("p", line, "doc-line"))), actions);
       actions.append(button(policy.agree, "primary", acceptPrivacy),
         button(policy.privacy.title, "secondary", () => { consentPolicy = true; render(); }));
-      if (consent.collegeUrl) actions.append(button(policy.college, "secondary", () => webApp.openLink(consent.collegeUrl)));
       for (const control of cover.querySelectorAll("button")) control.disabled = Boolean(syncing);
       return;
     }

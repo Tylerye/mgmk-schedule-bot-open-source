@@ -5,7 +5,7 @@ import { attachmentKeyValid, collectHomeworkMedia, mediaKey } from "../src/perso
 import { InputError, readJson } from "./request-json.js";
 import { openUpload } from "./miniapp-upload.js";
 import { attachmentFingerprint, attachmentIndexValid, makeFileLink, verifyFileLink } from "./miniapp-file-link.js";
-import { accountRequest, collegeScheduleUrl, privacyEnabled } from "./account-privacy.js";
+import { accountRequest, privacyEnabled } from "./account-privacy.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 
 const jsonHeaders = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
@@ -112,7 +112,7 @@ async function handle(request, env, route, timing) {
     const result = await account(route === "bootstrap");
     if (route === "bootstrap" && (result.prompt || !result.allowed)) {
       return Response.json({ ok: true, status: result.deleting ? "deleting" : "consent", lang: result.lang,
-        version: privacyVersion, existing: result.allowed, collegeUrl: collegeScheduleUrl(env) }, { headers: jsonHeaders });
+        version: privacyVersion, existing: result.allowed }, { headers: jsonHeaders });
     }
     if (!result.allowed) return fail(403);
   }

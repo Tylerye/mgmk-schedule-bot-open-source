@@ -5,11 +5,6 @@ import { legalWords } from "../miniapp/app/legal.js";
 
 export const privacyEnabled = env => env.PERSONAL_PRIVACY_V28 === "true";
 
-export function collegeScheduleUrl(env) {
-  const folder = env.DRIVE_FOLDER_ID;
-  return /^[\w-]{15,120}$/u.test(folder ?? "") ? "https://drive.google.com/drive/folders/" + folder : null;
-}
-
 export async function accountRequest(env, action, input) {
   if (!env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return null;
   const result = await env.PERSONAL.fetch("https://personal.internal/privacy/" + action, {

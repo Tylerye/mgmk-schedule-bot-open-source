@@ -75,7 +75,7 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     const result = await app("bootstrap?v=1");
     const choice = await result.json();
     assert.equal(choice.status, "consent");
-    assert.equal(choice.collegeUrl, "https://drive.google.com/drive/folders/fixture_schedule_folder");
+    assert.equal(Object.hasOwn(choice, "collegeUrl"), false);
     assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(owner).first(), null);
     assert.equal(await db.prepare("SELECT 1 FROM privacy_accounts WHERE user_id=?").bind(owner).first(), null);
     const prompt = await webhook({ update_id: 1, message: data(owner, "/start") }).then(r => r.json());
