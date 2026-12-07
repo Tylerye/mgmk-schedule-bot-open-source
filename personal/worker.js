@@ -29,6 +29,7 @@ const FINISH_PUMP_MS = 24000;
 const CRON_PUMP_MS = 50000;
 const FINISH_SETTLE_MS = 29000;
 const DELIVERY_WAVE_USERS = 44;
+const STALE_INBOX_MS = 30 * 60000;
 const DELIVERY_LANES = 6;
 // Seek to each distinct priority so sparse queues can use the due bound.
 const pendingPriorities = "WITH RECURSIVE priorities(priority) AS ("
@@ -497,10 +498,20 @@ export default {
           await env.LEGACY.fetch("https://legacy.internal/internal/personal/recover", { method: "POST", headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}` } });
         }
       } else if (path === "/tick/inbox") {
-        const row = await store.first("SELECT * FROM inbox WHERE status='pending' ORDER BY update_id LIMIT 1");
+        const oldest = "SELECT * FROM inbox WHERE status='pending' ORDER BY update_id LIMIT 1";
+        let row = await store.first(oldest);
+        // An update that could not be processed for half an hour is closed
+        // without a reply: retrying it kept every Cron busy (07.12.2026).
+        const stale = now.getTime() - STALE_INBOX_MS;
+        if (row && row.received_at < stale) {
+          await store.run("UPDATE inbox SET status='rejected',payload='{}',completed_at=? WHERE status='pending' AND received_at<?", now.getTime(), stale);
+          row = await store.first(oldest);
+        }
         const result = row && await internal(env, `/inbox/${row.update_id}`);
+        // A busy update is woken by its lease holder or the next Cron; the
+        // pump does not spin on it.
         return json({ ok: true, delivery: Boolean(result?.delivery),
-          pending: Boolean(row && await store.first("SELECT 1 FROM inbox WHERE status='pending' LIMIT 1")) });
+          pending: Boolean(row && !result?.busy && await store.first("SELECT 1 FROM inbox WHERE status='pending' LIMIT 1")) });
       } else if (inboxRow) {
         return json(await processInboxRow(store, env, inboxRow, now, context));
       } else if (path === "/tick/fanout") {

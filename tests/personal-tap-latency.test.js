@@ -259,3 +259,19 @@ test("workerd shows the /start menu before its card and serves the next tap firs
     assert.ok(pin === -1 || pin > 2);
   } finally { await bench.dispose(); }
 });
+
+test("workerd closes an inbox update stuck for half an hour without a reply", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 5 });
+  try {
+    const old = Date.now() - 31 * 60000, fresh = Date.now() - 60000;
+    await bench.db.prepare("INSERT INTO inbox(update_id,user_id,payload,received_at) VALUES(?,?,?,?),(?,?,?,?)").bind(
+      41, 100, JSON.stringify({ update_id: 41, userId: 100, action: "today" }), old,
+      42, 100, JSON.stringify({ update_id: 42, userId: 100, action: "today" }), fresh).run();
+    const result = await (await bench.personalPost("/tick/inbox")).json();
+    await bench.drain();
+    const status = id => bench.db.prepare("SELECT status,payload FROM inbox WHERE update_id=?").bind(id).first();
+    assert.deepEqual(await status(41), { status: "rejected", payload: "{}" });
+    assert.equal((await status(42)).status, "done");
+    assert.equal(result.pending, false);
+  } finally { await bench.dispose(); }
+});
