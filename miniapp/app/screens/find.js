@@ -13,26 +13,31 @@ export function clearDirectory() { lists = new Map(); listsAt = new Map(); }
 // The in-memory lists last five minutes: free rooms change with the lessons,
 // and an app left open overnight must not keep yesterday's lists.
 const LIST_FRESH_MS = 5 * 60000;
-// Group and teacher lists change at most once a day, so a copy from today is
-// reused across opens. Rooms carry "free now" and always come from the server.
+// Group and teacher lists show at once from today's saved copy; a copy older
+// than five minutes is refreshed in the background for the next open. Rooms
+// carry "free now" and always come from the server.
 const storedKey = key => "mgmk.directory.v2." + key;
 try { for (const key of ["group", "teacher"]) localStorage.removeItem("mgmk.directory.v1." + key); } catch { /* Optional cache. */ }
 function stored(key) {
   try {
     const item = JSON.parse(localStorage.getItem(storedKey(key)));
-    return item?.date === today() && item.lang === state.lang && Array.isArray(item.value?.items) ? item.value : null;
+    return item?.date === today() && item.lang === state.lang && Array.isArray(item.value?.items)
+      ? { value: item.value, at: Number(item.at) || 0 } : null;
   } catch { return null; }
 }
 function store(key, value) {
-  try { localStorage.setItem(storedKey(key), JSON.stringify({ date: today(), lang: state.lang, value })); } catch { /* Optional cache. */ }
+  try { localStorage.setItem(storedKey(key), JSON.stringify({ date: today(), lang: state.lang, at: Date.now(), value })); } catch { /* Optional cache. */ }
 }
 function directory(key) {
   if (lists.has(key) && Date.now() - listsAt.get(key) >= LIST_FRESH_MS) lists.delete(key);
   if (!lists.has(key)) {
     listsAt.set(key, Date.now());
     const cache = lists, copy = key !== "room" && stored(key);
-    const request = copy ? Promise.resolve(copy) : api("directory",{kind:key}).then(value => { if (key !== "room") store(key, value); return value; });
+    const load = () => api("directory",{kind:key}).then(value => { if (key !== "room") store(key, value); return value; });
+    const request = copy ? Promise.resolve(copy.value) : load();
     cache.set(key, request.catch(error => { cache.delete(key); throw error; }));
+    if (copy && Date.now() - copy.at >= LIST_FRESH_MS)
+      load().then(value => { if (cache.get(key)) cache.set(key, Promise.resolve(value)); }, () => {});
   }
   return lists.get(key);
 }
@@ -95,34 +100,38 @@ function openDetail(key, item) {
     const label = own ? state.data.group.label : result.label || item.label;
     const pager = DayPager(own ? state.data.week.days : result.days || [], cursor, {own,heading:display(key,{...item,label}),view:key});
     // A copy that could not be refreshed says how old it is.
-    painted.replaceChildren(...(!own && failed ? [Banner(words().staleCopy + " " + clockTime(shownAt))] : []), pager);
+    painted.replaceChildren(...(!own && failed ? [Banner(words().staleCopy + " " + copyTime(shownAt, shownDate))] : []), pager);
   }
-  let shownAt = 0, failed = false, loading = null;
+  let shownAt = 0, shownDate = "", failed = false, loading = null;
   push(paint);
   if (key === "group" && item.id === state.data.group.id) return;
   // A schedule opened today shows at once from the saved copy. A copy older
   // than five minutes is refreshed in the background; a new PDF appears then.
   const copy = detailCopy(key, item.id);
-  if (copy) { result = copy.value; shownAt = copy.at; show(); }
+  if (copy) { result = copy.value; shownAt = copy.at; shownDate = copy.date; show(); }
+  // A copy is fresh for five minutes and only on the day it was loaded.
   function refresh() {
-    if (loading || (result && Date.now() - shownAt < DETAIL_FRESH_MS)) return;
+    if (loading || (result && shownDate === today() && Date.now() - shownAt < DETAIL_FRESH_MS)) return;
     loading = api("directory",{kind:key,id:item.id,week:true}).then(value => {
-      result = value; shownAt = Date.now(); failed = false; error = null;
+      result = value; shownAt = Date.now(); shownDate = today(); failed = false; error = null;
       keepDetail(key, item.id, value);
       if (key === "group" && value.label) syncSaved("group", [{ id: item.id, label: value.label }]);
     }, e => { if (result) failed = true; else error = e.status === 429 ? "busy" : "offline"; })
       .finally(() => { loading = null; show(); });
   }
   refresh();
-  // A card left open while the app was in the background is refreshed on
-  // return, so it never shows yesterday's or a replaced schedule for long.
-  const wake = () => {
-    if (painted && !painted.isConnected) { document.removeEventListener("visibilitychange", wake); return; }
-    if (document.visibilityState === "visible") refresh();
-  };
-  document.addEventListener("visibilitychange", wake);
+  openCard = { painted: () => painted, refresh };
 }
-const clockTime = at => new Date(at).toLocaleTimeString(state.lang === "en" ? "en-GB" : "ru-RU", { hour: "2-digit", minute: "2-digit" });
+// Only the card on screen is refreshed when the app comes back to the
+// foreground; one shared listener holds at most the last card opened.
+let openCard = null;
+document.addEventListener("visibilitychange", () => {
+  const el = openCard?.painted();
+  if (el && !el.isConnected) { openCard = null; return; }
+  if (document.visibilityState === "visible" && el && !el.closest("[inert]")) openCard.refresh();
+});
+const copyTime = (at, date) => new Date(at).toLocaleString(state.lang === "en" ? "en-GB" : "ru-RU",
+  date === today() ? { hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
 const DETAIL_FRESH_MS = 5 * 60000, DETAIL_LIMIT = 30, detailIndex = "mgmk.detail.v1.index";
 const detailKey = (key, id) => "mgmk.detail.v1." + key + "." + id;
 function detailCopy(key, id) {

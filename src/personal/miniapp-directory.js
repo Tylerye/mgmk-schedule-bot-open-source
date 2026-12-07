@@ -161,9 +161,13 @@ const minskNow = now => new Date(now.getTime() + 3 * 3600000).toISOString().slic
 // The heavy reads below scan every group's snapshot for the span. Their result
 // depends only on the published versions and the weekly plans, so an isolate
 // keeps it until either changes (checked with one small query per request).
-// Concurrent misses of one key share a single read; the cache is bounded by
-// the size of the source text it holds as well as by the number of keys.
-const SOURCE_TTL_MS = 10 * 60000, SOURCE_LIMIT = 120, SOURCE_BYTES = 12 * 1024 * 1024;
+// Concurrent misses of one key share a single read. The cache is bounded by
+// the number of keys and by an estimate of the memory it holds: parsed
+// schedules measured 2.75 bytes per JSON character (11.11.26 PDF, 42 groups),
+// so 4 bytes per character of every schedule kept, planned days included, is
+// a safe upper bound. An entry above a quarter of the bound is not kept.
+const SOURCE_TTL_MS = 10 * 60000, SOURCE_LIMIT = 120, SOURCE_BYTES = 16 * 1024 * 1024;
+const SOURCE_ENTRY_BYTES = SOURCE_BYTES / 4, BYTES_PER_CHAR = 4;
 const sourceCache = new Map(), sourceReads = new Map();
 let sourceBytes = 0;
 class DirectoryBusy extends Error {}
@@ -181,7 +185,7 @@ function keep(key, entry, now) {
   for (const [old, value] of sourceCache) if (now - value.at >= SOURCE_TTL_MS) forget(old);
   sourceCache.set(key, entry);
   sourceBytes += entry.size;
-  while (sourceCache.size > SOURCE_LIMIT || (sourceBytes > SOURCE_BYTES && sourceCache.size > 1))
+  while (sourceCache.size > SOURCE_LIMIT || sourceBytes > SOURCE_BYTES)
     forget(sourceCache.keys().next().value);
 }
 
@@ -213,7 +217,7 @@ async function sources(store, from, to, needle, planNeedle, options = {}) {
     const read = (async () => {
       if (context.charge && !await context.charge()) throw new DirectoryBusy("budget");
       const entry = await readSources(store, from, to, needle, planNeedle, options);
-      keep(key, { at: Date.now(), ...entry }, Date.now());
+      if (entry.size <= SOURCE_ENTRY_BYTES) keep(key, { at: Date.now(), ...entry }, Date.now());
       return entry.value;
     })().finally(() => sourceReads.delete(key));
     sourceReads.set(key, read);
@@ -249,11 +253,13 @@ async function readSources(store, from, to, needle, planNeedle, { allPlans = fal
       plans.push(plan);
       for (const date of missing) {
         const schedule = plannedDay(plan, date);
-        if (schedule) byDate.set(date, [...byDate.get(date) ?? [], { schedule, label: displayGroup(plan.label ?? row.key.slice(7)), plan: true }]);
+        if (!schedule) continue;
+        size += JSON.stringify(schedule).length;
+        byDate.set(date, [...byDate.get(date) ?? [], { schedule, label: displayGroup(plan.label ?? row.key.slice(7)), plan: true }]);
       }
     }
   }
-  return { value: { published, byDate, plans }, size: size * 2 + 1024 };
+  return { value: { published, byDate, plans }, size: size * BYTES_PER_CHAR + 1024 };
 }
 
 // Teacher and room of every lesson in the weekly plans, whatever the day.

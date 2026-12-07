@@ -342,3 +342,32 @@ test("workerd Cron moves past a user whose update is busy to the next user", asy
     assert.equal(result.pending, false, "the pump does not spin on the busy album");
   } finally { await bench.dispose(); }
 });
+
+test("workerd Cron skips users found busy earlier in the same pump", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 5 });
+  try {
+    const insert = bench.db.prepare("INSERT INTO inbox(update_id,user_id,payload,received_at) VALUES(?,?,?,?)");
+    await bench.db.batch([300, 301, 302, 303].map((user, i) => insert.bind(81 + i, user,
+      JSON.stringify({ update_id: 81 + i, userId: user, action: "hw:media", mediaGroup: "album" + i }), Date.now())));
+    await insert.bind(90, 100, JSON.stringify({ update_id: 90, userId: 100, action: "today" }), Date.now()).run();
+    const first = await (await bench.personalPost("/tick/inbox")).json();
+    assert.deepEqual(first.busy, [300, 301, 302]);
+    assert.equal(first.pending, true);
+    const second = await (await bench.personalPost("/tick/inbox?skip=" + first.busy.join(","))).json();
+    await bench.drain();
+    assert.deepEqual(second.busy, [303], "the users already found busy are not tried again");
+    assert.equal(await bench.db.prepare("SELECT status FROM inbox WHERE update_id=90").first("status"), "done");
+  } finally { await bench.dispose(); }
+});
+
+test("workerd Cron closes a stale update even behind a fresh one", async () => {
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 5 });
+  try {
+    const insert = bench.db.prepare("INSERT INTO inbox(update_id,user_id,payload,received_at) VALUES(?,?,?,?)");
+    await insert.bind(95, 100, JSON.stringify({ update_id: 95, userId: 100, action: "today" }), Date.now()).run();
+    await insert.bind(96, 300, JSON.stringify({ update_id: 96, userId: 300, action: "today" }), Date.now() - 40 * 60000).run();
+    await bench.personalPost("/tick/inbox");
+    await bench.drain();
+    assert.equal(await bench.db.prepare("SELECT status FROM inbox WHERE update_id=96").first("status"), "rejected");
+  } finally { await bench.dispose(); }
+});

@@ -29,7 +29,7 @@ const FINISH_PUMP_MS = 24000;
 const CRON_PUMP_MS = 50000;
 const FINISH_SETTLE_MS = 29000;
 const DELIVERY_WAVE_USERS = 44;
-const STALE_INBOX_MS = 30 * 60000;
+const STALE_INBOX_MS = 30 * 60000, BUSY_SKIP_LIMIT = 30;
 // The update enters the queue only when the budget reservation before it in
 // the same batch changed its row: a refused tap is never visible to Cron.
 const admitAfterReserve = ([sql, ...args]) => [sql + " AND changes()=1", ...args];
@@ -58,20 +58,23 @@ async function kick(env, { inbox = true, delivery = true, due = false, fanout = 
   // Bounded orchestration: each inbox/user runs in a separate HTTP invocation
   // with its own CPU budget. A minute Cron resumes after isolate termination.
   let calls = 0;
+  // Users whose update was busy stay skipped for the rest of this pump.
+  const busyUsers = new Set();
   // Fresh fanout inserts a dense wave of immediately due rows. The ordered
   // index can stop at the first entries, without enumerating priorities.
   const deliveryPath = fanout ? "/tick/delivery?publication=1" : "/tick/delivery";
   const failedLanes = new Set();
   const run = async path => {
     calls++;
+    const lane = path.split("?")[0];
     try {
       const result = await internal(env, path);
-      failedLanes.delete(path);
+      failedLanes.delete(lane);
       return result;
     } catch {
-      const retry = !failedLanes.has(path);
-      if (retry) console.warn(JSON.stringify({ event: "personal_pump_lane_error", lane: path }));
-      failedLanes.add(path);
+      const retry = !failedLanes.has(lane);
+      if (retry) console.warn(JSON.stringify({ event: "personal_pump_lane_error", lane }));
+      failedLanes.add(lane);
       return { pending: retry, delivery: retry };
     }
   };
@@ -96,7 +99,8 @@ async function kick(env, { inbox = true, delivery = true, due = false, fanout = 
       delivery ||= Boolean(wave.delivery);
     }
     if (inbox) {
-      const result = await run("/tick/inbox");
+      const result = await run("/tick/inbox" + (busyUsers.size ? "?skip=" + [...busyUsers].join(",") : ""));
+      for (const id of result.busy ?? []) if (busyUsers.size < BUSY_SKIP_LIMIT) busyUsers.add(id);
       inbox = Boolean(result.pending);
       delivery ||= Boolean(result.delivery);
     }
@@ -533,26 +537,29 @@ export default {
         // without a reply: retrying it kept every Cron busy (07.12.2026).
         // Only fresh updates are ever processed, so the 21st stale one waits
         // for the next cleanup instead of being answered half an hour late.
+        // The cleanup looks for stale rows on its own, not only at the head
+        // of the queue, so an old row behind a fresh one is closed too.
         const stale = now.getTime() - STALE_INBOX_MS;
-        const oldest = await store.first("SELECT received_at FROM inbox WHERE " + free + " ORDER BY update_id LIMIT 1", now.getTime());
-        if (oldest && oldest.received_at < stale)
-          await store.run("UPDATE inbox SET status='rejected',payload='{}',completed_at=? WHERE update_id IN "
-            + "(SELECT update_id FROM inbox WHERE " + free + " AND received_at<? ORDER BY update_id LIMIT 20)", now.getTime(), now.getTime(), stale);
+        await store.run("UPDATE inbox SET status='rejected',payload='{}',completed_at=? WHERE update_id IN "
+          + "(SELECT update_id FROM inbox WHERE " + free + " AND received_at<? ORDER BY update_id LIMIT 20)", now.getTime(), now.getTime(), stale);
         const fresh = (fields, skip) => store.first("SELECT " + fields + " FROM inbox WHERE " + free + " AND received_at>=?"
           + (skip.length ? " AND user_id NOT IN (" + skip.map(() => "?").join(",") + ")" : "")
           + " ORDER BY update_id LIMIT 1", now.getTime(), stale, ...skip);
         // A busy user is left to its lease holder; the pass moves on to the
         // next user, a few at most, so one slow user never blocks the rest.
-        const busy = [];
+        // The pump passes back the users found busy earlier in this Cron.
+        const busy = (url.searchParams.get("skip") ?? "").split(",")
+          .filter(id => /^-?[1-9]\d{0,15}$/u.test(id)).slice(0, BUSY_SKIP_LIMIT).map(Number);
+        const found = [];
         let result = null, empty = false;
         for (let attempt = 0; attempt < 3; attempt++) {
           const row = await fresh("update_id,user_id", busy);
           if (!row) { empty = true; break; }
           result = await internal(env, `/inbox/${row.update_id}`);
           if (!result?.busy) break;
-          busy.push(row.user_id); result = null;
+          busy.push(row.user_id); found.push(row.user_id); result = null;
         }
-        return json({ ok: true, delivery: Boolean(result?.delivery),
+        return json({ ok: true, delivery: Boolean(result?.delivery), busy: found,
           pending: !empty && Boolean(await fresh("1", busy)) });
       } else if (inboxRow) {
         return json(await processInboxRow(store, env, inboxRow, now, context));

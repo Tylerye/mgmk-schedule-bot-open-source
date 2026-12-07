@@ -243,8 +243,10 @@ export class PersonalStore {
     return lane === 'service' ? [28000, 950000, this.quota.written]
       : lane === 'background' ? [22000, 800000, this.quota.background]
       : lane === 'source' ? [26000, 900000, this.quota.source]
-      // Its own ceiling, below the interactive one: a refusal leaves the bot room.
-      : lane === 'directory' ? [26000, 700000, this.quota.written - 2000]
+      // Its own ceiling, well below the source and interactive ones: the
+      // directory stops first and never takes the room a PDF publication or a
+      // button press needs.
+      : lane === 'directory' ? [24000, 700000, this.quota.source - 1000]
       : [27900, 948000, this.quota.written - 100];
   }
   recoveryCandidate(now) {
