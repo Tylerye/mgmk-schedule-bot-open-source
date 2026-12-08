@@ -15,7 +15,21 @@ export function pickFiles(kind, multiple, onPick) {
 // One entry per photo for the session. A phone-only lookup (no request) can
 // later be upgraded to a download.
 const photoUrls = new Map();
-function photoUrl(item, index, network = true) {
+// Downloads go one at a time: on a weak network four full photos at once all
+// ran out of time and were asked for again. After "too many requests" the
+// previews wait and show their numbers; opening a photo still asks for it.
+let downloads = Promise.resolve(), quietUntil = 0;
+function download(item, index, key, wanted) {
+  const run = async () => {
+    if (!wanted && Date.now() < quietUntil) return null;
+    try { return await api("file", { itemId: String(item.id), index, key }, { blob: true }); }
+    catch (error) { if (error?.status === 429) quietUntil = Date.now() + 30000; throw error; }
+  };
+  const result = downloads.then(run, run);
+  downloads = result.catch(() => {});
+  return result;
+}
+function photoUrl(item, index, network = true, wanted = false) {
   const file = (item.media ?? []).find(entry => entry.index === index), key = file?.key ?? item.id + ":" + index;
   const known = photoUrls.get(key);
   if (known && (known.network || !network)) return known.promise;
@@ -23,7 +37,8 @@ function photoUrl(item, index, network = true) {
     const kept = file?.key ? await devicePhoto(file.key) : null;
     if (kept) return URL.createObjectURL(kept);
     if (!network) return null;
-    const blob = await api("file", { itemId: String(item.id), index, key: file?.key }, { blob: true });
+    const blob = await download(item, index, file?.key, wanted);
+    if (!blob) return null;
     if (file?.key) void keepPhoto(file.key, blob);
     return URL.createObjectURL(blob);
   };
@@ -33,6 +48,21 @@ function photoUrl(item, index, network = true) {
       error => { if (photoUrls.get(key)?.promise === promise) photoUrls.delete(key); throw error; });
   photoUrls.set(key, { promise, network, item: item.id });
   return promise;
+}
+// A photo the phone has just sent is shown from the phone: no download.
+function seedPhoto(key, blob) {
+  if (!key || photoUrls.has(key)) return;
+  photoUrls.set(key, { promise: Promise.resolve(URL.createObjectURL(blob)), network: true, item: null });
+  void keepPhoto(key, blob);
+}
+// Keys stay the same when other attachments are removed, so photos already
+// on screen are kept and only those gone from the list are released.
+export function prunePhotos(homework) {
+  const keys = new Set((homework ?? []).flatMap(item => (item.media ?? []).map(file => file.key).filter(Boolean)));
+  for (const [key, entry] of photoUrls) if (!keys.has(key) && !key.includes(":")) {
+    photoUrls.delete(key);
+    entry.promise.then(value => { if (value) URL.revokeObjectURL(value); }).catch(() => {});
+  }
 }
 
 export const storedPhoto = (item, index, network = true) => photoUrl(item, index, network);
@@ -109,9 +139,7 @@ export function attachments(item, busy) {
 
 function dropMedia(item, file) {
   if (!file.key) return refreshAttachmentConflict();
-  return act({ action: "hw:dropmedia:" + item.id + ":" + file.index + ":" + file.key }, () => {
-    forgetPhotos(item);
-  }, { badRequest: words().dropSoon });
+  return act({ action: "hw:dropmedia:" + item.id + ":" + file.index + ":" + file.key }, null, { badRequest: words().dropSoon });
 }
 
 // Documents open through a short-lived link that Telegram downloads itself.
@@ -210,9 +238,11 @@ export async function uploadAll(item, entries) {
       form.set("itemId", String(item.id));
       form.set("requestId", requestId());
       form.set("file", file, file.name);
+      const known = new Set((findTask(item.id)?.media ?? []).map(entry => entry.key));
       const upload = api("media", null, { form });
       prepare(index + 3);
       accept(await upload);
+      if (entry.kind === "p") seedPhoto(photosOf(findTask(item.id)).find(sent => !known.has(sent.key))?.key, file);
     }
     haptic("success");
     if (skipped) state.flash = queue.length ? words().cut(queue.length) : words().limit;
@@ -259,7 +289,9 @@ function openViewer(id, start) {
     [...dots.children].forEach((dot, n) => dot.classList.toggle("on", n === next));
     prevButton.hidden = next === 0; nextButton.hidden = next === files.length - 1;
     image.removeAttribute("src");
-    photoUrl(item, files[next].index).then(url => { if (position === next) image.src = url; }).catch(() => { count.textContent = words().failed; });
+    photoUrl(item, files[next].index, true, true).then(url => url ?? photoUrl(item, files[next].index, true, true))
+      .then(url => { if (position === next && url) image.src = url; })
+      .catch(error => { if (position === next) count.textContent = error?.status === 429 ? words().busy : words().photoFailed; });
   }
   bottom.append(button(words().remove, "danger", async () => {
     const file = files[position];

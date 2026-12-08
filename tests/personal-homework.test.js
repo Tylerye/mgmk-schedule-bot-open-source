@@ -1,3 +1,4 @@
+import { timeInTimezone } from "../src/dates.js";
 import { validHomeworkUpdate } from "../src/personal/update.js";
 import { miniAppNotice } from "../src/personal/miniapp-poll.js";
 import { releasePage } from "../src/personal/releases.js";
@@ -11,7 +12,7 @@ import { plannedDay, weekPage, weekRange } from "../src/personal/week.js";
 import { personalFixture, sampleSchedule, installSchedules } from "./helpers/personal-fixture.js";
 import { collectPersonalUpdate, enqueuePersonalUpdate, processPersonalInbox } from "../src/personal/inbox.js";
 import { deliverUser } from "../src/personal/delivery.js";
-import { homeworkOnCard, homeworkScreen, lessonOver, normalizeHomework, readCardHomework, readHomework } from "../src/personal/homework.js";
+import { homeworkCalendar, homeworkDates, homeworkOnCard, homeworkScreen, lessonOver, normalizeHomework, projectHomework, readCardHomework, readHomework } from "../src/personal/homework.js";
 import { sendWithThemeFallback } from "../src/chat-theme.js";
 import { groupsKeyboard, informationKeyboard, menu, personalEventLines, renderPersonal, settingsKeyboard, supportKeyboard } from "../src/personal/view.js";
 
@@ -83,7 +84,7 @@ test("private homework follows its dated lesson, stays scoped to the owner, and 
   assert.equal((await readHomework(f.store, 100)).draft.text, text);
   assert.match(dates.body.text, /&lt;пример&gt; https:\/\/example.org/u);
   assert.deepEqual(buttons(dates).filter(b => b.callback_data.startsWith("personal:hw:save:")).map(b => b.callback_data.slice(-10)),
-    ["2026-11-24", "2026-12-01"]);
+    ["2026-11-24", "2026-12-01", "2026-12-08", "2026-12-15"]);
   const save = buttons(dates).find(b => b.callback_data.endsWith("2026-11-24")).callback_data.slice(9);
   const savedScreen = await tap(save);
   assert.match(savedScreen.body.text, /Сохранено/u);
@@ -131,7 +132,7 @@ test("private homework follows its dated lesson, stays scoped to the owner, and 
   assert.match((await update(editAnswer, 100)).body.text, /Сохранить новый текст/u);
 });
 
-test("saving during a lesson edits the pinned card and both dated views follow the daily PDF", async t => {
+test("saving just before a lesson edits the pinned card and both dated views follow the daily PDF", async t => {
   const f = await personalFixture();
   t.after(() => f.close());
   const day = await sampleSchedule("8Са", "2026-11-25");
@@ -146,7 +147,8 @@ test("saving during a lesson edits the pinned card and both dated views follow t
   const item = { id: 900, group: "8СА", subject: "Электротехника", date: day.date, text: "Закон Ома", done: false };
   await f.store.setSetting("homework:100", { items: [item], draft: null });
   const lesson = day.timeline.find(event => event.type === "lesson" && event.number === 1);
-  let ms = Date.parse(day.date + "T" + lesson.start + ":30+03:00");
+  // A class that has started is no longer offered for homework: save shortly before it.
+  let ms = Date.parse(day.date + "T" + lesson.start + ":00+03:00") - 10 * 60000;
   const calls = [];
   const client = { async call(method, body) { calls.push({ method, body }); return { message_id: 500 + calls.length }; } };
   const deliver = () => deliverUser(f.store, client, 100, { now: new Date(ms += 2000), brandedMenu: true, mode: "saving" });
@@ -223,6 +225,29 @@ test("only ordinary breaks get the hourglass emoji", () => {
   assert.match(render("break"), /<tg-emoji emoji-id="5202158723576934145">⏳<\/tg-emoji> <u><i>Перемена/u);
   assert.match(render("lunch"), /<tg-emoji emoji-id="5197633344170405759">🍴<\/tg-emoji> <b><u>Обед/u);
   assert.match(render("large_break"), /<tg-emoji emoji-id="5195319567978637499">☕<\/tg-emoji> <b><u>Большая перемена/u);
+});
+
+test("a class that has started is not offered as a due date, older forecasts keep their count", async () => {
+  const day = await sampleSchedule("8Са", "2026-11-25");
+  const lesson = day.timeline.find(event => event.type === "lesson" && event.number === 1);
+  const key = subjectKey(lesson.variants[0].subject);
+  // The same class again a week later, in the weekly plan only.
+  const plan = { effectiveFrom: "2026-11-23", groups: ["8СА"], days: { wednesday: { lessons: [[1, lesson.variants[0].subject, "210"]], hours: [] } } };
+  const calendar = homeworkCalendar({ schedules: [day], plan, publishedDates: [] }, day.date, "2026-12-23");
+  const at = (time, shift = 0) => new Date(Date.parse(day.date + "T" + time + ":00+03:00") + shift);
+  const before = homeworkDates(calendar, key, at(lesson.start, -10 * 60000)).map(entry => entry.date);
+  const during = homeworkDates(calendar, key, at(lesson.start, 60000)).map(entry => entry.date);
+  assert.equal(before[0], day.date);
+  assert.ok(!during.includes(day.date));
+  assert.ok(during.length > 1 && during.length <= 4);
+  assert.deepEqual(during, before.slice(1).concat(during.slice(before.length - 1)));
+  const user = { group_id: "8СА" };
+  const saved = { id: 1, group: "8СА", subject: lesson.variants[0].subject, date: during[0], preliminary: true, text: "x", done: false,
+    relative: { from: day.date, after: timeInTimezone(at(lesson.start, 60000), "Europe/Minsk"), number: 1 } };
+  const legacy = projectHomework({ items: [saved] }, user, { ...calendar, published: new Map() }).items[0];
+  const current = projectHomework({ items: [{ ...saved, relative: { ...saved.relative, started: true } }] }, user, { ...calendar, published: new Map() }).items[0];
+  assert.equal(legacy.date, day.date, "a forecast saved before the change still counts the class in progress");
+  assert.notEqual(current.date, day.date);
 });
 
 test("a weekly forecast stores the selected occurrence and recalculates it from daily publications", async t => {

@@ -2,7 +2,7 @@ import { state, words, findTask, today, nowTime, fold, dateLabel, haptic } from 
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
 import { act, actSeries, refreshAttachmentConflict, render, requestId, say } from "../app.js";
-import { attachments, draftThumb, forgetPhotos, pickFiles, storedPhoto, uploadAll } from "../media.js";
+import { attachments, draftThumb, pickFiles, storedPhoto, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
 
 let filter = "active";
@@ -181,7 +181,7 @@ export function editTask(id) {
       // keeps the lower marks valid, and a confirmed removal leaves the draft,
       // so a retry never reuses a number that now points at a kept file.
       for (const [index, key] of [...draft.drop].sort(([a],[b]) => b - a))
-        steps.push({ ...once({ action:"hw:dropmedia:" + item.id + ":" + index + ":" + key }), applied: () => { draft.drop.delete(index); forgetPhotos(item); } });
+        steps.push({ ...once({ action:"hw:dropmedia:" + item.id + ":" + index + ":" + key }), applied: () => { draft.drop.delete(index); } });
     }
     await actSeries(steps, async () => {
       const saved = item ? findTask(id) : state.data.homework.find(t => !before.has(t.id));

@@ -6,7 +6,7 @@ import { find, clearDirectory } from "./screens/find.js";
 import { profile, renderLegal } from "./screens/profile.js";
 import { button, Card, icon, LargeTitle, make, Screen } from "./ui.js";
 import { legalWords } from "./legal.js";
-import { forgetPhotos } from "./media.js";
+import { forgetPhotos, prunePhotos } from "./media.js";
 import { forgetDevicePhotos, pruneDevicePhotos } from "./device-photos.js";
 
 function applyScheme() {
@@ -35,7 +35,7 @@ export const requestId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRan
 const authorization = () => "tma " + initData;
 
 export async function api(route, body, { form, blob } = {}) {
-  const timeout = form ? 90000 : 12000;
+  const timeout = form ? 90000 : blob ? 45000 : 12000;
   const controller = typeof AbortSignal.timeout === "function" ? null : new AbortController();
   const timer = controller && setTimeout(() => controller.abort(), timeout);
   try {
@@ -59,9 +59,28 @@ export function accept(result) {
   state.lang = result.lang === "en" ? "en" : "ru";
   void saveCache(result);
   void pruneDevicePhotos(result.homework);
+  prunePhotos(result.homework);
+}
+// A short note (an error, "too many actions") goes away by itself after a few
+// seconds, but never while the user is typing: a redraw would close the keyboard.
+let fading = null;
+function fadeNote() {
+  const note = state.flash || (notice === "busy" && state.data ? notice : null);
+  if (!note || fading?.note === note) return;
+  clearTimeout(fading?.timer);
+  fading = { note, timer: setTimeout(function clear() {
+    if (fading?.note !== note) return;
+    if (document.activeElement?.matches("textarea,input")) { fading.timer = setTimeout(clear, 3000); return; }
+    fading = null;
+    if (state.flash === note) state.flash = null;
+    else if (notice === note) notice = null;
+    else return;
+    render();
+  }, 6000) };
 }
 export function render() {
   document.documentElement.lang = state.lang;
+  fadeNote();
   const policy = legalWords(state.lang);
   status.textContent = state.flash || (notice === "deleted" || notice === "deleting" ? policy[notice] : words()[notice]) || "";
   status.hidden = !status.textContent;

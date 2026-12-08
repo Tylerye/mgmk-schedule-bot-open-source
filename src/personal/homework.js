@@ -32,11 +32,14 @@ export function homeworkCalendar({ schedules, plan, publishedDates }, today, ran
 
 const daySchedule = ({ published, plan }, date) => published.has(date) ? published.get(date) : plannedDay(plan, date);
 const hasSubject = (schedule, key) => subjectsOf(schedule).some(name => subjectKey(name) === key);
-const lessonStillAhead = (lesson, time) => lesson.end ? lesson.end > time : lesson.start > time;
+// A class that has already started is not offered as a due date: homework is
+// written during the class and is meant for the next one. Forecasts saved
+// before 09.12.2026 have no `started` mark and keep counting until the end.
+const lessonStillAhead = (lesson, time, started) => started || !lesson.end ? lesson.start > time : lesson.end > time;
 const earliestDate = item => item.relative?.from ?? item.date;
-function lessonsMatching(schedule, key, after) {
+function lessonsMatching(schedule, key, after, started = false) {
   if (!after) return hasSubject(schedule, key);
-  return subjectsOf({ lessons: schedule?.timeline?.filter(lesson => lesson.type === "lesson" && lessonStillAhead(lesson, after)) })
+  return subjectsOf({ lessons: schedule?.timeline?.filter(lesson => lesson.type === "lesson" && lessonStillAhead(lesson, after, started)) })
     .some(name => subjectKey(name) === key);
 }
 
@@ -63,7 +66,7 @@ function resolveHomework(item, timetable) {
   for (let date = item.relative ? anchor : addDays(anchor, 1); date <= lastDate && date <= rangeEnd; date = addDays(date, 1)) {
     if (date < today && !published.has(date)) continue;
     const after = date === anchor ? item.relative?.after : null;
-    if (lessonsMatching(daySchedule(timetable, date), key, after) && --remaining === 0)
+    if (lessonsMatching(daySchedule(timetable, date), key, after, item.relative?.started === true) && --remaining === 0)
       return { ...item, date, preliminary: !published.has(date) };
   }
   return { ...item, date: null };
@@ -128,11 +131,12 @@ export function listSubjects({ today, plan, published }) {
   return [...names.values()].sort((a, b) => a.label.localeCompare(b.label, "ru"));
 }
 
+export const homeworkDateChoices = 4;
 export function homeworkDates({ today, rangeEnd, plan, published }, key, now) {
   const time = timeInTimezone(now, zone), matches = [];
-  for (let date = today; date <= rangeEnd && matches.length < 2; date = addDays(date, 1)) {
+  for (let date = today; date <= rangeEnd && matches.length < homeworkDateChoices; date = addDays(date, 1)) {
     const schedule = daySchedule({ published, plan }, date);
-    if (lessonsMatching(schedule, key, date === today ? time : null)) matches.push({ date, preliminary: Boolean(schedule.preliminary) });
+    if (lessonsMatching(schedule, key, date === today ? time : null, true)) matches.push({ date, preliminary: Boolean(schedule.preliminary) });
   }
   return matches;
 }
@@ -256,7 +260,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   const weekdays = en ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] : ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
   const dueFields = (selected, matches) => ({
     date: selected.date, preliminary: selected.preliminary,
-    relative: selected.preliminary ? { from: dateInTimezone(now, zone), after: timeInTimezone(now, zone), number: matches.indexOf(selected) + 1 } : undefined,
+    relative: selected.preliminary ? { from: dateInTimezone(now, zone), after: timeInTimezone(now, zone), number: matches.indexOf(selected) + 1, started: true } : undefined,
   });
   const buttons = (count, page, prefix) => {
     const last = Math.max(0, Math.ceil(count / pageSize) - 1);

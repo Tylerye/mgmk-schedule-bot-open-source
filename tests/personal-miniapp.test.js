@@ -554,7 +554,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
       const response = await call(owner, true);
       assert.equal(response.status, 200);
       const data = await response.json();
-      const dates = [{ date, preliminary: false }, { date: "2026-12-09", preliminary: true }];
+      const dates = [{ date, preliminary: false }, ...["2026-12-09", "2026-12-16", "2026-12-23"].map(next => ({ date: next, preliminary: true }))];
       assert.deepEqual(data.subjects.find(subject => subject.label === item.subject).dates, dates);
       assert.deepEqual(data.homework[0].dates, dates);
     }
