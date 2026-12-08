@@ -1,3 +1,4 @@
+import { bearerMatches } from "../src/secret-compare.js";
 import { deliveryInboxPriority, PersonalStore } from "../src/personal/store.js";
 import { admittedUpdate, earlierScreenReply, enqueuePersonalUpdate, enqueueStatement, isInlineNavigation, isScheduleTap, processPersonalInbox, screenHandoffMs } from "../src/personal/inbox.js";
 import { activeSourceStatus, beginDataset, stageSchedules, finishDataset, fanoutBatch, mergeCatalogObservations, MAX_STAGE_BYTES, MAX_STAGE_SCHEDULES } from "../src/personal/ingest.js";
@@ -254,7 +255,7 @@ async function processQueuedBotUpdate(store, env, context, update, now) {
 
 export default {
   async fetch(request, env, context) {
-    if (!env.PERSONAL_SHARED_SECRET || request.headers.get("authorization") !== `Bearer ${env.PERSONAL_SHARED_SECRET}`) return json({ ok: false }, 403);
+    if (!bearerMatches(request, env.PERSONAL_SHARED_SECRET)) return json({ ok: false }, 403);
     if (request.method !== "POST") return json({ ok: false }, 405);
     const url = new URL(request.url);
     const path = url.pathname;

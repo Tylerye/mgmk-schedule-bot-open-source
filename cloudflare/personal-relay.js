@@ -1,3 +1,4 @@
+import { bearerMatches } from "../src/secret-compare.js";
 import { collectPersonalUpdate } from "../src/personal/update.js";
 import { homeworkMediaAllowed } from "../src/personal/homework-media.js";
 import { deletionReply } from "./account-privacy.js";
@@ -44,14 +45,14 @@ export async function relayPersonalUpdate(env, update, teacherAccounts = [], { t
 export async function relayPersonalSource(request, env, pathname) {
   if (pathname === "/internal/personal/recover") {
     if (request.method !== "POST" || env.PERSONAL_ENABLED !== "true" || !env.PERSONAL_SHARED_SECRET
-      || request.headers.get("authorization") !== `Bearer ${env.PERSONAL_SHARED_SECRET}`) return new Response(null, { status: 403 });
+      || !bearerMatches(request, env.PERSONAL_SHARED_SECRET)) return new Response(null, { status: 403 });
     const response = await fetch(`https://api.github.com/repos/${env.GITHUB_REPOSITORY}/actions/workflows/sync-personal.yml/dispatches`, {
       method: "POST", redirect:"manual", headers: { authorization: `Bearer ${env.GITHUB_ACTIONS_TOKEN}`, accept: "application/vnd.github+json", "content-type": "application/json", "user-agent": "mgmk-personal-recovery" },
       body: JSON.stringify({ ref: env.GITHUB_REF || "main" }), signal: AbortSignal.timeout(10000),
     });
     return new Response(JSON.stringify({ ok: response.status === 204 }), { status: response.status === 204 ? 200 : 503 });
   }
-  if (request.method !== "POST" || !env.PARSER_SHARED_SECRET || request.headers.get("authorization") !== `Bearer ${env.PARSER_SHARED_SECRET}`) return new Response(null, { status: 403 });
+  if (request.method !== "POST" || !bearerMatches(request, env.PARSER_SHARED_SECRET)) return new Response(null, { status: 403 });
   if (!/^\/internal\/personal\/(catalog|begin|stage|finish|source-error|source-status|week-source-status|week-source|health|alert)$/u.test(pathname)) return new Response(null, { status: 404 });
   if (env.PERSONAL_ENABLED !== "true" || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return new Response(JSON.stringify({ enabled: false }), { status: 503 });
   return env.PERSONAL.fetch(`https://personal.internal/${pathname.split("/").at(-1)}`, {

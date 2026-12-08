@@ -1,3 +1,4 @@
+import { bearerMatches, sameSecret } from "../src/secret-compare.js";
 import { admitInteractive } from "./ingress-admission.js";
 import { collectHomeworkMedia, homeworkMediaAllowed } from "../src/personal/homework-media.js";
 import { credentialOrigin } from "../src/credential-origin.js";
@@ -50,8 +51,7 @@ function configFromEnv(env) {
 }
 
 function authorized(request, secret) {
-  const value = request.headers.get("authorization");
-  return Boolean(secret && value === `Bearer ${secret}`);
+  return bearerMatches(request, secret);
 }
 
 async function discoverCandidates(config, now, logger = createLogger("info")) {
@@ -194,7 +194,7 @@ async function reconcile(env, store, config, logger, now = new Date()) {
 
 async function handleWebhook(request, env, config, logger, context) {
   if (typeof env.TELEGRAM_WEBHOOK_SECRET !== "string" || !env.TELEGRAM_WEBHOOK_SECRET
-    || request.headers.get("x-telegram-bot-api-secret-token") !== env.TELEGRAM_WEBHOOK_SECRET) return json({ ok: false }, 403);
+    || !sameSecret(request.headers.get("x-telegram-bot-api-secret-token"), env.TELEGRAM_WEBHOOK_SECRET)) return json({ ok: false }, 403);
   let update = await readJson(request, 256 * 1024);
   if (!update || !Number.isSafeInteger(update.update_id) || update.update_id < 0) return json({ ok: false }, 400);
   // This marker is internal routing metadata, never accepted from the network.
@@ -705,7 +705,7 @@ export default {
     if (request.method === "POST" && url.pathname === "/telegram/webhook") return await handleWebhook(request, env, config, logger, context);
     if (url.pathname === "/internal/personal/privacy-delete") {
       if (request.method !== "POST" || !env.PERSONAL_SHARED_SECRET
-        || request.headers.get("authorization") !== `Bearer ${env.PERSONAL_SHARED_SECRET}`) return json({ ok: false }, 403);
+        || !bearerMatches(request, env.PERSONAL_SHARED_SECRET)) return json({ ok: false }, 403);
       const { userId } = await readJson(request, 128);
       if (!Number.isSafeInteger(userId) || userId <= 0) return json({ ok: false }, 400);
       const deleted = await deleteMainAccount(env.DB, userId);
