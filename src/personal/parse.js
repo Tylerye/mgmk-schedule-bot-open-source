@@ -11,9 +11,9 @@ const hash = value => createHash("sha256").update(JSON.stringify(value)).digest(
 const border = line => /^[-+L└─┌┐┘┬┴┼]/u.test(line);
 const heading = line => /^(?:РАСПИСАНИЕ|с уч[её]том|ПОНЕДЕЛЬНИК|ВТОРНИК|СРЕД[АУ]|ЧЕТВЕРГ|ПЯТНИЦ[АУ]|СУББОТ[АУ]|ВОСКРЕСЕНЬЕ)/iu.test(line);
 const footer = line => /^Зам\.\s*директора/iu.test(line);
-// Lesson-type marks in the group column (п/г, ЛР, ПЗ, кп) continue the current
-// group. They never contain digits, so an unknown group label still blocks.
-const lessonMark = label => /^\p{L}{1,3}(?:\/\p{L}{1,3})?$/u.test(label);
+// Only known marks can continue a group. A short label with a missing group
+// number must still fail validation instead of attaching lessons to its neighbor.
+const lessonMark = label => /^(?:п\/г|лр|пз|кп)$/iu.test(label);
 const noteText = text => /^(?:вся группа|подгрупп[аы]|примечание|\*|для |сбор |занятия |начало )/iu.test(text);
 // A few isolated typos are safe to publish; above this threshold suspect the whole PDF layout.
 const degradedShare = 0.1;
