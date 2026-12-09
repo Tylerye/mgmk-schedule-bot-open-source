@@ -82,14 +82,17 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     if (/^(?:No|гр\.)$/iu.test(cells[1]) || cells[3] === "Предмет") { tableSeen = true; continue; }
     if (cells.every(cell => !cell)) continue;
     const label = cells[1];
-    if (label && isGroupLabel(label)) {
+    const newGroup = label && isGroupLabel(label);
+    const knownMark = label && !newGroup && lessonMark(label);
+    const unknownMark = label && !newGroup && !knownMark;
+    if (newGroup) {
       const id = groupKey(label);
       if (groups.has(id) && current?.id !== id) {
         structuralErrors.push({ message: "Non-contiguous repeated group block", group: label, ...ref });
       }
       current = groups.get(id) ?? { id, group: label, date, lessons: [], notes: [], statuses: [], rawRows: [], errors: [] };
       groups.set(id, current);
-    } else if (label && !lessonMark(label)) {
+    } else if (unknownMark && (!current || /\p{Nd}/u.test(groupKey(label)))) {
       structuralErrors.push({ message: "Unrecognized group column", ...ref });
       current = null;
       continue;
@@ -98,6 +101,7 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     if (!current) { structuralErrors.push({ message: "Orphan table row", ...ref }); continue; }
     current.rawRows.push(ref);
     accountedRows++;
+    if (unknownMark) error("label", "Unrecognized lesson mark", ref);
     if (current.errors.length) continue;
     // Short text rows are notes/statuses. A numbered lesson needs its columns.
     const merged = mergedStudentRoom(cells);
@@ -141,7 +145,7 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
       current.lessons.push(lesson);
     }
     lesson.variants.push({ subject, room, teacher, ...ref, continuations: [] });
-    if (label && lessonMark(label)) lesson.notes.push({ text: label, ...ref });
+    if (knownMark) lesson.notes.push({ text: label, ...ref });
   }
   if (!tableSeen || !groups.size || !footerSeen) structuralErrors.push({ message: "Incomplete student table envelope" });
   const scheduleSet = bells?.previous && date < bells.effectiveFrom ? bells.previous : bells;

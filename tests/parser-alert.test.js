@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import bells from "../config/bells.json" with { type: "json" };
 import { personalFixture } from "./helpers/personal-fixture.js";
-import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
+import { enqueueParserAlert, parserAlertText, validParserAlert } from "../src/personal/parser-alert.js";
 import { deliverUser } from "../src/personal/delivery.js";
 import { publishParserAlerts } from "../scripts/parser-alert.js";
 import { publishPersonalSource } from "../scripts/personal-upload.js";
@@ -100,6 +101,29 @@ test("an unavailable alert endpoint leaves publication successful and still writ
   assert.ok(paths.indexOf("/internal/personal/finish") < paths.indexOf("/internal/personal/alert"));
   assert.ok(!paths.includes("/internal/personal/source-error"));
   assert.match(await readFile(summary, "utf8"), /1А — номер урока/u);
+});
+
+test("an unknown lesson mark activates the source and emits a group label alert", async () => {
+  const reports = [];
+  const calls = new Map();
+  const request = async (path, { body }) => {
+    calls.set(path, JSON.parse(body));
+    return { active: true, catalogSeedKnown: true };
+  };
+  const source = { name: "13.11.26.pdf", scheduleDate: "2026-11-13" };
+  const lines = ["¦гр.¦ур¦Предмет¦Ауд¦Преподаватель¦", "¦101ТМ¦1¦Физика¦301¦Учитель А А¦",
+    "¦ЛПЗ¦2¦Химия¦302¦Учитель Б Б¦", "¦102ТМ¦1¦Геометрия¦303¦Учитель В В¦", "Зам. директора"];
+  const pdf = { source, text: "Расписание 13.11.26", pageCount: 1,
+    pages: [{ pageNumber: 1, rows: lines.map(line => ({ line })) }] };
+  const result = await publishPersonalSource({ pdf, bells, source, contentHash: "fixture", generation: now, request, reports });
+  await publishParserAlerts(request, reports, { summary: null });
+  const alert = calls.get("/internal/personal/alert");
+  assert.equal(result.active, true);
+  assert.equal(calls.has("/internal/personal/source-error"), false);
+  assert.equal(validParserAlert(alert), true);
+  assert.equal(alert.reports[0].published, true);
+  assert.deepEqual(alert.reports[0].events, [{ id: "101ТМ", code: "label" }]);
+  assert.match(parserAlertText(alert.reports[0]), /\(1 из 2 групп\): опубликовано с замечаниями\.\n101ТМ — название группы/u);
 });
 
 test("an unknown group label stops activation and emits only a document alert", async () => {

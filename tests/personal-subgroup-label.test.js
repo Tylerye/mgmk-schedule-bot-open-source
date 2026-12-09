@@ -34,17 +34,53 @@ test('known lesson marks preserve notes and normalized group names still open ne
   assert.equal(parseAllGroupSchedules(pdf([rows[1], rows[0]]), { bells }).publishable, false);
 });
 
-test('unknown group cells cannot attach rows to the previous group', () => {
+test('unknown group cells degrade only the current group and retain its unread rows', () => {
+  const before = '¦100ТМ¦1¦ГЕОМЕТРИЯ¦202¦Петров Б Б¦';
   const first = '¦101ТМ¦1¦ФИЗИКА¦101¦Иванов А А¦';
-  for (const label of ['ТС', 'ABC', 'ЛP', '數', 'abc/def', 'ＡＢ', 'Ⅰ', 'Л Р', 'ЛРРР']) {
-    const invalid = parseAllGroupSchedules(pdf([
-      first,
-      `¦${label}¦2¦ИСТОРИЯ¦303¦Сидоров В В¦`,
-      '¦¦3¦ИСТОРИЯ¦303¦Сидоров В В¦',
-    ]), { bells });
-    assert.equal(invalid.publishable, false, label);
-    assert.deepEqual(invalid.structuralErrors.map(e => e.message), ['Unrecognized group column', 'Orphan table row'], label);
-    assert.deepEqual(invalid.schedules[0].rows.map(row => row.raw), [first], label);
+  const continuation = '¦¦3¦ИСТОРИЯ¦303¦Сидоров В В¦';
+  const after = '¦102ТМ¦1¦ИСТОРИЯ¦303¦Сидоров В В¦';
+  const neighbors = parseAllGroupSchedules(pdf([before, after]), { bells }).schedules;
+  for (const label of ['ЛПЗ', 'ТС', 'ABC', 'ЛP', '數', 'abc/def', 'ＡＢ', 'Ⅰ', 'Л Р', 'ЛРРР']) {
+    const marked = `¦${label}¦2¦ИСТОРИЯ¦303¦Сидоров В В¦`;
+    const result = parseAllGroupSchedules(pdf([before, first, marked, continuation, after]), { bells });
+    assert.equal(result.publishable, true, label);
+    assert.deepEqual(result.structuralErrors, []);
+    assert.deepEqual(result.coverage, { discovered: 3, parsed: 3, dataRows: 5, accountedRows: 5 });
+    const [left, affected, right] = result.schedules;
+    assert.deepEqual([left.hash, right.hash], neighbors.map(group => group.hash));
+    assert.equal(left.degraded, undefined);
+    assert.equal(right.degraded, undefined);
+    assert.deepEqual(affected.degraded, { reason: 'label', rows: [first, marked, continuation] });
+    assert.deepEqual(affected.lessons.map(l => l.number), [1]);
+    assert.match(affected.notes[0].text, /Сверь с PDF/u);
+    assert.deepEqual(result.errors.map(({ id, errors }) => [id, errors[0].code, errors[0].page, errors[0].row]),
+      [['101ТМ', 'label', 1, 7]]);
+  }
+});
+
+test('unknown marks outside a group are structural, and digit-bearing cells are never assigned to a group', () => {
+  const group = '¦101ТМ¦1¦ФИЗИКА¦101¦Иванов А А¦';
+  const orphan = parseAllGroupSchedules(pdf(['¦ЛПЗ¦1¦ФИЗИКА¦101¦Иванов А А¦', group]), { bells });
+  assert.equal(orphan.publishable, false);
+  assert.deepEqual(orphan.structuralErrors.map(e => e.message), ['Unrecognized group column']);
+  for (const label of ['З4ТМ', 'З４ТМ', 'З٤ТМ']) {
+    const result = parseAllGroupSchedules(pdf([group, `¦${label}¦2¦ИСТОРИЯ¦303¦Сидоров В В¦`]), { bells });
+    assert.equal(result.publishable, false, label);
+    assert.deepEqual(result.structuralErrors.map(e => e.message), ['Unrecognized group column']);
+    assert.deepEqual(result.schedules[0].rows.map(row => row.raw), [group]);
+  }
+});
+
+test('group label failures count toward the existing publication threshold', () => {
+  for (const broken of [3, 4]) {
+    const rows = Array.from({ length: 21 }, (_, index) => [
+      `¦${101 + index}ТМ¦1¦ФИЗИКА¦101¦Иванов А А¦`,
+      ...(index < broken ? ['¦ЛПЗ¦2¦ФИЗИКА¦101¦Иванов А А¦'] : []),
+    ]).flat();
+    const result = parseAllGroupSchedules(pdf(rows), { bells });
+    assert.equal(result.publishable, broken === 3);
+    assert.deepEqual(result.structuralErrors, []);
+    assert.equal(result.errors.length, broken);
   }
 });
 test('a subgroup outside a group or an unrecognized new group label blocks publication', () => {
