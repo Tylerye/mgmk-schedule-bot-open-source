@@ -17,6 +17,17 @@ test('explicit subgroup labels continue the current group and preserve the label
   for(const l of group.lessons.slice(2)){assert.equal(l.notes[0].text,'п/г');assert.equal(l.variants[0].room,'204');assert.equal(l.variants[0].teacher,'Петров Б.Б.');}
   assert.equal(r.schedules.find(s=>s.canonicalGroup==='12Д').lessons.length,1);
 });
+test('lesson-type marks like ЛР in the group column continue the current group (PDF 10.12.26)',()=>{
+  const r=parseAllGroupSchedules(pdf(['¦19ТС¦3¦ТО и рем а/м¦121¦Иванов А А¦','¦ЛР¦5¦ТО и рем а/м¦121¦Иванов А А¦',
+    '¦ЛР¦6¦ТО и рем а/м¦121¦Иванов А А¦','¦¦7¦УСТРиОбсл Э/М¦119¦Петров Б Б¦','¦18ТО¦1¦СТАНДАРТИЗ-Я¦306¦Сидоров В В¦']),{bells});
+  assert.equal(r.publishable,true);assert.deepEqual(r.structuralErrors,[]);
+  const group=r.schedules.find(s=>s.canonicalGroup==='19ТС');
+  assert.deepEqual(group.lessons.map(l=>l.number),[3,5,6,7]);
+  assert.deepEqual(group.lessons.map(l=>l.notes.map(n=>n.text)),[[],['ЛР'],['ЛР'],[]]);
+  assert.equal(r.schedules.find(s=>s.canonicalGroup==='18ТО').lessons.length,1);
+  const orphan=parseAllGroupSchedules(pdf(['¦ЛР¦5¦ТО и рем а/м¦121¦Иванов А А¦']),{bells});
+  assert.equal(orphan.publishable,false);
+});
 test('a subgroup outside a group or an unrecognized new group label blocks publication', () => {
   const orphan = parseAllGroupSchedules(pdf(['¦ п/г¦3¦ПРОГРАММИРОВАНИЕ¦204¦Петров Б Б¦']), { bells });
   assert.equal(orphan.publishable, false);

@@ -11,6 +11,9 @@ const hash = value => createHash("sha256").update(JSON.stringify(value)).digest(
 const border = line => /^[-+L└─┌┐┘┬┴┼]/u.test(line);
 const heading = line => /^(?:РАСПИСАНИЕ|с уч[её]том|ПОНЕДЕЛЬНИК|ВТОРНИК|СРЕД[АУ]|ЧЕТВЕРГ|ПЯТНИЦ[АУ]|СУББОТ[АУ]|ВОСКРЕСЕНЬЕ)/iu.test(line);
 const footer = line => /^Зам\.\s*директора/iu.test(line);
+// Lesson-type marks in the group column (п/г, ЛР, ПЗ, кп) continue the current
+// group. They never contain digits, so an unknown group label still blocks.
+const lessonMark = label => /^\p{L}{1,3}(?:\/\p{L}{1,3})?$/u.test(label);
 const noteText = text => /^(?:вся группа|подгрупп[аы]|примечание|\*|для |сбор |занятия |начало )/iu.test(text);
 // A few isolated typos are safe to publish; above this threshold suspect the whole PDF layout.
 const degradedShare = 0.1;
@@ -86,7 +89,7 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
       }
       current = groups.get(id) ?? { id, group: label, date, lessons: [], notes: [], statuses: [], rawRows: [], errors: [] };
       groups.set(id, current);
-    } else if (label && !/^п\/г$/iu.test(label)) {
+    } else if (label && !lessonMark(label)) {
       structuralErrors.push({ message: "Unrecognized group column", ...ref });
       current = null;
       continue;
@@ -138,7 +141,7 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
       current.lessons.push(lesson);
     }
     lesson.variants.push({ subject, room, teacher, ...ref, continuations: [] });
-    if (/^п\/г$/iu.test(label)) lesson.notes.push({ text: label, ...ref });
+    if (label && lessonMark(label)) lesson.notes.push({ text: label, ...ref });
   }
   if (!tableSeen || !groups.size || !footerSeen) structuralErrors.push({ message: "Incomplete student table envelope" });
   const scheduleSet = bells?.previous && date < bells.effectiveFrom ? bells.previous : bells;
