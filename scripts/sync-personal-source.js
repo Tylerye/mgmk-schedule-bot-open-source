@@ -13,6 +13,9 @@ const config = await loadConfig({ dryRun: true });
 const request = createWorkerRequester({ baseUrl: process.env.WORKER_BASE_URL, sharedSecret: process.env.PARSER_SHARED_SECRET });
 const today = dateInTimezone(new Date(), "Europe/Minsk");
 const end = addDays(today, 5);
+// Manual re-publication of one date after a parser fix: the PDF itself did not
+// change, so its fingerprint alone would skip the recovery.
+const forceDate = /^20\d\d-\d\d-\d\d$/u.test(process.env.PERSONAL_FORCE_DATE ?? "") ? process.env.PERSONAL_FORCE_DATE : null;
 const listed = (await listDriveFiles(config)).filter(f => f.audience === "students" && f.scheduleDate >= today && f.scheduleDate <= end);
 const { sources, failures } = await inspectNewestDriveFiles(listed, config);
 const deferredDates = new Set(failures.map(({ file }) => file.scheduleDate));
@@ -25,7 +28,7 @@ for (const source of sources) {
     const status = await request("/internal/personal/source-status", {
       method: "POST", body: JSON.stringify({ id: source.id, date: source.scheduleDate }),
     });
-    if (status.known?.fingerprint === personalFingerprint(source)) {
+    if (status.known?.fingerprint === personalFingerprint(source) && source.scheduleDate !== forceDate) {
       console.log(JSON.stringify({ event: "personal_source_unchanged", date: source.scheduleDate }));
       continue;
     }

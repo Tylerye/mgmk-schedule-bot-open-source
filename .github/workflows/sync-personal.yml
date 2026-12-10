@@ -1,6 +1,11 @@
 name: Recover personal pilot source
 on:
   workflow_dispatch:
+    inputs:
+      force_date:
+        description: "Re-publish this date (YYYY-MM-DD) even if the PDF did not change"
+        required: false
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -21,3 +26,4 @@ jobs:
         env:
           WORKER_BASE_URL: ${{ secrets.WORKER_BASE_URL }}
           PARSER_SHARED_SECRET: ${{ secrets.PARSER_SHARED_SECRET }}
+          PERSONAL_FORCE_DATE: ${{ inputs.force_date }}

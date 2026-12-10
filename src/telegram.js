@@ -1,5 +1,5 @@
 import { addDays, dateInTimezone, eventHasEnded } from "./dates.js";
-import { escapeHtml, formatScheduleMessage, renderSchedule } from "./schedule/format.js";
+import { escapeHtml, formatScheduleMessage, renderSchedule, visibleChangeLines } from "./schedule/format.js";
 import { formatNextMessage } from "./schedule/next.js";
 import { formatDaySummary } from "./schedule/day.js";
 import { sendWithThemeFallback } from "./chat-theme.js";
@@ -146,6 +146,15 @@ function callbackAction(data) {
   return match ? { date: match[1], mode: match[2] } : null;
 }
 
+// A command reply is not a new update: it repeats "updated" only together with
+// the visible change list, and never after the day is over.
+function commandScheduleMessage(record, now, timezone) {
+  const changeSummary = record.changeSummary ?? [];
+  const updated = Boolean(record.corrected) && visibleChangeLines(changeSummary).length > 0
+    && !isCompletedSchedule(record, now, timezone);
+  return formatScheduleMessage(record.schedule, { mode: "full", now, timezone, updated, changeSummary, branded: true });
+}
+
 function isCompletedSchedule(record, now, timezone) {
   const date = record.schedule.date;
   const today = dateInTimezone(now, timezone);
@@ -237,12 +246,12 @@ export async function processTelegramUpdates({
     } else if (requestedDate) {
       const record = store.state.schedules[requestedDate];
       await client.sendMessage(chatId, record
-        ? formatScheduleMessage(record.schedule, { mode: "full", now, timezone: config.timezone, updated: record.corrected, branded: true })
+        ? commandScheduleMessage(record, now, config.timezone)
         : `Расписание на ${requestedDate} ещё не найдено.`, { customEmojiOnly: true });
     } else if (command === "/latest") {
       const record = latestSchedule(store.state);
       await client.sendMessage(chatId, record
-        ? formatScheduleMessage(record.schedule, { mode: "full", now, timezone: config.timezone, updated: record.corrected, branded: true })
+        ? commandScheduleMessage(record, now, config.timezone)
         : "Расписание ещё не загружено.", { customEmojiOnly: true });
     } else if (command === "/status" && String(message.from?.id) === String(config.adminUserId)) {
       const health = store.state.health;

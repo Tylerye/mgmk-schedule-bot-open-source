@@ -13,7 +13,7 @@ const heading = line => /^(?:РАСПИСАНИЕ|с уч[её]том|ПОНЕД
 const footer = line => /^Зам\.\s*директора/iu.test(line);
 // Only known marks can continue a group. A short label with a missing group
 // number must still fail validation instead of attaching lessons to its neighbor.
-const lessonMark = label => /^(?:п\/г|лр|пз|кп)$/iu.test(label);
+const lessonMark = label => /^(?:п\/г|лр|лп|пз|кп)$/iu.test(label);
 const noteText = text => /^(?:вся группа|подгрупп[аы]|примечание|\*|для |сбор |занятия |начало )/iu.test(text);
 // A few isolated typos are safe to publish; above this threshold suspect the whole PDF layout.
 const degradedShare = 0.1;

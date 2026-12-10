@@ -113,6 +113,25 @@ test("commands in an unknown group and non-admin setup are silent", async () => 
   assert.equal(context.store.state.chatId, null);
 });
 
+test("schedule commands repeat 'updated' only with visible changes and only before the day ends", async () => {
+  const lesson = { type: "lesson", number: 2, start: "09:10", end: "09:55", subject: "ИСТОРИЯ", rooms: [], teachers: [] };
+  const reply = async (record, now) => {
+    const context = policyFixture();
+    context.store.state.chatId = "-300";
+    context.store.state.schedules["2026-09-16"] = { messageId: 55, ...record,
+      schedule: { date: "2026-09-16", displayGroup: "8Са", lessons: [], timeline: [lesson] } };
+    await processTelegramUpdates({ ...context, now: new Date(now),
+      updates: [{ update_id: 1, message: { text: "/today@bot", from: { id: 7 }, chat: { id: -300, type: "supergroup" } } }] });
+    return context.calls.find(([method]) => method === "send")[2];
+  };
+  const morning = "2026-09-16T05:00:00.000Z";
+  const changed = await reply({ corrected: true, changeSummary: ["2 урок добавлен: ИСТОРИЯ"] }, morning);
+  assert.match(changed, /Расписание обновлено\nЧто изменилось:\n• 2 урок добавлен: ИСТОРИЯ/u);
+  assert.doesNotMatch(await reply({ corrected: true, changeSummary: [] }, morning), /обновлено/u);
+  assert.doesNotMatch(await reply({ corrected: false }, morning), /обновлено/u);
+  assert.doesNotMatch(await reply({ corrected: true, changeSummary: ["2 урок добавлен: ИСТОРИЯ"] }, "2026-09-16T18:00:00.000Z"), /обновлено/u);
+});
+
 test("ADMIN_USER_ID can configure a group and trigger initial reconciliation", async () => {
   const context = policyFixture();
   let reconciled = 0;

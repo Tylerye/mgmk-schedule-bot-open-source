@@ -23,13 +23,16 @@ test('known lesson marks preserve notes and normalized group names still open ne
     '¦ ЛР ¦2¦ФИЗИКА¦101¦Иванов А А¦',
     '¦пз¦3¦МАТЕМАТИКА¦202¦Петров Б Б¦',
     '¦КП¦4¦МАТЕМАТИКА¦202¦Петров Б Б¦',
+    '¦ ЛП ¦5¦ПРОГРАММИРОВАНИЕ¦122¦Иванов А А¦',
+    '¦ ЛП ¦¦ПРОГРАММИРОВАНИЕ¦302¦Петров Б Б¦',
     '¦１０２-ТM¦1¦ИСТОРИЯ¦303¦Сидоров В В¦',
   ];
   const parsed = parseAllGroupSchedules(pdf(rows), { bells });
   assert.equal(parsed.publishable, true);
   assert.deepEqual(parsed.structuralErrors, []);
   assert.deepEqual(parsed.schedules.map(s => s.canonicalGroup), ['101ТМ', '102ТМ']);
-  assert.deepEqual(parsed.schedules[0].lessons.map(l => l.notes.map(n => n.text)), [[], ['ЛР'], ['пз'], ['КП']]);
+  assert.deepEqual(parsed.schedules[0].lessons.map(l => l.notes.map(n => n.text)), [[], ['ЛР'], ['пз'], ['КП'], ['ЛП']]);
+  assert.deepEqual(parsed.schedules[0].lessons[4].variants.map(v => v.room), ['122', '302']);
   assert.equal(parsed.schedules[1].lessons.length, 1);
   assert.equal(parseAllGroupSchedules(pdf([rows[1], rows[0]]), { bells }).publishable, false);
 });

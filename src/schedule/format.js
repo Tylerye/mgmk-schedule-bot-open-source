@@ -98,7 +98,7 @@ export function scheduleKeyboard(date, mode, { completed = false, branded = fals
   };
 }
 
-function visibleChangeLines(lines) {
+export function visibleChangeLines(lines) {
   return lines.flatMap((line) => {
     const subject = /^(\d+ урок), предмет: (.+)$/.exec(line);
     if (subject) return [`${subject[1]}: ${subject[2]}`];
