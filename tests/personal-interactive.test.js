@@ -208,7 +208,9 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     assert.match(week.rich_message.html,/МАТЕМАТИКА/u);
     assert.match(week.rich_message.html,/Кабинет 245/u);
     assert.match(week.rich_message.html,/Пока нет расписания/u);
-    assert.deepEqual(week.reply_markup.inline_keyboard.flat().map(button=>button.callback_data),['personal:menu']);
+    // Every day with classes keeps its own button even when the week fits in one message.
+    assert.deepEqual(week.reply_markup.inline_keyboard.flat().map(button=>button.callback_data),
+      [...[pdfDate,planDate].sort().map(day=>'personal:week:'+day),'personal:menu']);
     await tap('week:'+planDate,10,13);
     const focused = calls[12].body;
     assert.equal(focused.message_id,77);

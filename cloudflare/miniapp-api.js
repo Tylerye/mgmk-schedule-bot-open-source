@@ -7,6 +7,7 @@ import { openUpload } from "./miniapp-upload.js";
 import { attachmentFingerprint, attachmentIndexValid, makeFileLink, verifyFileLink } from "./miniapp-file-link.js";
 import { accountRequest, privacyEnabled } from "./account-privacy.js";
 import { privacyVersion } from "../src/personal/privacy.js";
+import { ideaRequest, ideasAllowed } from "../src/personal/ideas.js";
 
 const jsonHeaders = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const fail = status => new Response('{"ok":false}', { status, headers: jsonHeaders });
@@ -67,6 +68,8 @@ export async function miniAppApi(request, env, route) {
   // signed download, against the same indexed seat used by the bot.
   if (String(id) !== String(env.ADMIN_USER_ID)
     && await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(id).first()) return fail(403);
+  const ideas = ideasAllowed(env.PERSONAL_IDEAS, id, env.ADMIN_USER_ID);
+  if (route === "ideas" && !ideas) return fail(404);
   const personal = async (path, data) => {
     const response = await env.PERSONAL.fetch("https://personal.internal/" + path, { method: "POST",
       headers: { authorization: "Bearer " + env.PERSONAL_SHARED_SECRET, "content-type": "application/json" },
@@ -87,10 +90,12 @@ export async function miniAppApi(request, env, route) {
     if (!result) throw new InputError(503, "privacy");
     return result;
   };
+  // The idea wall is announced in the app only to accounts that may use it.
   const bootstrap = async v => {
     const result = await personal("miniapp/bootstrap", { v, countOpen: route === "bootstrap" });
-    return privacy ? Response.json({ ...await result.json(), privacy: true }, { headers: jsonHeaders })
-      : new Response(result.body, { headers: jsonHeaders });
+    if (!privacy && !ideas) return new Response(result.body, { headers: jsonHeaders });
+    const data = await result.json();
+    return Response.json({ ...data, ...(privacy && { privacy: true }), ...(ideas && data.status === "ready" && { ideas: true }) }, { headers: jsonHeaders });
   };
   if (route === "consent") {
     const input = await readJson(request, 128);
@@ -107,6 +112,12 @@ export async function miniAppApi(request, env, route) {
     if (!result.allowed) return fail(403);
   }
   if (route === "bootstrap") return bootstrap(url.searchParams.get("v") === "1" ? 1 : 0);
+  if (route === "ideas") {
+    // A JSON-escaped 300-character suggestion still fits in this bound.
+    const idea = ideaRequest(await readJson(request, 4096));
+    if (!idea) return fail(400);
+    return new Response((await personal("miniapp/ideas", idea)).body, { headers: jsonHeaders });
+  }
   if (route === "media") {
     const length = Number(request.headers.get("content-length"));
     const max = 20 * MiB + 8192;

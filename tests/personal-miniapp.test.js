@@ -108,7 +108,7 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal((await db.prepare("SELECT group_id FROM users WHERE user_id=?").bind(old).first()).group_id, "OLD");
     const teacher = 400;
     await mainDb.prepare("INSERT INTO teacher_users(teacher_id,user_id,enrolled_at) VALUES('fixture',?,'2026-12-07')").bind(teacher).run();
-    const routes = ["bootstrap", "directory", "action", "consent", "delete", "media", "file", "file-link"];
+    const routes = ["bootstrap", "directory", "ideas", "action", "consent", "delete", "media", "file", "file-link"];
     for (const route of routes) {
       assert.equal((await app(route, {}, teacher)).status, 403, route);
       assert.equal((await main.fetch("http://local/app/api/" + route, { method: "POST" })).status, 403, route);
@@ -421,7 +421,7 @@ async function instrumented(entry) {
       static now() { return ${now}; }
     };
     const count = { sql: 0, reads: 0, writes: 0 };
-    let mode = "owner", limited = false;
+    let mode = "owner", limited = false, ideasMode;
     function countResult(result) {
       count.sql++; count.reads += result.meta.rows_read ?? 0; count.writes += result.meta.rows_written ?? 0;
       return result;
@@ -445,11 +445,12 @@ async function instrumented(entry) {
       const path = new URL(request.url).pathname;
       if (path === "/test/meters") return Response.json(count);
       if (path === "/test/mode") { mode = new URL(request.url).searchParams.get("mode"); return new Response(); }
+      if (path === "/test/ideas-mode") { ideasMode = new URL(request.url).searchParams.get("mode"); return new Response(); }
       if (path === "/test/limit") { limited = true; return new Response(); }
       // Measure through durable job creation. Delivery has its own workerd suite.
       const self = { fetch: (url, options) => new URL(url).pathname.startsWith("/delivery/")
         ? Response.json({ pending: false }) : env.SELF.fetch(url, options) };
-      return worker.fetch(request, { ...env, SELF: self, DB: wrap(env.DB), PERSONAL_MINIAPP: mode,
+      return worker.fetch(request, { ...env, SELF: self, DB: wrap(env.DB), PERSONAL_MINIAPP: mode, PERSONAL_IDEAS: ideasMode ?? env.PERSONAL_IDEAS,
         MINIAPP_USER: { limit: async ({key}) => ({ success: !limited && Boolean(key) }) } }, ctx);
     } };
   `;
@@ -620,4 +621,63 @@ test("Mini App access is owner-only or open to every signed account", async () =
   assert.equal((await verifyFileLink(link.searchParams, shared)).user, "200");
   link.searchParams.set("user", "100");
   assert.equal(await verifyFileLink(link.searchParams, shared), null);
+});
+
+test("workerd idea wall is owner-only behind its flag and keeps one vote per account", async () => {
+  const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
+  const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
+    PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_IDEAS: "owner" };
+  const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
+    { ...base, name: "main", script: mainScript, bindings, d1Databases: { DB: "legacy" }, serviceBindings: { PERSONAL: "personal" } },
+    { ...base, name: "personal", script: personalScript, bindings, d1Databases: { DB: "personal" }, serviceBindings: { SELF: "personal", LEGACY: "main" } },
+  ] }));
+  try {
+    const [main, personal, db, mainDb] = await Promise.all([mf.getWorker("main"), mf.getWorker("personal"), mf.getD1Database("DB", "personal"), mf.getD1Database("DB", "main")]);
+    await Promise.all([main, personal].map(worker => worker.fetch("http://local/test/mode?mode=all")));
+    for (const [database, dir] of [[db, "personal/migrations"], [mainDb, "migrations"]]) {
+      for (const name of (await readdir(dir)).filter(name => name.endsWith(".sql")).sort()) {
+        const sql = (await readFile(dir + "/" + name, "utf8")).replace(/--[^\n]*/gu, "").replace(/;\s*END;/giu, "__END__;");
+        for (const part of sql.split(";")) if (part.trim()) await database.prepare(part.replaceAll("__END__", "; END;")).run();
+      }
+    }
+    const student = 200;
+    await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?,'OWNER'),(?,'OLD')").bind(owner, student).run();
+    const app = (path, body = {}, id = owner) => main.fetch("http://local/app/api/" + path, { method: "POST",
+      headers: { authorization: signed(id) }, body: JSON.stringify(body) });
+    assert.equal((await app("bootstrap?v=1").then(r => r.json())).ideas, true);
+    assert.equal(Object.hasOwn(await app("bootstrap?v=1", {}, student).then(r => r.json()), "ideas"), false);
+    assert.equal((await app("ideas", { op: "list" }, student)).status, 404);
+    assert.equal((await app("ideas", { op: "list", padding: "x".repeat(4096) }, student)).status, 404);
+    assert.equal((await app("ideas", { op: "list", padding: "x".repeat(4096) })).status, 413);
+    assert.equal((await app("ideas", { op: "add", text: "ab" })).status, 400);
+    assert.equal((await app("ideas", { op: "status", id: 1, status: "gone" })).status, 400);
+    const added = await app("ideas", { op: "add", text: "  Показывать\nкорпус <b>кабинета</b>  " }).then(r => r.json());
+    assert.deepEqual(added.ideas.map(({ text, status, votes, mine, voted }) => ({ text, status, votes, mine, voted })),
+      [{ text: "Показывать корпус <b>кабинета</b>", status: "open", votes: 0, mine: true, voted: false }]);
+    const id = added.ideas[0].id;
+    assert.deepEqual(Object.keys(added.ideas[0]).sort(), ["id", "mine", "status", "text", "voted", "votes"]);
+    // A repeated send of the same text keeps one idea.
+    assert.equal((await app("ideas", { op: "add", text: "Показывать корпус <b>кабинета</b>" }).then(r => r.json())).ideas.length, 1);
+    for (let i = 0; i < 2; i++) assert.equal((await app("ideas", { op: "vote", id, on: true }).then(r => r.json())).ideas[0].votes, 1);
+    assert.equal((await app("ideas", { op: "vote", id, on: false }).then(r => r.json())).ideas[0].votes, 0);
+    assert.equal((await app("ideas", { op: "status", id, status: "done" }).then(r => r.json())).ideas[0].status, "done");
+    // Done ideas no longer collect votes.
+    assert.equal((await app("ideas", { op: "vote", id, on: true }).then(r => r.json())).ideas[0].votes, 0);
+    assert.equal((await app("ideas", { op: "vote", id: 999, on: true })).status, 404);
+    // Two more ideas reach the daily limit of three.
+    for (const text of ["Вторая идея для бота", "Третья идея для бота"]) assert.equal((await app("ideas", { op: "add", text })).status, 200);
+    assert.equal((await app("ideas", { op: "add", text: "Четвертая идея для бота" })).status, 429);
+    await main.fetch("http://local/test/ideas-mode?mode=all");
+    assert.equal((await app("ideas", { op: "list" }, student)).status, 404);
+    await personal.fetch("http://local/test/ideas-mode?mode=all");
+    const studentView = await app("ideas", { op: "list", userId: owner }, student).then(r => r.json());
+    assert.ok(studentView.ideas.length && studentView.ideas.every(idea => !idea.mine));
+    assert.equal(studentView.owner, false);
+    assert.equal((await app("ideas", { op: "remove", id, userId: owner }, student)).status, 404);
+    assert.equal((await app("ideas", { op: "status", id, status: "hidden" }, student)).status, 403);
+    assert.equal((await app("ideas", { op: "list" }, 300)).status, 403);
+    await main.fetch("http://local/test/limit");
+    assert.equal((await app("ideas", { op: "list" }, student)).status, 429);
+  } finally { await mf.dispose(); }
 });

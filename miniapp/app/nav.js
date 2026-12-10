@@ -7,8 +7,8 @@ const initialTab = buttons[0].dataset.tab;
 island.style.setProperty("--tabs", buttons.length);
 const tabs = new Map();
 let active = initialTab, requested = active, roots, modal, overlayBack;
-let islandLeft = 0, slot = 0;
-// On a wide window the tabs stand in a side rail: tap only, the glider moves down.
+let origin = 0, slot = 0;
+// On a wide window the tabs stand in a side rail; the glider moves and drags down.
 const rail = matchMedia("(min-width:720px)");
 const index = name => buttons.findIndex(el => el.dataset.tab === name);
 export const currentTab = () => active;
@@ -80,12 +80,23 @@ function selectButton(name) {
     else if (el.dataset.tab !== name && el.hasAttribute("aria-current")) el.removeAttribute("aria-current");
   });
 }
+// The glider can be dragged along the bar, and down the rail on a wide window.
+// "origin" is the middle of the first tab, "slot" the step to the next one,
+// both along the axis the tabs follow.
 function measure() {
   if (island.hidden) return;
+  if (rail.matches) {
+    const first = buttons[0].getBoundingClientRect(), second = buttons[1]?.getBoundingClientRect();
+    origin = first.top + first.height / 2;
+    slot = second ? second.top - first.top : first.height;
+    return;
+  }
   const rect = island.getBoundingClientRect();
-  islandLeft = rect.left + island.clientLeft;
   slot = island.clientWidth / buttons.length;
+  origin = rect.left + island.clientLeft + slot / 2;
 }
+const along = e => rail.matches ? e.clientY : e.clientX;
+const tabAt = e => (along(e) - origin) / slot;
 // A longer trip takes a little longer, so the glider keeps one speed feel
 // instead of jumping across the bar in the same time as a single step.
 let at = 0;
@@ -98,7 +109,8 @@ function position(value) {
 // Tabs switch at once, like native tab bars. The glider is a compositor-only
 // transform on its own layer, so painting the screen does not stall it.
 let swapFrame;
-export function switchTab(name, { root = false, quiet = false } = {}) {
+// `then` runs once the tab is on screen, e.g. to open a screen inside it.
+export function switchTab(name, { root = false, quiet = false, then } = {}) {
   if (hasOverlay() || state.pending || !roots[name]) return;
   requested = name;
   const same = active === name;
@@ -109,10 +121,10 @@ export function switchTab(name, { root = false, quiet = false } = {}) {
   cancelAnimationFrame(swapFrame);
   // The glider starts moving in the next frame; the new screen is built one
   // frame later, so its layout never delays the start of the slide.
-  if (same || lowMotion()) swapTab(name, root, same);
-  else swapFrame = requestAnimationFrame(() => { swapFrame = requestAnimationFrame(() => swapTab(name, root, false)); });
+  if (same || lowMotion()) swapTab(name, root, same, then);
+  else swapFrame = requestAnimationFrame(() => { swapFrame = requestAnimationFrame(() => swapTab(name, root, false, then)); });
 }
-function swapTab(name, root, same) {
+function swapTab(name, root, same, then) {
   if (requested !== name || hasOverlay()) return;
   const previous = tabs.get(active);
   if (previous && !same) shown(previous.panel, false);
@@ -127,6 +139,7 @@ function swapTab(name, root, same) {
   }
   paint(top());
   backButton();
+  then?.();
 }
 export function push(draw) {
   const section = tabs.get(active), previous = top(), view = entry(draw);
@@ -347,20 +360,23 @@ let drag, suppressClick = false;
 const bounded = n => Math.max(0, Math.min(buttons.length - 1, n));
 const under = n => buttons.forEach((el, i) => el.classList.toggle("under", i === n));
 island.onpointerdown = e => {
-  if (!e.isPrimary || e.button !== 0 || !slot || rail.matches) return;
-  drag = { start: e.clientX, moved: false, target:index(active) };
+  if (!e.isPrimary || e.button !== 0) return;
+  measure();
+  if (!slot) return;
+  drag = { start: along(e), rail: rail.matches, moved: false, target:index(active) };
 };
 island.onpointermove = e => {
   if (!drag || !e.isPrimary) return;
-  if (rail.matches) { endDrag(e, false); return; }
-  if (!drag.moved && Math.abs(e.clientX - drag.start) <= 8) return;
+  // The window changed between bar and rail under the finger: start over.
+  if (drag.rail !== rail.matches) { endDrag(e, false); return; }
+  if (!drag.moved && Math.abs(along(e) - drag.start) <= 8) return;
   drag.moved = true;
   island.setPointerCapture(e.pointerId);
   island.classList.add("dragging");
-  const next = bounded(Math.floor((e.clientX - islandLeft) / slot));
+  const next = bounded(Math.round(tabAt(e)));
   // Only the label color follows the finger; the glider motion is unchanged.
   if (drag.target !== next || !drag.lit) { if (drag.target !== next) haptic("select"); drag.target = next; drag.lit = true; under(next); }
-  position(bounded((e.clientX - islandLeft) / slot - .5));
+  position(bounded(tabAt(e)));
 };
 function endDrag(e, commit) {
   if (!drag) return;
@@ -369,7 +385,7 @@ function endDrag(e, commit) {
     setTimeout(() => { suppressClick = false; }, 0);
     island.classList.remove("dragging");
     under(-1);
-    if (commit && !rail.matches) switchTab(buttons[bounded(Math.floor((e.clientX - islandLeft) / slot))].dataset.tab, {quiet:true});
+    if (commit && drag.rail === rail.matches) switchTab(buttons[bounded(Math.round(tabAt(e)))].dataset.tab, {quiet:true});
     else position(index(requested));
   }
   drag = null;

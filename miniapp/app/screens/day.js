@@ -87,6 +87,8 @@ function LessonRow(event, time, tasks, group, changed, places = new Map(), kind 
   const several = view.variants.length > 1, uniform = sameSubject({ variants: view.variants });
   const head = make("div", null, "lesson-head");
   head.append(make("strong", uniform ? view.variants[0].subject : [...new Set(view.variants.map(v => v.subject))].join(" / "), "subject"));
+  // A mark of this class from the PDF (ЛР, ЛП…) sits next to the subject.
+  for (const note of event.notes ?? []) head.append(make("span", note, "tag lesson-mark"));
   const own = tasks.filter(t => places.get(t.id) === event);
   body.append(head);
   if (!several) {
@@ -186,7 +188,9 @@ function mergeSlots(events) {
 }
 // The curator and information hours are events of the day with their own time.
 function HourRow(event, label, time) {
-  const row = make("div", null, "soft" + (time && event.end <= time ? " past" : ""));
+  const active = time && event.start && event.end && event.start <= time && time < event.end;
+  const row = make("div", null, "soft" + (active ? " active" : time && event.end <= time ? " past" : ""));
+  if (event.start) row.dataset.hour = event.start;
   const when = make("div", null, "when");
   if (event.start) when.append(make("time", event.start));
   if (event.end) when.append(make("time", event.end));
@@ -263,25 +267,40 @@ function Count(text, duration) {
   if (after) box.append(" ", make("small", after));
   return box;
 }
+// The card follows everything that has its own time in the day: classes and
+// the information or curator hour. During a pause it says so first ("Now:
+// break, 5 min left") and names what comes next below, so the countdown is
+// never read as the time until the break.
+const timed = event => event.type === "lesson" || Boolean(event.subject && event.start && event.end);
+const titleOf = (event, group) => event.type === "lesson" ? (lessonView(event, group).own ?? event).subject : event.subject;
 function NowCard(day, group, slide) {
-  const w = words(), time = nowTime(), lessons = lessonsOf(day);
-  const at = lessons.findIndex(lesson => lesson.end > time), event = lessons[at];
+  const w = words(), time = nowTime(), items = day.events.filter(timed);
+  const at = items.findIndex(item => item.end > time), event = items[at];
   if (!event) return null;
-  const view = lessonView(event, group), chosen = view.own ?? event, running = event.start <= time;
+  const lesson = event.type === "lesson";
+  const view = lesson ? lessonView(event, group) : null, chosen = view?.own ?? event, running = event.start <= time;
   const card = button(null, "now" + (running ? " running" : ""), () => {
-    slide.querySelector('[data-lesson="' + event.number + '"]')?.scrollIntoView({block:"center",behavior:lowMotion() ? "instant" : "smooth"});
+    const target = lesson ? '[data-lesson="' + event.number + '"]' : '[data-hour="' + event.start + '"]';
+    slide.querySelector(target)?.scrollIntoView({block:"center",behavior:lowMotion() ? "instant" : "smooth"});
   });
   const head = make("div", null, "now-head"), left = minutes(running ? event.end : event.start) - minutes(time);
-  const previous = lessons[at - 1], inBreak = !running && previous && previous.end <= time;
-  head.append(make("span", running ? w.now : inBreak ? w.breakNow : w.inMinutes(left), "now-label"),
-    running ? Count(w.left(left), w.duration(left)) : inBreak ? Count(w.inMinutes(left), w.duration(left)) : make("span", event.start, "now-time"));
+  const previous = items[at - 1], inBreak = !running && previous && previous.end <= time;
+  const lunch = inBreak && day.events.some(item => item.type === "lunch" && item.start <= time && time < item.end);
+  head.append(make("span", running ? w.now : inBreak ? (lunch ? w.lunchNow : w.breakNow) : w.inMinutes(left), "now-label"),
+    running || inBreak ? Count(w.left(left), w.duration(left)) : make("span", event.start, "now-time"));
   card.append(head);
-  if (view.split && !view.own) {
-    card.append(make("strong", sameSubject(view.split) ? event.subject : [...new Set(view.split.variants.map(v => v.subject))].join(" / ")),
+  const title = text => {
+    const strong = make("strong");
+    if (inBreak) strong.append(make("small", w.upNext(event.start), "now-kicker"));
+    strong.append(text);
+    return strong;
+  };
+  if (view?.split && !view.own) {
+    card.append(title(sameSubject(view.split) ? event.subject : [...new Set(view.split.variants.map(v => v.subject))].join(" / ")),
       make("span", w.splitCount(view.split.variants.length) + " · " + w.splitHint, "meta"));
   } else {
-    card.append(make("strong", chosen.subject));
-    const meta = metaOf(chosen);
+    card.append(title(chosen.subject));
+    const meta = lesson ? metaOf(chosen) : "";
     if (meta) card.append(make("span", meta, "meta"));
   }
   if (running || inBreak) {
@@ -290,11 +309,8 @@ function NowCard(day, group, slide) {
     scale.append(make("time", from), make("time", to));
     card.append(Wave(share(from, to, time)), scale);
   }
-  const next = running && lessons[at + 1];
-  if (next) {
-    const nextView = lessonView(next, group), nextSubject = (nextView.own ?? next).subject;
-    card.append(make("span", w.next + ": " + nextSubject + " · " + next.start, "now-next"));
-  }
+  const next = running && items[at + 1];
+  if (next) card.append(make("span", w.next + ": " + titleOf(next, group) + " · " + next.start, "now-next"));
   return card;
 }
 function DayHeader(date, heading, preliminary) {

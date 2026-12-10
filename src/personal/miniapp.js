@@ -29,7 +29,9 @@ function dayView(date, calendar, lang) {
       ...(variant.subgroup != null && { subgroup: short(String(variant.subgroup), 30) }),
     }));
     const [first, ...others] = variants;
-    return [{ type, number: event.number, start: event.start, end: event.end, ...first, variants: others }];
+    // Marks of one class (ЛР, ЛП…) that the bot card already shows.
+    const notes = (event.notes ?? []).map(note => short(note?.text, 120)).filter(Boolean).slice(0, 3);
+    return [{ type, number: event.number, start: event.start, end: event.end, ...first, variants: others, ...(notes.length && { notes }) }];
   }) : [];
   const notes = [...(schedule?.statuses ?? []), ...(schedule?.notes ?? [])]
     .map(note => short(note.text, 500)).filter(Boolean).slice(0, 8);

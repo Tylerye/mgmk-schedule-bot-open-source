@@ -48,8 +48,8 @@ const bundle = await build({
     builder.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: args.path === "./study.js"
       ? "export function openTask() {}"
       : args.path === "./find.js" ? "export function groupPicker() {}"
-      : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {}"
-      : "export const lowMotion=()=>true; export function closeSheet() {} export function invalidateRoot() {} export function Sheet() {} export function back() {} export function push() {}",
+      : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {} export async function api() { return { ok: true, ideas: [] }; } export function say() {}"
+      : "export const lowMotion=()=>true; export function closeSheet() {} export function invalidateRoot() {} export function Sheet() {} export function back() {} export function push() {} export function switchTab() {}",
     }));
   } }],
 });
@@ -126,7 +126,39 @@ test("Now highlights the duration on either side of the localized words", t => {
   assert.deepEqual(render().children.map(child => child.text ?? child), ["20 min", " ", "left"]);
   t.mock.timers.setTime(Date.parse("2026-12-07T06:48:00Z"));
   state.lang = "ru";
-  assert.deepEqual(render().children.map(child => child.text ?? child), ["Через", " ", "7 мин"]);
+  // During a break the countdown is the time left of the break, not "in 7 min".
+  assert.deepEqual(render().children.map(child => child.text ?? child), ["Осталось", " ", "7 мин"]);
+});
+
+test("Now treats the information hour as its own event and names the break before it", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-10T07:55:00Z") });
+  const date = "2026-12-10";
+  const hour = { type: "break", start: "11:00", end: "11:20", subject: "Информационный час" };
+  const current = day(date, [lesson(3, "10:05", "10:50", "История Беларуси"), { type: "break", start: "10:50", end: "11:00" }, hour,
+    { type: "lunch", start: "11:20", end: "11:40" }, lesson(4, "11:40", "12:25", "Биология")]);
+  state.data = { group: { id: "8СА" }, homework: [] };
+  state.lang = "ru";
+  const card = () => byClass(DayPager([current], { date }, { own: true }), "now")[0];
+  // 10:55: a break, and the information hour comes next.
+  assert.equal(byClass(card(), "now-label")[0].text, "Сейчас перемена");
+  assert.match(card().text, /Осталось 5 мин/u);
+  assert.match(card().text, /Дальше · 11:00Информационный час/u);
+  // 11:12: the information hour is running, biology is next.
+  t.mock.timers.setTime(Date.parse("2026-12-10T08:12:00Z"));
+  assert.equal(byClass(card(), "now-label")[0].text, "Сейчас");
+  assert.match(card().text, /Осталось 8 мин/u);
+  assert.match(card().text, /Информационный час/u);
+  assert.match(byClass(card(), "now-next")[0].text, /Биология · 11:40/u);
+  // 11:30: lunch before biology.
+  t.mock.timers.setTime(Date.parse("2026-12-10T08:30:00Z"));
+  assert.equal(byClass(card(), "now-label")[0].text, "Сейчас обед");
+  assert.match(card().text, /Дальше · 11:40Биология/u);
+});
+
+test("a lesson mark from the PDF shows next to the subject", () => {
+  const date = "2026-12-10";
+  const view = DayPager([day(date, [{ ...lesson(1, "08:15", "09:00"), notes: ["ЛР"] }])], { date }, {});
+  assert.deepEqual(byClass(view, "lesson-mark").map(node => node.text), ["ЛР"]);
 });
 
 test("the schedule has no owner test mode and the guide renders like the policy", t => {

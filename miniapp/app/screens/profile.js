@@ -4,6 +4,7 @@ import { back, push } from "../nav.js";
 import { act, eraseAccount } from "../app.js";
 import { groupPicker } from "./find.js";
 import { AUTHOR_CONTACT, legal, legalWords } from "../legal.js";
+import { ideasScreen } from "./ideas.js";
 
 // The author is written to in Telegram itself, as with the bot's "Написать автору".
 const writeAuthor = () => {
@@ -26,9 +27,16 @@ export function profile(parent) {
   const group = locked(ListRow(w.group, groupPicker, state.data.group.label));
   if (!settings) group.disabled = true;
   parent.append(LargeTitle(w.profile), Card(group, ...(settings ? [ListRow(w.settings, () => push(settingsScreen))] : [])));
-  parent.append(SectionHeader(w.about), Card(ListRow(legal(state.lang, "guide").title, () => push(view => legalScreen(view, "guide"))),
-    ListRow(w.contact, writeAuthor, w.contactHint),
-    ...["privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title, () => push(view => legalScreen(view, kind))))));
+  if (state.data.ideas) {
+    const row = ListRow(w.ideas, () => push(ideasScreen), w.ideasHint);
+    row.classList.add("idea-entry");
+    row.prepend(icon("bulb", "icon idea-entry-icon"));
+    parent.append(Card(row));
+  }
+  // The guide and the documents first, a message to the author at the end.
+  parent.append(SectionHeader(w.about), Card(
+    ...["guide", "privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title, () => push(view => legalScreen(view, kind)))),
+    ListRow(w.contact, writeAuthor, w.contactHint)));
   parent.append(Footnote());
 }
 

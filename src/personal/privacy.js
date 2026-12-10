@@ -1,6 +1,7 @@
 import { rowidCandidates, rowidDeletion, rowidStart } from "../rowid-retention.js";
 import { isMessageNotModified, isMessageUneditable } from "../telegram.js";
 import { miniAppDayKey } from "./miniapp-usage.js";
+import { ideaAccountStatements } from "./ideas.js";
 
 export const privacyVersion = 2;
 const DAY = 86_400_000;
@@ -58,7 +59,7 @@ const profileRows = id => [
 ];
 
 export function purgeAccountStatements(id) {
-  return [...accountRows(id).map(([table, where, ...params]) => [`DELETE FROM ${table} WHERE ${where}`, ...params]), ...profileRows(id)];
+  return [...ideaAccountStatements(id), ...accountRows(id).map(([table, where, ...params]) => [`DELETE FROM ${table} WHERE ${where}`, ...params]), ...profileRows(id)];
 }
 
 export const eraseBatchSize = 64;
@@ -142,7 +143,8 @@ async function erasePersonalRows(store, id, now, ownerId, progress) {
   const batch = targets.map(([table, where, ...params]) =>
     [`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${where} LIMIT ${eraseBatchSize})`, ...params]);
   // Keep requests small enough for D1 even for accounts with old histories.
-  await store.batch(batch);
+  // Ideas and votes are few per person (a daily limit), so they go in one step.
+  await store.batch([...ideaAccountStatements(id), ...batch]);
   if (!progress?.inbox_swept && !await sweepInbox(store, id, progress?.inbox_cursor ?? rowidStart)) return false;
   const exists = targets.map(([table, where]) => `EXISTS(SELECT 1 FROM ${table} WHERE ${where})`).join(" OR ");
   return !await store.first("SELECT 1 WHERE " + exists, ...targets.flatMap(target => target.slice(2)));

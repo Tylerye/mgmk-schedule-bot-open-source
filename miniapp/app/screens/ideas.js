@@ -1,0 +1,197 @@
+import { state, words, haptic } from "../model.js";
+import { button, Card, confirmAction, EmptyState, icon, LargeTitle, make, SectionHeader, showToast } from "../ui.js";
+import { back, closeSheet, push, Sheet, switchTab } from "../nav.js";
+import { api, say } from "../app.js";
+
+// The idea wall: a short public suggestion, one vote per idea, the most
+// supported on top. The list is read only when this screen opens, never with
+// the timetable, so it costs nothing to people who do not open it.
+const wall = { items: null, owner: false, min: 5, limit: 300, loading: false, failed: false, loadedAt: 0, draft: "", sending: false, voting: new Set() };
+let listHost = null;
+const length = text => Array.from(text.trim()).length;
+
+// The server answer replaces the list. After a vote the order stays as the
+// person sees it, so the idea does not jump away from under the finger.
+function take(result, keepOrder = false) {
+  if (!result?.ok || !Array.isArray(result.ideas)) return;
+  wall.owner = Boolean(result.owner);
+  wall.min = result.min ?? wall.min; wall.limit = result.limit ?? wall.limit;
+  if (keepOrder && wall.items) {
+    const fresh = new Map(result.ideas.map(idea => [idea.id, idea]));
+    const kept = wall.items.filter(idea => fresh.has(idea.id)).map(idea => fresh.get(idea.id));
+    wall.items = [...kept, ...result.ideas.filter(idea => !kept.some(item => item.id === idea.id))];
+  } else wall.items = result.ideas;
+  wall.loadedAt = Date.now();
+}
+async function load() {
+  if (wall.loading) return;
+  wall.loading = true; wall.failed = false;
+  paintList();
+  try { take(await api("ideas", { op: "list" })); }
+  catch { wall.failed = true; }
+  finally { wall.loading = false; paintList(); }
+}
+async function send(body, keepOrder) {
+  take(await api("ideas", body), keepOrder);
+}
+
+function BackButton() {
+  const el = button(null, "back", back);
+  el.append(icon("back"), make("span", words().back));
+  return el;
+}
+
+export function ideasScreen(parent) {
+  const w = words();
+  listHost = make("div", null, "idea-wall");
+  parent.append(BackButton(), LargeTitle(w.ideas, null, w.ideasLead), Composer(), listHost);
+  paintList();
+  // The screen is also redrawn when a short note appears; that must not refetch.
+  if (!wall.loading && Date.now() - wall.loadedAt > 30000) void load();
+}
+
+function Composer() {
+  const w = words(), card = Card(), field = make("textarea");
+  card.classList.add("idea-compose");
+  field.maxLength = wall.limit;
+  field.rows = 3;
+  field.placeholder = w.ideaPlaceholder;
+  field.value = wall.draft;
+  field.setAttribute("aria-label", w.ideaSend);
+  const count = make("span", null, "idea-count"), submit = button(w.ideaSend, "primary idea-send", post);
+  const update = () => {
+    wall.draft = field.value;
+    count.textContent = length(field.value) + "/" + wall.limit;
+    submit.disabled = wall.sending || length(field.value) < wall.min;
+  };
+  field.oninput = update;
+  update();
+  const foot = make("div", null, "idea-foot");
+  foot.append(make("p", w.ideaPublic, "idea-note"), count);
+  card.append(field, foot, submit);
+  return card;
+  async function post() {
+    const text = field.value.trim();
+    if (length(text) < wall.min) { say(w.ideaShort(wall.min)); return; }
+    wall.sending = true; update();
+    try {
+      await send({ op: "add", text });
+      wall.draft = ""; field.value = "";
+      haptic("success");
+      showToast(w.ideaSent);
+    } catch (error) {
+      say(error?.status === 429 ? w.ideaLimit : error?.status === 400 ? w.ideaShort(wall.min) : w.failed);
+    } finally {
+      wall.sending = false;
+      if (field.isConnected) update();
+      paintList();
+    }
+  }
+}
+
+function paintList() {
+  const w = words(), box = listHost;
+  if (!box) return;
+  box.replaceChildren();
+  if (!wall.items) {
+    if (wall.failed) {
+      box.append(EmptyState(w.ideasFailed), button(w.ideasRetry, "secondary idea-retry", () => void load()));
+    } else box.append(EmptyState(w.ideasLoading));
+    return;
+  }
+  const active = wall.items.filter(idea => idea.status !== "done"), done = wall.items.filter(idea => idea.status === "done");
+  box.append(SectionHeader(w.ideasTop), active.length ? Card(...active.map(IdeaRow)) : EmptyState(w.ideasEmpty));
+  if (done.length) box.append(SectionHeader(w.ideasDone), Card(...done.map(IdeaRow)));
+}
+
+function IdeaRow(idea) {
+  const w = words(), row = make("div", null, "idea" + (idea.status === "done" ? " done" : ""));
+  const body = make("div", null, "idea-body");
+  body.append(make("p", idea.text, "idea-text"));
+  const tags = [idea.status === "planned" && w.ideaPlanned, idea.status === "done" && w.ideaDoneTag, idea.mine && w.ideaMine].filter(Boolean);
+  if (tags.length) {
+    const line = make("div", null, "idea-tags");
+    line.append(...tags.map(tag => make("span", tag, "tag")));
+    body.append(line);
+  }
+  const side = make("div", null, "idea-side");
+  const vote = button(null, "idea-vote" + (idea.voted ? " on" : ""), () => toggleVote(idea));
+  vote.setAttribute("aria-pressed", String(idea.voted));
+  vote.setAttribute("aria-label", (idea.voted ? w.ideaUnvote : w.ideaVote) + " · " + idea.votes);
+  // A done idea keeps its votes on view; only a vote already given can be taken back.
+  vote.disabled = (idea.status === "done" && !idea.voted) || wall.voting.has(idea.id);
+  vote.append(icon("heart"), make("b", String(idea.votes)));
+  side.append(vote);
+  if (idea.mine || wall.owner) {
+    const more = button(null, "idea-more", () => manage(idea));
+    more.setAttribute("aria-label", wall.owner ? w.ideaManage : w.ideaRemove);
+    more.append(icon("more"));
+    side.append(more);
+  }
+  row.append(body, side);
+  return row;
+}
+
+async function toggleVote(idea) {
+  if (wall.voting.has(idea.id)) return;
+  const on = !idea.voted, step = on ? 1 : -1;
+  wall.voting.add(idea.id);
+  // The heart answers at once; a failed save puts it back.
+  idea.voted = on; idea.votes = Math.max(0, idea.votes + step);
+  haptic("select");
+  paintList();
+  try { await send({ op: "vote", id: idea.id, on }, true); }
+  catch (error) {
+    idea.voted = !on; idea.votes = Math.max(0, idea.votes - step);
+    if (error?.status === 404) { say(words().ideaGone); void load(); }
+    else say(error?.status === 429 ? words().busy : words().failed);
+  } finally { wall.voting.delete(idea.id); paintList(); }
+}
+
+function manage(idea) {
+  const w = words();
+  Sheet(wall.owner ? w.ideaManage : w.ideaRemove, parent => {
+    parent.append(make("p", idea.text, "sheet-lead idea-quote"));
+    const list = make("div", null, "options");
+    const option = (label, run) => {
+      const item = button(null, "option", async () => { closeSheet(true); await run(); });
+      item.append(make("strong", label));
+      list.append(item);
+    };
+    if (wall.owner) {
+      for (const status of ["open", "planned", "done", "hidden"]) {
+        if (status !== idea.status) option(w.ideaStatus[status], () => change({ op: "status", id: idea.id, status }));
+      }
+    } else option(w.ideaRemove, async () => {
+      if (await confirmAction(w.ideaRemoveSure, w.remove)) await change({ op: "remove", id: idea.id });
+    });
+    parent.append(list);
+  });
+}
+async function change(body) {
+  try { await send(body); haptic("success"); }
+  catch (error) { say(error?.status === 404 ? words().ideaGone : words().failed); void load(); }
+  finally { paintList(); }
+}
+
+// One announcement for everyone who can use the wall. It stays above the
+// timetable until the cross is tapped; the choice is kept on this device.
+const noticeKey = "mgmk.ideas.notice";
+const noticeClosed = () => { try { return localStorage.getItem(noticeKey) === "1"; } catch { return false; } };
+export function IdeasNotice() {
+  if (!state.data?.ideas || noticeClosed()) return null;
+  const w = words(), box = make("aside", null, "idea-notice"), text = make("div", null, "idea-notice-text");
+  const mark = make("span", null, "idea-notice-mark");
+  mark.append(icon("bulb"));
+  text.append(make("strong", w.ideasNoticeTitle), make("p", w.ideasNoticeText));
+  const open = button(w.ideasNoticeGo, "primary idea-notice-go", () => switchTab("profile", { root: true, then: () => push(ideasScreen) }));
+  const close = button(null, "idea-notice-close", () => {
+    try { localStorage.setItem(noticeKey, "1"); } catch { /* Shown again next time. */ }
+    haptic("select");
+    box.remove();
+  });
+  close.setAttribute("aria-label", w.close);
+  close.append(icon("close"));
+  box.append(mark, text, open, close);
+  return box;
+}

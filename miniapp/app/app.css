@@ -229,6 +229,9 @@ textarea:focus { border-color:var(--accent); outline:none }
 .now-time { font-size:15px; font-weight:600; font-variant-numeric:tabular-nums; display:flex; align-items:baseline; gap:6px }
 .now strong { margin-top:var(--s2); font-size:21px; font-weight:750; line-height:1.2; overflow-wrap:anywhere; letter-spacing:-.015em }
 .now .meta { color:inherit; font-size:15px; opacity:.78 }
+.lesson-head:has(.lesson-mark) { flex-wrap:wrap }
+.lesson-head .lesson-mark { max-width:100%; overflow-wrap:anywhere; margin:2px 0 0; vertical-align:0 }
+.now-kicker { display:block; margin-bottom:2px; font-size:13px; font-weight:750; text-transform:uppercase; letter-spacing:.06em; opacity:.72 }
 .now .wave { margin-top:var(--s3) }
 .now-scale { display:flex; justify-content:space-between; font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; opacity:.7 }
 .now-next { margin-top:var(--s2); padding-top:var(--s2); border-top:1px solid rgb(31 20 10 / .18); font-size:15px; overflow-wrap:anywhere; font-weight:600; opacity:.85 }
@@ -267,7 +270,7 @@ textarea:focus { border-color:var(--accent); outline:none }
 .day-list > .banner { margin:0 }
 .lesson,.soft { display:grid; grid-template-columns:52px minmax(0,1fr); gap:var(--s3); padding:var(--s3) var(--s4) var(--s3) var(--s3);
   border:1.5px solid transparent; border-radius:18px; background:var(--surface); box-shadow:var(--shadow) }
-.lesson.active { background:linear-gradient(var(--surface),var(--surface)) padding-box,var(--amber) border-box }
+.lesson.active,.soft.active { background:linear-gradient(var(--surface),var(--surface)) padding-box,var(--amber) border-box }
 .lesson.past,.soft.past { opacity:.45 }
 .when { display:grid; align-content:start; font-variant-numeric:tabular-nums; justify-items:center; gap:1px; padding-top:1px }
 .when time + time { color:var(--hint); font-size:13px; font-weight:500 }
@@ -414,7 +417,7 @@ textarea:focus { border-color:var(--accent); outline:none }
 }
 
 /* Tablet and desktop. The tab bar becomes a rail on the left with the same
-   amber glider (it moves down instead of across); the day splits in two when
+   amber glider (it moves and drags down instead of across); the day splits in two when
    there is room: header, week and "Now" on the left, the day's cards on the right. */
 @media (min-width:720px) {
   :root { --rail:92px; --item:62px; --gap:6px; --brand:72px }
@@ -423,7 +426,7 @@ textarea:focus { border-color:var(--accent); outline:none }
   .screen { padding:var(--s3) max(var(--s6),calc((100% - 680px)/2)) calc(var(--s6) + var(--bottom)) }
   #island { inset:0 auto 0 0; margin:0; width:var(--rail); display:flex; flex-direction:column; gap:var(--gap);
     padding:calc(var(--top) + var(--s3)) var(--s2) calc(var(--bottom) + var(--s4)); border:0; border-radius:0;
-    background:var(--surface); box-shadow:inset -1px 0 0 var(--line); touch-action:auto }
+    background:var(--surface); box-shadow:inset -1px 0 0 var(--line); touch-action:none; user-select:none }
   #island button { flex:none; height:var(--item); padding:0; align-content:center; border-radius:16px; cursor:pointer }
   #island button:not([aria-current]):hover { color:var(--ink); background:var(--fill) }
   .glider { top:calc(var(--top) + var(--s3) + var(--brand) + var(--gap)); bottom:auto; left:var(--s2); right:var(--s2); width:auto; height:var(--item); border-radius:16px;
@@ -491,3 +494,43 @@ button:focus:not(:focus-visible) { outline:none }
   .chip:not(.on):hover,.day-cell:not([aria-pressed="true"]):hover { background:var(--raised) }
   .list-row:hover .row-label { color:var(--link) }
 }
+
+/* Idea wall: a composer on top, then ideas with a heart and its count.
+   Done ideas stay below, quieter. The notice above the timetable is an amber
+   ticket with a cross, like the "Now" card but smaller. */
+.idea-compose { display:grid; gap:var(--s2); padding:var(--s3) var(--s4) var(--s4) }
+.idea-compose textarea { min-height:88px }
+.idea-foot { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--s3) }
+.idea-note { color:var(--hint); font-size:13px }
+.idea-count { flex:none; color:var(--hint); font-size:13px; font-variant-numeric:tabular-nums }
+.idea-send { width:100% }
+.idea-send:disabled { opacity:.5 }
+.idea-retry { display:flex; margin:0 auto }
+.idea { display:flex; align-items:flex-start; gap:var(--s3); padding:var(--s3) 0 }
+.idea + .idea { border-top:1px solid var(--line) }
+.idea.done { opacity:.7 }
+.idea-body { flex:1; min-width:0 }
+.idea-text { font-size:16px; line-height:1.35; overflow-wrap:anywhere }
+.idea-tags { display:flex; flex-wrap:wrap; gap:var(--s1); margin-top:var(--s1) }
+.idea-tags .tag { margin-left:0 }
+.idea-side { display:flex; flex:none; align-items:center; gap:2px }
+.idea-vote { display:inline-flex; align-items:center; gap:5px; min-width:56px; min-height:40px; padding:0 var(--s3); border-radius:var(--r-full); color:var(--hint); font-size:15px; box-shadow:inset 0 0 0 1px var(--line); touch-action:manipulation; transition:transform 160ms cubic-bezier(.2,.8,.25,1) }
+.idea-vote b { font-weight:750; font-variant-numeric:tabular-nums }
+.idea-vote .icon { width:19px; height:19px }
+.idea-vote.on { color:var(--on-accent); background:var(--amber); box-shadow:none }
+.idea-vote.on .icon { fill:currentColor }
+.idea-vote:active { transform:scale(.94) }
+.idea-vote:disabled { opacity:.6 }
+.idea-more { display:grid; place-items:center; width:36px; height:40px; color:var(--hint) }
+.idea-more .icon { width:20px; height:20px; fill:currentColor; stroke:none }
+.idea-quote { margin-bottom:var(--s3); overflow-wrap:anywhere }
+.idea-entry .idea-entry-icon { flex:none; width:22px; height:22px; color:var(--accent) }
+.idea-notice { position:relative; display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:var(--s2) var(--s3); margin-bottom:var(--s3);
+  padding:var(--s3) calc(var(--s4) + 28px) var(--s3) var(--s3); border-radius:18px; background:var(--surface); box-shadow:inset 0 0 0 1.5px var(--accent),var(--shadow) }
+.idea-notice-mark { display:grid; place-items:center; width:40px; height:40px; border-radius:13px; background:var(--amber); color:var(--on-accent) }
+.idea-notice-mark .icon { width:22px; height:22px }
+.idea-notice-text strong { display:block; font-size:16px; font-weight:750 }
+.idea-notice-text p { margin-top:2px; color:var(--hint); font-size:14px }
+.idea-notice-go { grid-column:2; justify-self:start; min-height:38px }
+.idea-notice-close { position:absolute; top:6px; right:6px; display:grid; place-items:center; width:36px; height:36px; color:var(--hint) }
+.idea-notice-close .icon { width:18px; height:18px }

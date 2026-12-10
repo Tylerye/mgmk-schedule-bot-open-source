@@ -20,6 +20,7 @@
   },
   "vars": {
     "PERSONAL_MINIAPP": "off",
+    "PERSONAL_IDEAS": "off",
     "TEACHERS_ENABLED": "false",
     "PERSONAL_ENABLED": "false",
     "PERSONAL_PUBLIC": "false",

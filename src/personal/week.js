@@ -94,11 +94,11 @@ export function weekPage({ schedules, plan, publishedDates }, user, range, brand
     : day.blocks[0][0])).join("\n\n");
   const fallback = summary + "\n\n" + brief;
   const fitsInText = textLength(full) <= 3900;
-  if (!fitsInText) {
-    for (let i = 0; i < available.length; i += 3) {
-      keyboard.inline_keyboard.splice(-1, 0, available.slice(i, i + 3)
-        .map(day => button(shortDate(day.date), "week:" + day.date, { plain: true })));
-    }
+  // Each day with classes keeps its own button, also when the whole week fits:
+  // a tap opens that day in full instead of unfolding it inside the week.
+  for (let i = 0; i < available.length; i += 3) {
+    keyboard.inline_keyboard.splice(-1, 0, available.slice(i, i + 3)
+      .map(day => button(shortDate(day.date), "week:" + day.date, { plain: true })));
   }
   return {
     text: fitsInText ? full : fallback,

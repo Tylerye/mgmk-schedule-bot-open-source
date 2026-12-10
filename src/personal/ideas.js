@@ -1,0 +1,106 @@
+import { miniAppAllowed, miniAppMode } from "./miniapp-access.js";
+import { itemIdValid } from "./miniapp-actions.js";
+
+// The idea wall: anyone with the Mini App can post a short suggestion and give
+// one vote to each idea. Other people see only the text and the votes, never
+// the author. The owner marks ideas as planned, done or hidden.
+export const ideaTextLimit = 300;
+export const ideaMinLength = 5;
+export const ideaDailyLimit = 3;
+const DAY = 86_400_000;
+const statuses = ["open", "planned", "done", "hidden"];
+const activePage = 60, donePage = 20;
+
+// PERSONAL_IDEAS: "off" (default), "owner" (only ADMIN_USER_ID) or "all".
+export const ideasAllowed = (value, id, ownerId) => miniAppAllowed(miniAppMode(value), id, ownerId);
+
+// One line of plain text: control characters and runs of spaces become one
+// space. The client renders it with textContent, so markup stays text.
+export function cleanIdea(text) {
+  if (typeof text !== "string" || text.length > ideaTextLimit * 4) return null;
+  const clean = text.toWellFormed().normalize("NFC").replace(/[\u200B\uFEFF\p{Bidi_Control}]/gu, "")
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+  const length = Array.from(clean).length;
+  return length >= ideaMinLength && length <= ideaTextLimit ? clean : null;
+}
+
+export function ideaRequest(input) {
+  const op = input?.op;
+  if (op === "list") return { op };
+  if (op === "add") {
+    const text = cleanIdea(input.text);
+    return text ? { op, text } : null;
+  }
+  if (!itemIdValid(input?.id)) return null;
+  const id = Number(input.id);
+  if (op === "vote") return typeof input.on === "boolean" ? { op, id, on: input.on } : null;
+  if (op === "remove") return { op, id };
+  if (op === "status") return statuses.includes(input.status) ? { op, id, status: input.status } : null;
+  return null;
+}
+
+const listSql = "SELECT i.id,i.text,i.status,i.votes,i.user_id=? AS mine,"
+  + "EXISTS(SELECT 1 FROM idea_votes v WHERE v.idea_id=i.id AND v.user_id=?) AS voted FROM ideas i WHERE ";
+export const ideaListStatements = userId => [
+  [listSql + "i.status IN ('open','planned') ORDER BY i.votes DESC,i.id DESC LIMIT " + activePage, userId, userId],
+  [listSql + "i.status='done' ORDER BY i.id DESC LIMIT " + donePage, userId, userId],
+];
+
+export async function ideasView(store, userId, owner) {
+  const [active, done] = await Promise.all(ideaListStatements(userId).map(statement => store.all(...statement)));
+  const view = row => ({ id: row.id, text: row.text, status: row.status, votes: Math.max(0, row.votes),
+    mine: Boolean(row.mine), voted: Boolean(row.voted) });
+  return { ok: true, owner, limit: ideaTextLimit, min: ideaMinLength, ideas: [...active, ...done].map(view) };
+}
+
+// Writes return "ok" or the HTTP status the Mini App understands:
+// 404 the idea is gone, 409 nothing to change, 429 the daily limit.
+export async function changeIdea(store, userId, request, now, owner) {
+  if (request.op === "add") {
+    const added = await store.run("INSERT INTO ideas(user_id,text,status,votes,created_at) SELECT ?,?,'open',0,? "
+      + "WHERE EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) "
+      + "AND (SELECT COUNT(*) FROM ideas WHERE user_id=? AND created_at>?)<? "
+      + "AND NOT EXISTS(SELECT 1 FROM ideas WHERE user_id=? AND text=?)",
+    userId, request.text, now, userId, userId, now - DAY, ideaDailyLimit, userId, request.text);
+    if (added.meta?.changes) return "ok";
+    // A repeated send of the same text (a lost reply) is not an error.
+    if (await store.first("SELECT 1 FROM ideas WHERE user_id=? AND text=? AND status<>'hidden'", userId, request.text)) return "ok";
+    return await store.first("SELECT 1 FROM users WHERE user_id=? AND blocked=0", userId) ? 429 : 403;
+  }
+  if (request.op === "vote") {
+    // The counter changes only together with the vote row, in one transaction.
+    const [vote] = await store.batch(request.on ? [
+      ["INSERT OR IGNORE INTO idea_votes(idea_id,user_id) SELECT id,? FROM ideas WHERE id=? AND status IN ('open','planned') "
+        + "AND EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0)", userId, request.id, userId],
+      ["UPDATE ideas SET votes=votes+1 WHERE id=? AND changes()>0", request.id],
+    ] : [
+      ["DELETE FROM idea_votes WHERE idea_id=? AND user_id=? "
+        + "AND EXISTS(SELECT 1 FROM ideas WHERE id=? AND status<>'hidden')", request.id, userId, request.id],
+      ["UPDATE ideas SET votes=max(0,votes-1) WHERE id=? AND changes()>0", request.id],
+    ]);
+    if (vote.meta?.changes) return "ok";
+    const idea = await store.first("SELECT status FROM ideas WHERE id=?", request.id);
+    return !idea || idea.status === "hidden" ? 404 : "ok";
+  }
+  if (request.op === "remove") {
+    const removed = await store.run("UPDATE ideas SET status='hidden' WHERE id=? AND status<>'hidden'"
+      + (owner ? "" : " AND user_id=? AND EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0)"),
+    request.id, ...(owner ? [] : [userId, userId]));
+    return removed.meta?.changes ? "ok" : 404;
+  }
+  if (request.op === "status") {
+    if (!owner) return 403;
+    const changed = await store.run("UPDATE ideas SET status=? WHERE id=? AND status<>?", request.status, request.id, request.status);
+    return changed.meta?.changes ? "ok" : 409;
+  }
+  return 400;
+}
+
+// Account deletion: the person's votes leave the counters, their own ideas
+// leave the wall together with the votes other people gave them.
+export const ideaAccountStatements = id => [
+  ["UPDATE ideas SET votes=max(0,votes-1) WHERE id IN (SELECT idea_id FROM idea_votes WHERE user_id=?)", id],
+  ["DELETE FROM idea_votes WHERE user_id=?", id],
+  ["DELETE FROM idea_votes WHERE idea_id IN (SELECT id FROM ideas WHERE user_id=?)", id],
+  ["DELETE FROM ideas WHERE user_id=?", id],
+];

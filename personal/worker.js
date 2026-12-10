@@ -22,6 +22,7 @@ import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js"
 import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
 import { accountPrivacy, deleteAccount, deletionState, privacyAccountStatement } from "../src/personal/privacy.js";
 import { maintainPersonalRecords } from "../src/personal/retention.js";
+import { changeIdea, ideaRequest, ideasAllowed, ideasView } from "../src/personal/ideas.js";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const logger = { info() {}, warn() {}, error() {} }; // Do not log user payloads.
@@ -302,6 +303,26 @@ export default {
         if (budget.mode !== "normal") return json({ ok: true, paused: true });
         const result = await maintainPersonalRecords(store, { now: now.getTime(), enabled: true, dryRun: false, ownerId: Number(env.ADMIN_USER_ID) });
         return json({ ok: true, ...result });
+      }
+      if (path === "/miniapp/ideas") {
+        const input = await readJson(request, 2048);
+        const { userId } = input;
+        if (!miniAppAllowed(miniAppMode(env.PERSONAL_MINIAPP), userId, env.ADMIN_USER_ID) || !pilotAllowed(env, userId)
+          || !ideasAllowed(env.PERSONAL_IDEAS, userId, env.ADMIN_USER_ID)) return json({ ok: false }, 404);
+        const user = await store.first("SELECT group_id FROM users WHERE user_id=? AND blocked=0", userId);
+        if (!user?.group_id) return json({ ok: false }, 403);
+        const idea = ideaRequest(input);
+        if (!idea) return json({ ok: false }, 400);
+        const owner = String(userId) === String(env.ADMIN_USER_ID);
+        if (idea.op !== "list") {
+          if (paused) return json({ ok: false }, 503);
+          // A write is charged to the button lane, like any other tap.
+          const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
+          if (budget.mode === "stopped") return json({ ok: false }, 503);
+          const outcome = await changeIdea(store, userId, idea, now.getTime(), owner);
+          if (outcome !== "ok") return json({ ok: false }, outcome);
+        }
+        return json(await ideasView(store, userId, owner));
       }
       if (["/miniapp/bootstrap", "/miniapp/directory", "/miniapp/file", "/miniapp/upload", "/miniapp/upload-rejected"].includes(path)) {
         const mode = miniAppMode(env.PERSONAL_MINIAPP);
