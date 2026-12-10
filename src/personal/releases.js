@@ -9,6 +9,21 @@ export const miniAppReleaseCampaign = "miniapp-release-v2-0";
 // Add new releases at the top. Keep the version IDs stable for old buttons.
 const releases = [
   {
+    version: "V2.1", date: "10.12.2026",
+    ru: ["Идеи для бота", [
+      "В приложении открой Профиль → «Идеи для бота». Предлагай, что улучшить, и ставь сердечки идеям других",
+      "Карточка «Сейчас» показывает, сколько осталось до конца перемены или обеда. Информационный час виден отдельно",
+      "В «На неделю» вернулись кнопки дат. По кнопке открывается весь день",
+      "Пометки ЛР и ЛП теперь видны и в приложении",
+    ]],
+    en: ["Ideas for the bot", [
+      "Open Profile → Ideas for the bot in the app. Suggest improvements and vote for other ideas",
+      "The Now card shows how much time is left in a break or lunch. Information periods appear separately",
+      "The weekly timetable has date buttons again. Tap a date to open the full day",
+      "Lab and practical lesson marks now appear in the app",
+    ]],
+  },
+  {
     version: "V2.0", date: "08.12.2026",
     ru: ["Приложение и новый вид", [
       "Приложение МГМК: расписание с карточкой «Сейчас», ДЗ с фото, поиск групп, преподавателей и кабинетов, избранное. Открыть — кнопка «Приложение» в меню или /app",
