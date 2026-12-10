@@ -3,7 +3,8 @@ on:
   workflow_dispatch:
     inputs:
       force_date:
-        description: "Re-publish this date (YYYY-MM-DD) even if the PDF did not change"
+        description: "Re-publish only this date (YYYY-MM-DD, Minsk today through +5); blank recovers the window"
+        type: string
         required: false
         default: ""
 permissions:

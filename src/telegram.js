@@ -1,5 +1,6 @@
 import { addDays, dateInTimezone, eventHasEnded } from "./dates.js";
 import { escapeHtml, formatScheduleMessage, renderSchedule, visibleChangeLines } from "./schedule/format.js";
+import { scheduleViewTimeline } from "./schedule/view-timeline.js";
 import { formatNextMessage } from "./schedule/next.js";
 import { formatDaySummary } from "./schedule/day.js";
 import { sendWithThemeFallback } from "./chat-theme.js";
@@ -150,17 +151,17 @@ function callbackAction(data) {
 // the visible change list, and never after the day is over.
 function commandScheduleMessage(record, now, timezone) {
   const changeSummary = record.changeSummary ?? [];
-  const updated = Boolean(record.corrected) && visibleChangeLines(changeSummary).length > 0
-    && !isCompletedSchedule(record, now, timezone);
-  return formatScheduleMessage(record.schedule, { mode: "full", now, timezone, updated, changeSummary, branded: true });
+  const completed = isCompletedSchedule(record.schedule, now, timezone);
+  const updated = Boolean(record.corrected) && !completed && visibleChangeLines(changeSummary).length > 0;
+  return formatScheduleMessage(record.schedule, { mode: "full", now, timezone, updated, changeSummary, completed, branded: true });
 }
 
-function isCompletedSchedule(record, now, timezone) {
-  const date = record.schedule.date;
+function isCompletedSchedule(schedule, now, timezone) {
+  const { date } = schedule;
   const today = dateInTimezone(now, timezone);
-  if (date < today || record.completionViewInitialized) return true;
+  if (date < today) return true;
   if (date > today) return false;
-  const events = record.schedule.timeline ?? record.schedule.lessons ?? [];
+  const events = scheduleViewTimeline(schedule);
   return events.length > 0 && events.every((event) => event.end && eventHasEnded(date, event.end, now, timezone));
 }
 
@@ -198,7 +199,7 @@ export async function processTelegramUpdates({
       if (!record || Number(record.messageId) !== Number(callback.message.message_id)) continue;
       if (!acknowledgedCallbacks.has(callback.id)) await client.answerCallbackQuery(callback.id);
       record.viewMode = action.mode;
-      const completed = isCompletedSchedule(record, now, config.timezone);
+      const completed = isCompletedSchedule(record.schedule, now, config.timezone);
       const rendering = renderSchedule(record.schedule, {
         updated: Boolean(record.corrected) && !completed,
         changeSummary: record.changeSummary ?? [],

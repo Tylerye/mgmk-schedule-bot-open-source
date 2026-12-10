@@ -113,23 +113,36 @@ test("commands in an unknown group and non-admin setup are silent", async () => 
   assert.equal(context.store.state.chatId, null);
 });
 
-test("schedule commands repeat 'updated' only with visible changes and only before the day ends", async () => {
+test("schedule commands repeat 'updated' only with visible changes and only before the last event ends", async () => {
   const lesson = { type: "lesson", number: 2, start: "09:10", end: "09:55", subject: "ИСТОРИЯ", rooms: [], teachers: [] };
-  const reply = async (record, now) => {
+  const reply = async (record, now, { command = "/today", legacy = false } = {}) => {
     const context = policyFixture();
     context.store.state.chatId = "-300";
     context.store.state.schedules["2026-09-16"] = { messageId: 55, ...record,
-      schedule: { date: "2026-09-16", displayGroup: "8Са", lessons: [], timeline: [lesson] } };
+      schedule: { date: "2026-09-16", displayGroup: "8Са",
+        lessons: [{ ...lesson, end: undefined, time: ["09:10", "09:55"] }],
+        ...(legacy ? {} : { timeline: [lesson] }) } };
     await processTelegramUpdates({ ...context, now: new Date(now),
-      updates: [{ update_id: 1, message: { text: "/today@bot", from: { id: 7 }, chat: { id: -300, type: "supergroup" } } }] });
+      updates: [{ update_id: 1, message: { text: command + "@bot", from: { id: 7 }, chat: { id: -300, type: "supergroup" } } }] });
     return context.calls.find(([method]) => method === "send")[2];
   };
-  const morning = "2026-09-16T05:00:00.000Z";
-  const changed = await reply({ corrected: true, changeSummary: ["2 урок добавлен: ИСТОРИЯ"] }, morning);
+  const morning = "2026-09-16T06:54:59.999Z";
+  const correction = { corrected: true, changeSummary: ["2 урок добавлен: ИСТОРИЯ"] };
+  const changed = await reply({ ...correction, completionViewInitialized: true }, morning);
   assert.match(changed, /Расписание обновлено\nЧто изменилось:\n• 2 урок добавлен: ИСТОРИЯ/u);
-  assert.doesNotMatch(await reply({ corrected: true, changeSummary: [] }, morning), /обновлено/u);
-  assert.doesNotMatch(await reply({ corrected: false }, morning), /обновлено/u);
-  assert.doesNotMatch(await reply({ corrected: true, changeSummary: ["2 урок добавлен: ИСТОРИЯ"] }, "2026-09-16T18:00:00.000Z"), /обновлено/u);
+  assert.match(await reply(correction, "2026-09-15T21:00:00Z", { command: "/latest" }), /Что изменилось/u);
+  assert.match(await reply(correction, "2026-09-15T20:59:59Z", { command: "/tomorrow" }), /Что изменилось/u);
+  assert.doesNotMatch(await reply({ corrected: true, changeSummary: ["Перезалит PDF"] }, morning), /обновлено|Что изменилось/u);
+  assert.doesNotMatch(await reply({ corrected: false }, morning), /обновлено|Что изменилось/u);
+  for (const [at, options] of [
+    ["2026-09-16T06:55:00Z", {}],
+    ["2026-09-16T06:55:00Z", { legacy: true }],
+    ["2026-09-16T21:00:00Z", { command: "/latest" }],
+  ]) {
+    const finished = await reply(correction, at, options);
+    assert.match(finished, /Прошедшие уроки/u);
+    assert.doesNotMatch(finished, /обновлено|Что изменилось/u);
+  }
 });
 
 test("ADMIN_USER_ID can configure a group and trigger initial reconciliation", async () => {
