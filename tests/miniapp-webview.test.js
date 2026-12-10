@@ -53,6 +53,54 @@ test("the boot guard reports a slow start and is quiet after navigation starts",
   assert.equal(ready.status.textContent, "Загружаем расписание…");
 });
 
+test("the ideas link opens once after the first ready bootstrap with ideas enabled", async () => {
+  const source = await readFile(new URL("app.js", app), "utf8");
+  const part = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
+  const script = [
+    part("const page = ", "export const requestId"),
+    part("export function render()", "async function acceptPrivacy").replace("export ", ""),
+    part("function applyBootstrap(", "let bootDate,"),
+    "({ render, applyBootstrap })",
+  ].join("\n");
+  const launch = search => {
+    const calls = [], ideasScreen = () => {}, state = { data: null, lang: "ru" };
+    const document = { documentElement: {}, querySelector: () => ({ append() {} }) };
+    const handlers = runInNewContext(script, {
+      URLSearchParams, location: { search }, state, document, ideasScreen,
+      notice: "loading", syncing: 0, foreground: false, consentPolicy: false, renderedData: undefined,
+      renderedPending: undefined, renderedFlash: undefined, status: {}, progress: {}, webApp: null,
+      accept: result => { state.data = result; }, words: () => ({}), legalWords: () => ({}),
+      fadeNote() {}, discardCache() {}, Screen: () => ({}), renderLegal() {},
+      showShell: ready => calls.push(ready ? "ready" : "waiting"),
+      switchTab: (name, { root, then }) => { assert.equal(root, true); calls.push(name); then(); },
+      push: screen => { assert.equal(screen, ideasScreen); calls.push("ideas"); },
+    });
+    return { ...handlers, calls, state };
+  };
+  const wall = launch("?open=ideas");
+  wall.applyBootstrap({ status: "consent", existing: true, lang: "ru" });
+  wall.render();
+  wall.state.data = { status: "ready", ideas: true }; // Cached ready data cannot consume the link.
+  wall.render();
+  wall.applyBootstrap({ status: "ready", ideas: true });
+  wall.render();
+  wall.applyBootstrap({ status: "ready", ideas: true });
+  wall.render();
+  assert.deepEqual(wall.calls, ["waiting", "ready", "ready", "profile", "ideas", "ready"]);
+  const disabled = launch("?open=ideas");
+  disabled.applyBootstrap({ status: "ready" });
+  disabled.render();
+  disabled.applyBootstrap({ status: "ready", ideas: true });
+  disabled.render();
+  assert.deepEqual(disabled.calls, ["ready", "ready"]);
+  for (const search of ["", "?open=profile"]) {
+    const ordinary = launch(search);
+    ordinary.applyBootstrap({ status: "ready", ideas: true });
+    ordinary.render();
+    assert.deepEqual(ordinary.calls, ["ready"]);
+  }
+});
+
 test("first-party UI avoids newer WebView APIs and moves the glider with --i", async () => {
   const files = await readdir(app, { recursive: true });
   for (const file of files.filter(name => /\.js$/u.test(name) && !/^vendor[/\\]/u.test(name))) {

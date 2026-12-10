@@ -15,13 +15,14 @@ const ru = {
   confirm: "Удалить профиль, настройки и ДЗ? Бот перестанет присылать сообщения",
   deleting: "Удаляем данные. Если это займет больше минуты, попробуй снова чуть позже",
   deleted: "Твои данные удалены. Сообщения и файлы в чате можно удалить в Telegram",
-  privacy: { title: "Политика", updated: "Редакция от 8 декабря 2026", sections: [
+  privacy: { title: "Политика", updated: "Редакция от 10 декабря 2026", sections: [
     ["Что хранится", [
       "Telegram ID, группа, язык и настройки — для расписания и уведомлений",
       "Текст ДЗ и ссылки на вложения — файлы хранит Telegram",
       "Твоя оценка, если ты ее поставишь",
       "Отметки об отправке — чтобы бот не присылал одно и то же дважды",
       "Дата последнего входа в приложение — для общего счетчика, сколько человек открывало его за день",
+      "Идеи — текст видят все пользователи приложения, автор скрыт. ID автора хранится для лимита публикаций и удаления идей вместе с аккаунтом",
       "В кабинете преподавателя — привязка к Telegram, в общих списках — имена участников",
     ]],
     ["Где и сколько", [
@@ -87,13 +88,14 @@ const en = {
   confirm: "Delete your profile, settings and homework? Messages from the bot will stop",
   deleting: "We’re deleting your data. If it takes more than a minute, try again shortly",
   deleted: "Your data was deleted. You can delete messages and files from the chat in Telegram",
-  privacy: { title: "Privacy policy", updated: "Version of 8 December 2026", sections: [
+  privacy: { title: "Privacy policy", updated: "Version of 10 December 2026", sections: [
     ["What’s stored", [
       "Telegram ID, group, language and settings for your timetable and alerts",
       "Homework text and attachment links — Telegram keeps the files",
       "Your rating if you leave one",
       "Delivery records so the bot doesn’t send the same message twice",
       "The date you last opened the app — for a total count of how many people opened it that day",
+      "Ideas — everyone using the app can read the text. The author is hidden. We keep the author’s ID to enforce the posting limit and delete their ideas with their account",
       "Telegram links for teacher accounts and names in group lists",
     ]],
     ["Where and for how long", [

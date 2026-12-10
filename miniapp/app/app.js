@@ -1,9 +1,10 @@
 import { state, initData, webApp, words, haptic, today, untilNextMinute, lessonsOf } from "./model.js";
-import { startNav, showShell, hasOverlay, redraw, currentTab, invalidateRoot } from "./nav.js";
+import { startNav, showShell, hasOverlay, redraw, currentTab, invalidateRoot, push, switchTab } from "./nav.js";
 import { schedule, followNewDay } from "./screens/schedule.js";
 import { study } from "./screens/study.js";
 import { find, clearDirectory } from "./screens/find.js";
 import { profile, renderLegal } from "./screens/profile.js";
+import { ideasScreen } from "./screens/ideas.js";
 import { button, Card, icon, LargeTitle, make, Screen } from "./ui.js";
 import { legalWords } from "./legal.js";
 import { forgetPhotos, prunePhotos } from "./media.js";
@@ -31,6 +32,8 @@ let renderedData, renderedPending, renderedFlash;
 let consent, consentPolicy = false, cacheGeneration = 0;
 const page = new URLSearchParams(location.search);
 const policyOnly = page.get("policy") === "1";
+let openIdeasOnBootstrap = !policyOnly && page.get("open") === "ideas";
+let openIdeasAfterRender = false;
 export const requestId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 const authorization = () => "tma " + initData;
 
@@ -88,6 +91,10 @@ export function render() {
   const all = renderedData !== state.data;
   const changed = all || renderedPending !== state.pending || renderedFlash !== state.flash;
   showShell(Boolean(state.data), {all, sheet:changed, paint:changed});
+  if (openIdeasAfterRender) {
+    openIdeasAfterRender = false;
+    switchTab("profile", { root: true, then: () => push(ideasScreen) });
+  }
   renderedData = state.data; renderedPending = state.pending; renderedFlash = state.flash;
   if (policyOnly || (!state.data && notice !== "loading" && webApp)) {
     const host = document.querySelector("#content");
@@ -307,6 +314,8 @@ async function clearAccountCache() {
 function applyBootstrap(result) {
   if (result.status === "ready") {
     accept(result); notice = null;
+    openIdeasAfterRender = openIdeasOnBootstrap && Boolean(state.data.ideas);
+    openIdeasOnBootstrap = false;
   } else {
     state.data = null; discardCache(); notice = result.status;
     if (notice === "consent") {
