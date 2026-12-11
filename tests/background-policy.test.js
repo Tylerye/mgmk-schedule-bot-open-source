@@ -56,7 +56,7 @@ test('due users are visible even with an empty jobs queue; saving health is degr
   const health=await deliveryHealth(f.store,now);
   assert.equal(health.dueUsers,1);assert.equal(health.dueLagSeconds,1500);
   assert.equal(health.pendingJobs,0);assert.equal(health.late,true);
-  assert.match(await diagnosticText(f.store,now),/Due users: 1; lag: 1500s/u);
+  assert.match(await diagnosticText(f.store,now),/Ждут карточку: 1 · задержка 1500 с/u);
   await f.store.run('INSERT INTO budgets(day,rows_written) VALUES(?,43000)',now.toISOString().slice(0,10));
   const response=await worker.fetch(new Request('https://personal.internal/health',{method:'POST',headers:{authorization:'Bearer test'}}),
     {DB:f.db,PERSONAL_SHARED_SECRET:'test',PERSONAL_DAILY_WRITES:'50000',PERSONAL_BACKGROUND_WRITES:'42000',PERSONAL_SOURCE_WRITES:'48000'},{});

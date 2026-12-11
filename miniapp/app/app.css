@@ -231,7 +231,7 @@ textarea:focus { border-color:var(--accent); outline:none }
 .now .meta { color:inherit; font-size:15px; opacity:.78 }
 .lesson-head:has(.lesson-mark) { flex-wrap:wrap }
 .lesson-head .lesson-mark { max-width:100%; overflow-wrap:anywhere; margin:2px 0 0; vertical-align:0 }
-.now-kicker { display:block; margin-bottom:2px; font-size:13px; font-weight:750; text-transform:uppercase; letter-spacing:.06em; opacity:.72 }
+.now-kicker { display:block; margin-bottom:2px; color:inherit; font-size:13px; font-weight:750; text-transform:uppercase; letter-spacing:.06em; opacity:.8 }
 .now .wave { margin-top:var(--s3) }
 .now-scale { display:flex; justify-content:space-between; font-size:13px; font-weight:600; font-variant-numeric:tabular-nums; opacity:.7 }
 .now-next { margin-top:var(--s2); padding-top:var(--s2); border-top:1px solid rgb(31 20 10 / .18); font-size:15px; overflow-wrap:anywhere; font-weight:600; opacity:.85 }

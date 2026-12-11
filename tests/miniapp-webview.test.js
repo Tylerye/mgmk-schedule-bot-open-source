@@ -121,6 +121,9 @@ test("first-party UI avoids newer WebView APIs and moves the glider with --i", a
   const css = await readFile(new URL("app.css", app), "utf8");
   assert.doesNotMatch(css, /(?:[;{]|^)\s*translate\s*:/mu);
   assert.match(css, /height:100vh;[\s\S]*height:min\(100dvh/u);
+  // "Дальше · 09:10" sits on the amber card: it takes the card's dark text,
+  // not the global grey hint color of <small>.
+  assert.match(css, /\.now-kicker \{[^}]*color:inherit/u);
   const nav = await readFile(new URL("nav.js", app), "utf8");
   const position = nav.slice(nav.indexOf("function position("), nav.indexOf("// Tabs switch"));
   const properties = new Map();

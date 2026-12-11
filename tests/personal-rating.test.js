@@ -139,8 +139,8 @@ test('V1.7 Mini App vote uses the delivered notice, counts once and stays in own
   assert.equal(calls[1][1].message_id, 44);
   assert.match(calls[1][1].text, /Твой голос · Да/u);
   assert.equal(await f.store.setting(miniAppCampaign + ':123'), 'yes');
-  assert.doesNotMatch(await diagnosticText(f.store, now), /Мини-приложение/u);
-  assert.match(await diagnosticText(f.store, now, null, {showUpdateRating:true}), /Да 1 · Нет 0\nДа\n123/u);
+  // The old poll stays recorded but no longer fills the owner's status.
+  assert.doesNotMatch(await diagnosticText(f.store, now, null, {showUpdateRating:true}), /Мини-приложение|Да 1|123/u);
 });
 
 test('Mini App reminder is silent, skips late votes and records replies in the original poll', async t => {
@@ -170,7 +170,7 @@ test('Mini App reminder is silent, skips late votes and records replies in the o
   assert.match(calls[1][1].text, /Короткое напоминание.*Твой голос · Нет/su);
 });
 
-test('paged Mini App status reaches the owner only', async t => {
+test('Russian status reaches the owner only, without poll voters or profile lookups', async t => {
   const f = await personalFixture(); t.after(() => f.close());
   const { relayPersonalUpdate } = await import('../cloudflare/personal-relay.js');
   const now = new Date(), ownerId = 100;
@@ -185,8 +185,12 @@ test('paged Mini App status reaches the owner only', async t => {
   const message = id => ({update_id:id,message:{from:{id},chat:{type:'private',id},text:'/status 2'}});
   assert.equal(await relayPersonalUpdate(env,message(101)),null);
   assert.ok((await relayPersonalUpdate(env,message(ownerId))).ok);
-  const sent = [];
-  await deliverUser(f.store,{async call(method,body){if(method==='getChat')return {username:'student221'};sent.push(body);return {message_id:42};}},ownerId,{now,ownerId});
-  assert.match(sent[0].text,/Да 0 · Нет 21\nДа\n\nНет\n@student221/u);
+  const sent = [], methods = [];
+  await deliverUser(f.store,{async call(method,body){methods.push(method);sent.push(body);return {message_id:42};}},ownerId,{now,ownerId});
+  assert.equal(methods.includes('getChat'), false);
+  assert.match(sent[0].text,/^Статус личной рассылки\nОчередь: \d+ · задержка \d+ с\nЖдут карточку: \d+ · задержка \d+ с\nДоставка: (вовремя|опаздывает)\n/u);
+  assert.match(sent[0].text,/\nНеясные отправки: \d+ \(не знаю, дошло ли\)\nОшибки задач: \d+\nЛимит Telegram \(429\): \d+\nПарсер PDF: ок\n/u);
+  assert.match(sent[0].text,/\nРежим: обычный\nПриложение: сегодня \d+/u);
+  assert.doesNotMatch(sent[0].text,/Queue|Uncertain|Quota|\{"day"|Мини-приложение · Да|student|Нет 21/u);
   assert.equal(sent[0].chat_id, ownerId);
 });

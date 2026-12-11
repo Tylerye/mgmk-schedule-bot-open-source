@@ -1,4 +1,4 @@
-import { miniAppCampaign, miniAppNotice, miniAppReminderCampaign, miniAppStatus } from "./miniapp-poll.js";
+import { miniAppCampaign, miniAppNotice, miniAppReminderCampaign } from "./miniapp-poll.js";
 import { miniAppUsageText } from "./miniapp-usage.js";
 import { sendWithThemeFallback, themeIcon } from "../chat-theme.js";
 import { createHash } from "node:crypto";
@@ -453,10 +453,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       if (details) text = screenText("support", supportDetailsText(user, supportDetails), payload.branded);
       if (job.kind === "diagnostics") {
         if (String(id) !== String(ownerId)) { await finishJob(store, job, "cancelled"); return; }
-        text = await diagnosticText(store, now, null, { showUpdateRating: true, page: payload.page, resolveVoter: async id => {
-          const chat = await client.call("getChat", { chat_id: Number(id) });
-          return chat.username ? "@" + chat.username : chat.first_name || "Без юзернейма";
-        } });
+        text = await diagnosticText(store, now, null, { showUpdateRating: true });
       }
       // Old queued replies also pass here. Never let navigation edit a
       // timetable or the current pin, even if the target changed since enqueue.
@@ -775,7 +772,7 @@ export async function deliveryHealth(store, now = new Date()) {
   const late = Math.max(dueLagSeconds, jobLagSeconds) > (backgroundPolicy(now).staleAfterMs / 1000);
   return { dueUsers: due.count, dueLagSeconds, pendingJobs: jobs.count, jobLagSeconds, late };
 }
-export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false, page = 1, resolveVoter } = {}) {
+export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false } = {}) {
   delivery ??= await deliveryHealth(store, now);
   const queue = await store.first("SELECT COUNT(*) count,MIN(due) oldest FROM jobs WHERE status='pending'");
   const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))");
@@ -788,5 +785,22 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
   const policy = backgroundPolicy(now);
   const mode = budget && store.backgroundPaused(budget) ? 'saving' : 'normal';
   const appUsage = showUpdateRating ? "\n" + await miniAppUsageText(store, now) : "";
-  return `Personal timetable\nQueue: ${queue.count}; lag: ${delivery.jobLagSeconds}s\nDue users: ${delivery.dueUsers}; lag: ${delivery.dueLagSeconds}s\nDelivery: ${delivery.late ? 'delayed' : 'on time'}\nBackground: ${policy.night ? 'night (15 min)' : 'day (1 min)'}\nUncertain: ${uncertain.count}\nFailed: ${failed.count}\n429: ${await store.setting("429", 0)}\nParser: ${source ? 'error (last good version retained)' : 'ok'}${degraded.length ? ", degraded: " + degraded.map(row => row.group_id).join(", ") : ""}\nQuota (D1 meta + accounting reserve): ${JSON.stringify(budget)}\nMode: ${mode}${appUsage}${showUpdateRating ? await miniAppStatus(store, page, resolveVoter) : ""}`;
+  const number = value => Number(value ?? 0).toLocaleString("ru-RU").replace(/\s/gu, " ");
+  const writeLimit = store.quota?.written;
+  const d1 = budget
+    ? `D1 за сутки (UTC): записи ${number(budget.rows_written)}${writeLimit ? " из " + number(writeLimit) : ""} · чтения ${number(budget.rows_read)} · запросы ${number(budget.requests)}`
+    : "D1 за сутки (UTC): пока пусто";
+  return [
+    "Статус личной рассылки",
+    `Очередь: ${queue.count} · задержка ${delivery.jobLagSeconds} с`,
+    `Ждут карточку: ${delivery.dueUsers} · задержка ${delivery.dueLagSeconds} с`,
+    `Доставка: ${delivery.late ? "опаздывает" : "вовремя"}`,
+    `Фон: ${policy.night ? "ночь, раз в 15 мин" : "день, каждую минуту"}`,
+    `Неясные отправки: ${uncertain.count} (не знаю, дошло ли)`,
+    `Ошибки задач: ${failed.count}`,
+    `Лимит Telegram (429): ${await store.setting("429", 0)}`,
+    `Парсер PDF: ${source ? "ошибка, оставлена прошлая версия" : "ок"}${degraded.length ? " · сверить с PDF: " + degraded.map(row => row.group_id).join(", ") : ""}`,
+    d1,
+    `Режим: ${mode === "saving" ? "экономия, фон на паузе" : "обычный"}`,
+  ].join("\n") + appUsage;
 }

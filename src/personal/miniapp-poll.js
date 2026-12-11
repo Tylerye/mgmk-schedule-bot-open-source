@@ -20,28 +20,3 @@ export function miniAppNotice(language, choice, { reminder = false } = {}) {
     ]] },
   };
 }
-
-export async function miniAppStatus(store, page, resolveVoter) {
-  const range = " FROM settings WHERE key>=? AND key<?";
-  const bounds = [miniAppCampaign + ":", miniAppCampaign + ";"];
-  const counts = await store.first("SELECT COUNT(*) total, SUM(value=?) yes" + range, JSON.stringify("yes"), ...bounds);
-  const size = 20, pages = Math.max(1, Math.ceil(counts.total / size));
-  const current = Math.min(Math.max(1, page), pages);
-  const heading = "\n\nМини-приложение · Да " + (counts.yes ?? 0) + " · Нет " + (counts.total - (counts.yes ?? 0));
-  if (!counts.total) return heading;
-  const rows = await store.all("SELECT key,value" + range + " ORDER BY key LIMIT ? OFFSET ?", ...bounds, size, (current - 1) * size);
-
-  const groups = { yes: [], no: [] };
-  for (const row of rows) {
-    const id = row.key.slice(miniAppCampaign.length + 1);
-    let name = id;
-    if (resolveVoter) {
-      try { name = await resolveVoter(id); }
-      catch { name = "Профиль недоступен"; }
-    }
-    name = name.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-    groups[JSON.parse(row.value)].push(name);
-  }
-  const entries = ["Да", ...groups.yes, "", "Нет", ...groups.no];
-  return [heading, ...entries, ...(current < pages ? ["Дальше · /status " + (current + 1)] : [])].join("\n");
-}

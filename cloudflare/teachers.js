@@ -1,6 +1,7 @@
 import { lessonHeading, themeIcon, themedButton } from "../src/chat-theme.js";
 import { TEACHERS, escapeHtml } from "../src/teachers.js";
 import { dateTitle } from "../src/schedule/format.js";
+import { fullTeacherGroup } from "../src/schedule/teacher-groups.js";
 import { addDays, dateInTimezone, timeInTimezone } from "../src/dates.js";
 import { withStateLock } from "./d1-store.js";
 import { createHash } from "node:crypto";
@@ -112,7 +113,7 @@ export function formatTeacherSchedule(schedule, teacher, { now = new Date(), ful
     }
     const active = schedule.date === today && lesson.start <= time && lesson.end > time;
     const marker = completed ? (branded ? "  " + themeIcon("completed", true) : "") : active ? " · Сейчас" : "";
-    lines.push("", lessonHeading(lesson) + marker, "<b>Группа " + escapeHtml(lesson.group) + "</b>");
+    lines.push("", lessonHeading(lesson) + marker, "<b>Группа " + escapeHtml(fullTeacherGroup(lesson.group)) + "</b>");
   }
   return lines.join("\n");
 }
