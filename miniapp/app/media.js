@@ -2,7 +2,7 @@ import { state, atLeast, findTask, photosOf, haptic, webApp, words } from "./mod
 import { make, button, confirmAction, icon } from "./ui.js";
 import { modalLayer, overlay } from "./nav.js";
 import { accept, act, api, fail, refreshAttachmentConflict, render, requestId, say, settled } from "./app.js";
-import { devicePhoto, keepPhoto } from "./device-photos.js";
+import { devicePhoto, dropDevicePhoto, keepPhoto } from "./device-photos.js";
 
 export function pickFiles(kind, multiple, onPick) {
   const input = make("input");
@@ -66,10 +66,32 @@ export function prunePhotos(homework) {
 }
 
 export const storedPhoto = (item, index, network = true) => photoUrl(item, index, network);
+// A preview that cannot be decoded (a cut download, a damaged phone copy) is
+// dropped from both caches and asked for once more, once per session.
+const healed = new Set();
+export function healPhoto(item, index) {
+  const file = (item.media ?? []).find(entry => entry.index === index), key = file?.key ?? item.id + ":" + index;
+  if (healed.has(key)) return Promise.resolve(null);
+  healed.add(key);
+  const known = photoUrls.get(key);
+  photoUrls.delete(key);
+  known?.promise.then(value => { if (value) URL.revokeObjectURL(value); }).catch(() => {});
+  return (file?.key ? dropDevicePhoto(file.key) : Promise.resolve()).then(() => photoUrl(item, index, true));
+}
+// Never leave the browser's broken-image mark: retry once, then an empty tile.
+function whenBroken(image, tile, heal) {
+  const give = () => { image.onerror = null; image.removeAttribute("src"); tile.classList.add("broken"); };
+  image.onerror = () => {
+    if (!heal) return give();
+    image.onerror = null; image.removeAttribute("src");
+    heal().then(url => { if (!url) return give(); image.onerror = give; image.src = url; }).catch(give);
+  };
+}
 // A thumbnail with a corner cross. Without a source it shows only its place.
-export function draftThumb(source, label, remove) {
+export function draftThumb(source, label, remove, heal) {
   const tile = make("div", null, "thumb"), image = make("img");
   image.alt = ""; image.decoding = "async";
+  whenBroken(image, tile, heal);
   tile.append(image);
   if (source) Promise.resolve(source).then(url => { if (url) image.src = url; }).catch(() => tile.classList.add("broken"));
   const drop = button(null, "thumb-x", remove);
@@ -79,13 +101,15 @@ export function draftThumb(source, label, remove) {
   return tile;
 }
 
-// The task screen shows and adds attachments; removing is done in "Edit" or
-// inside the photo viewer, so a tap meant for a photo never deletes it.
-export function attachments(item, busy) {
+// The task screen only shows attachments. Adding and removing them is done in
+// "Edit" (removing also inside the photo viewer), so a tap meant for a photo
+// never changes the task.
+export function attachments(item) {
   const box = make("section", null, "media");
   box.append(make("h2", words().attachments));
   const uploading = state.pending?.total && state.pending.item === item.id ? state.pending : null;
-  if (state.pending?.total) box.append(make("p", words().uploading(state.pending.index, state.pending.total), "upload-note"));
+  if (uploading) box.append(make("p", words().uploading(uploading.index, uploading.total)
+    + (uploading.retrying ? " · " + words().uploadRetry : ""), "upload-note"));
   const grid = make("div", null, "thumbs");
   // Every download is a request against the 20/min Mini App limit: four load
   // from the network, the others only if the phone already has them.
@@ -100,6 +124,7 @@ export function attachments(item, busy) {
     tile.append(open);
     const number = make("span", String(position + 1), "thumb-number");
     open.append(number);
+    whenBroken(image, tile, () => healPhoto(item, file.index));
     photoUrl(item, file.index, previews++ < 4).then(url => { if (url) { image.src = url; number.remove(); } })
       .catch(() => tile.classList.add("broken"));
     grid.append(tile);
@@ -122,18 +147,8 @@ export function attachments(item, busy) {
     if (preview) row.append(button(words().download, "link", () => downloadFile(item,file)));
     grid.append(row);
   }
+  if (!grid.childElementCount && !uploading) return null;
   if (grid.childElementCount) box.append(grid);
-  const limits = state.data.mediaLimits ?? { p: 15, d: 5 };
-  const photos = photosOf(item).length, files = (item.media ?? []).length - photos;
-  const row = make("div", null, "actions");
-  const add = (label, kind, room) => {
-    const control = button("+ " + label, "secondary", () => pickFiles(kind, true, list => uploadAll(item, list.map(file => ({ file, kind })))));
-    control.disabled = busy || room <= 0;
-    row.append(control);
-  };
-  add(words().addPhoto, "p", limits.p - photos);
-  add(words().addFile, "d", limits.d - files);
-  box.append(row);
   return box;
 }
 
@@ -205,6 +220,31 @@ async function compress(file) {
   } catch { return file; }
 }
 
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+// A weak network can lose the reply after the server took the file. The same
+// requestId lets the server return the saved result. A previous upload can
+// finish even after its slot expires, so keep that same ID until the deadline.
+const lostReply = status => status === undefined || status === 409 || status === 429 || status === 503;
+async function sendFile(item, file, waiting) {
+  const deadline = Date.now() + 200000;
+  const id = requestId();
+  for (let attempt = 0; ; attempt++) {
+    const form = new FormData();
+    form.set("itemId", String(item.id));
+    form.set("requestId", id);
+    form.set("file", file, file.name);
+    try { return await api("media", null, { form, timeout: Math.min(90000, deadline - Date.now()) }); }
+    catch (error) {
+      const status = error?.status;
+      const delay = status === 429 ? 30000 : [3000, 8000, 15000, 30000][Math.min(attempt, 3)];
+      if (!lostReply(status) || Date.now() + delay >= deadline) throw error;
+      waiting();
+      await pause(delay);
+      if (Date.now() >= deadline) throw error;
+    }
+  }
+}
+
 // Files go one by one: the server admits a single upload per user at a time.
 export async function uploadAll(item, entries) {
   if (state.pending) return;
@@ -223,6 +263,7 @@ export async function uploadAll(item, entries) {
   for (let index = 0; index < 3; index++) prepare(index);
   state.flash = null;
   const previews = queue.map(entry => entry.kind === "p" ? URL.createObjectURL(entry.file) : null);
+  let sent = 0;
   try {
     // A quick change still on its way (a done mark) is confirmed first: one request at a time.
     state.pending = { index: 1, total: queue.length, item: item.id, previews };
@@ -234,21 +275,25 @@ export async function uploadAll(item, entries) {
       const file = await prepared.get(index);
       prepared.delete(index);
       if (file.size > (entry.kind === "p" ? 10 : 20) * 1024 * 1024) throw Object.assign(new Error("size"), { status: 413 });
-      const form = new FormData();
-      form.set("itemId", String(item.id));
-      form.set("requestId", requestId());
-      form.set("file", file, file.name);
       const known = new Set((findTask(item.id)?.media ?? []).map(entry => entry.key));
-      const upload = api("media", null, { form });
+      const upload = sendFile(item, file, () => {
+        if (state.pending?.retrying) return;
+        state.pending = { ...state.pending, retrying: true };
+        render();
+      });
       prepare(index + 3);
       accept(await upload);
+      sent++;
       if (entry.kind === "p") seedPhoto(photosOf(findTask(item.id)).find(sent => !known.has(sent.key))?.key, file);
     }
     haptic("success");
     if (skipped) state.flash = queue.length ? words().cut(queue.length) : words().limit;
   } catch (error) {
     fail(error, { conflict: words().uploadBusy });
-    if (error?.status === 502) state.flash = words().uploadBusy;
+    const status = error?.status;
+    if (lostReply(status) || status === 502) {
+      state.flash = sent ? words().uploadPartial(sent, queue.length) : words().uploadBusy;
+    }
   } finally {
     state.pending = null;
     render();
@@ -289,6 +334,15 @@ function openViewer(id, start) {
     [...dots.children].forEach((dot, n) => dot.classList.toggle("on", n === next));
     prevButton.hidden = next === 0; nextButton.hidden = next === files.length - 1;
     image.removeAttribute("src");
+    let healing = false;
+    image.onerror = () => {
+      image.removeAttribute("src");
+      if (healing || position !== next) { if (position === next) count.textContent = words().photoFailed; return; }
+      healing = true;
+      healPhoto(item, files[next].index).then(url => url ?? photoUrl(item, files[next].index, true, true))
+        .then(url => { if (position === next && url) image.src = url; else if (position === next) count.textContent = words().photoFailed; })
+        .catch(() => { if (position === next) count.textContent = words().photoFailed; });
+    };
     photoUrl(item, files[next].index, true, true).then(url => url ?? photoUrl(item, files[next].index, true, true))
       .then(url => { if (position === next && url) image.src = url; })
       .catch(error => { if (position === next) count.textContent = error?.status === 429 ? words().busy : words().photoFailed; });

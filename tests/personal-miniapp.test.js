@@ -6,7 +6,7 @@ import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { miniAppIdentity } from "../cloudflare/miniapp-auth.js";
 import { uploadMatchesType, uploadType } from "../cloudflare/miniapp-api.js";
-import { appAction, canAttach } from "../src/personal/miniapp-actions.js";
+import { appAction, appUpdateId, canAttach } from "../src/personal/miniapp-actions.js";
 import { openUpload } from "../cloudflare/miniapp-upload.js";
 import { makeFileLink, verifyFileLink } from "../cloudflare/miniapp-file-link.js";
 import { miniAppAllowed, miniAppMenuUrl } from "../src/personal/miniapp-access.js";
@@ -392,6 +392,13 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.equal(await db.prepare("SELECT count(*) n FROM inbox WHERE status='uploading'").first("n"), 1);
   const beforeRetry = traffic.length;
   assert.equal((await upload("request_rejected")).status, 409);
+  assert.equal(traffic.length, beforeRetry);
+  const lateUpload = await appUpdateId(owner, "request_rejected");
+  await db.prepare("UPDATE inbox SET received_at=0 WHERE update_id=?").bind(lateUpload).run();
+  assert.equal((await upload("request_rejected")).status, 409);
+  await ok(await chat("hw:media", { source: "miniapp", update_id: lateUpload, id: 11,
+    media: { t: "p", id: "fixture_late_photo", u: "fixture_late_unique" } }));
+  assert.equal((await ok(await upload("request_rejected"))).homework[0].media.length, 1);
   assert.equal(traffic.length, beforeRetry);
   console.log("Mini App failed upload D1 writes:", JSON.stringify({ rejected: rejectWrites, ambiguous: ambiguousWrites }));
 

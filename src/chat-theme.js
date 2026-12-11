@@ -71,7 +71,10 @@ function plainKeyboard(markup, textOnly = false) {
 
 // Retry only after a definitive format rejection. A timeout may already
 // have delivered the original message, so it must go to the caller unchanged.
+// "message is not modified ... reply markup ..." is not a format rejection:
+// stripping the emoji would turn a no-op edit into a real downgrade.
 const formatRejected = error => error.apiRejected && error.errorCode === 400
+  && !/message is not modified/iu.test(error.description ?? "")
   && /emoji|entities|reply markup|button.type.invalid/iu.test(error.description ?? "");
 export async function sendWithThemeFallback(send, text, keyboard, { customEmojiOnly = false } = {}) {
   try { return await send(text, keyboard); }

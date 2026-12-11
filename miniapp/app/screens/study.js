@@ -2,7 +2,7 @@ import { state, words, findTask, today, nowTime, fold, dateLabel, haptic } from 
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
 import { act, actSeries, refreshAttachmentConflict, render, requestId, say } from "../app.js";
-import { attachments, draftThumb, pickFiles, storedPhoto, uploadAll } from "../media.js";
+import { attachments, draftThumb, healPhoto, pickFiles, storedPhoto, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
 
 let filter = "active";
@@ -87,7 +87,9 @@ export function openTask(id) {
     const actions = make("div", null, "actions");
     actions.append(locked(button(w.edit, "primary", () => editTask(id))), locked(button(item.done ? w.reopenTask : w.markDone, "secondary", () => toggle(item, back))),
       locked(button(w.remove, "danger", async () => { if (await confirmAction(w.sure, w.remove)) await act({ action: "hw:remove:" + item.id }, back); })));
-    parent.append(actions, attachments(item, Boolean(state.pending)));
+    const media = attachments(item);
+    parent.append(actions);
+    if (media) parent.append(media);
   });
 }
 
@@ -216,7 +218,7 @@ function draftMedia(item, draft, repaint) {
   const kept = (item?.media ?? []).filter(file => !draft.drop.has(file.index) || draft.drop.get(file.index) !== file.key);
   for (const file of kept) {
     const remove = change(() => draft.drop.set(file.index, file.key));
-    if (file.type === "photo") grid.append(draftThumb(storedPhoto(item, file.index, previews++ < 4), w.addPhoto, remove));
+    if (file.type === "photo") grid.append(draftThumb(storedPhoto(item, file.index, previews++ < 4), w.addPhoto, remove, () => healPhoto(item, file.index)));
     else grid.append(fileRow(file.name ?? w.files(1), remove));
   }
   for (const entry of draft.files) {

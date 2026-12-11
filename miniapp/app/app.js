@@ -37,8 +37,7 @@ let openIdeasAfterRender = false;
 export const requestId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 const authorization = () => "tma " + initData;
 
-export async function api(route, body, { form, blob } = {}) {
-  const timeout = form ? 90000 : blob ? 45000 : 12000;
+export async function api(route, body, { form, blob, timeout = form ? 90000 : blob ? 45000 : 12000 } = {}) {
   const controller = typeof AbortSignal.timeout === "function" ? null : new AbortController();
   const timer = controller && setTimeout(() => controller.abort(), timeout);
   try {

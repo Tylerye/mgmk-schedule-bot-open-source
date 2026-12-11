@@ -24,6 +24,11 @@ export function keepPhoto(key, blob) {
   });
 }
 
+// A copy that cannot be shown is removed before the photo is asked for again.
+export function dropDevicePhoto(key) {
+  return updateCache(async () => { await (await caches.open(photoStore)).delete(deviceUrl(key)); });
+}
+
 export function forgetDevicePhotos() {
   activeUrls = new Set();
   return updateCache(() => caches.delete(photoStore));
