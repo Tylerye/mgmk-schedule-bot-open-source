@@ -12,71 +12,112 @@ export function pickFiles(kind, multiple, onPick) {
   input.addEventListener("change", () => onPick([...input.files]));
   input.click();
 }
-// One entry per photo for the session. A phone-only lookup (no request) can
-// later be upgraded to a download.
+// One request and one object URL per photo, shared by tiles and the viewer.
 const photoUrls = new Map();
-// Downloads go one at a time: on a weak network four full photos at once all
-// ran out of time and were asked for again. After "too many requests" the
-// previews wait and show their numbers; opening a photo still asks for it.
-let downloads = Promise.resolve(), quietUntil = 0;
-function download(item, index, key, wanted) {
-  const run = async () => {
-    if (!wanted && Date.now() < quietUntil) return null;
-    try { return await api("file", { itemId: String(item.id), index, key }, { blob: true }); }
-    catch (error) { if (error?.status === 429) quietUntil = Date.now() + 30000; throw error; }
-  };
-  const result = downloads.then(run, run);
-  downloads = result.catch(() => {});
-  return result;
+// Background previews start one at a time, at most eight in a rolling minute.
+// A viewer can start a queued photo immediately or use a download in progress.
+let previewQueue = Promise.resolve(), quietUntil = 0;
+const previewStarts = [];
+const previewsPerMinute = 8;
+async function previewSlot(isQueued) {
+  while (isQueued()) {
+    const now = Date.now();
+    while (previewStarts.length && now - previewStarts[0] >= 60000) previewStarts.shift();
+    const wait = Math.max(quietUntil - now, previewStarts.length >= previewsPerMinute ? previewStarts[0] + 60000 - now : 0);
+    if (wait <= 0) return;
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
 }
-function photoUrl(item, index, network = true, wanted = false) {
-  const file = (item.media ?? []).find(entry => entry.index === index), key = file?.key ?? item.id + ":" + index;
+const memoryPhotoKey = (item, file) => file.key ?? item.id + ":" + file.index;
+function photoUrl(item, index, wanted = false) {
+  const file = (item.media ?? []).find(entry => entry.index === index);
+  if (!file) return Promise.resolve(null);
+  const key = memoryPhotoKey(item, file);
   const known = photoUrls.get(key);
-  if (known && (known.network || !network)) return known.promise;
-  const load = async () => {
-    const kept = file?.key ? await devicePhoto(file.key) : null;
-    if (kept) return URL.createObjectURL(kept);
-    if (!network) return null;
-    const blob = await download(item, index, file?.key, wanted);
-    if (!blob) return null;
-    if (file?.key) void keepPhoto(file.key, blob);
-    return URL.createObjectURL(blob);
+  if (known) {
+    if (wanted) known.promote?.();
+    return known.promise;
+  }
+  const entry = { item: item.id, wanted, queued: false };
+  let resolvePhoto, rejectPhoto;
+  const pending = new Promise((resolve, reject) => { resolvePhoto = resolve; rejectPhoto = reject; });
+  const active = () => photoUrls.get(key) === entry;
+  const isQueued = () => entry.queued && active();
+  async function fetchPhoto(background) {
+    entry.queued = false;
+    try {
+      const blob = await api("file", { itemId: String(item.id), index, key: file.key }, { blob: true });
+      if (active() && file.key) void keepPhoto(file.key, blob);
+      resolvePhoto(blob);
+    } catch (error) {
+      if (error?.status === 429) {
+        quietUntil = Date.now() + 30000;
+        if (background && !entry.wanted && active()) { entry.queued = true; return; }
+      }
+      rejectPhoto(error);
+    }
+  }
+  entry.promote = () => {
+    entry.wanted = true;
+    if (isQueued()) void fetchPhoto(false);
   };
-  const promise = (known ? known.promise.catch(() => null) : Promise.resolve(null))
-    .then(prior => prior ?? load())
-    .then(url => { if (!url && photoUrls.get(key)?.promise === promise) photoUrls.delete(key); return url; },
-      error => { if (photoUrls.get(key)?.promise === promise) photoUrls.delete(key); throw error; });
-  photoUrls.set(key, { promise, network, item: item.id });
-  return promise;
+  entry.cancel = () => resolvePhoto(null);
+  entry.promise = pending.then(blob => {
+    if (active() && blob) return URL.createObjectURL(blob);
+    if (active()) photoUrls.delete(key);
+    return null;
+  }).catch(error => {
+    if (active()) photoUrls.delete(key);
+    throw error;
+  });
+  photoUrls.set(key, entry);
+  void (async () => {
+    const kept = file.key ? await devicePhoto(file.key) : null;
+    if (kept || !active()) { resolvePhoto(kept); return; }
+    entry.queued = true;
+    if (entry.wanted) { entry.promote(); return; }
+    previewQueue = previewQueue.then(async () => {
+      while (isQueued()) {
+        await previewSlot(isQueued);
+        if (!isQueued()) return;
+        previewStarts.push(Date.now());
+        await fetchPhoto(true);
+      }
+    }).catch(rejectPhoto);
+  })().catch(rejectPhoto);
+  return entry.promise;
 }
 // A photo the phone has just sent is shown from the phone: no download.
 function seedPhoto(key, blob) {
   if (!key || photoUrls.has(key)) return;
-  photoUrls.set(key, { promise: Promise.resolve(URL.createObjectURL(blob)), network: true, item: null });
+  photoUrls.set(key, { promise: Promise.resolve(URL.createObjectURL(blob)), item: null });
   void keepPhoto(key, blob);
+}
+function releasePhoto(key, entry) {
+  photoUrls.delete(key);
+  entry.cancel?.();
+  void entry.promise.then(url => { if (url) URL.revokeObjectURL(url); }, () => {});
 }
 // Keys stay the same when other attachments are removed, so photos already
 // on screen are kept and only those gone from the list are released.
 export function prunePhotos(homework) {
-  const keys = new Set((homework ?? []).flatMap(item => (item.media ?? []).map(file => file.key).filter(Boolean)));
-  for (const [key, entry] of photoUrls) if (!keys.has(key) && !key.includes(":")) {
-    photoUrls.delete(key);
-    entry.promise.then(value => { if (value) URL.revokeObjectURL(value); }).catch(() => {});
-  }
+  const keys = new Set((homework ?? []).flatMap(item => photosOf(item).map(file => memoryPhotoKey(item, file))));
+  for (const [key, entry] of photoUrls) if (!keys.has(key)) releasePhoto(key, entry);
 }
 
-export const storedPhoto = (item, index, network = true) => photoUrl(item, index, network);
+export const storedPhoto = (item, index) => photoUrl(item, index);
 // A preview that cannot be decoded (a cut download, a damaged phone copy) is
 // dropped from both caches and asked for once more, once per session.
 const healed = new Set();
-export function healPhoto(item, index) {
-  const file = (item.media ?? []).find(entry => entry.index === index), key = file?.key ?? item.id + ":" + index;
+export function healPhoto(item, index, wanted = false) {
+  const file = (item.media ?? []).find(entry => entry.index === index);
+  if (!file) return Promise.resolve(null);
+  const key = memoryPhotoKey(item, file);
   if (healed.has(key)) return Promise.resolve(null);
   healed.add(key);
   const known = photoUrls.get(key);
-  photoUrls.delete(key);
-  known?.promise.then(value => { if (value) URL.revokeObjectURL(value); }).catch(() => {});
-  return (file?.key ? dropDevicePhoto(file.key) : Promise.resolve()).then(() => photoUrl(item, index, true));
+  if (known) releasePhoto(key, known);
+  return (file.key ? dropDevicePhoto(file.key) : Promise.resolve()).then(() => photoUrl(item, index, wanted));
 }
 // Never leave the browser's broken-image mark: retry once, then an empty tile.
 function whenBroken(image, tile, heal) {
@@ -111,9 +152,6 @@ export function attachments(item) {
   if (uploading) box.append(make("p", words().uploading(uploading.index, uploading.total)
     + (uploading.retrying ? " · " + words().uploadRetry : ""), "upload-note"));
   const grid = make("div", null, "thumbs");
-  // Every download is a request against the 20/min Mini App limit: four load
-  // from the network, the others only if the phone already has them.
-  let previews = 0;
   for (const [position, file] of photosOf(item).entries()) {
     const tile = make("div", null, "thumb"), open = button(null, "thumb-open", () => openViewer(item.id, position));
     const image = make("img");
@@ -125,7 +163,8 @@ export function attachments(item) {
     const number = make("span", String(position + 1), "thumb-number");
     open.append(number);
     whenBroken(image, tile, () => healPhoto(item, file.index));
-    photoUrl(item, file.index, previews++ < 4).then(url => { if (url) { image.src = url; number.remove(); } })
+    // Previews queue up one by one (see download): each shows as it arrives.
+    photoUrl(item, file.index).then(url => { if (url) { image.src = url; number.remove(); } })
       .catch(() => tile.classList.add("broken"));
     grid.append(tile);
   }
@@ -303,10 +342,7 @@ export async function uploadAll(item, entries) {
 
 // Photo viewer: full screen, swipe sideways, swipe down or ✕ / Back to close.
 export function forgetPhotos(item) {
-  for (const [key, entry] of photoUrls) if (!item || entry.item === item.id) {
-    photoUrls.delete(key);
-    entry.promise.then(value => { if (value) URL.revokeObjectURL(value); }).catch(() => {});
-  }
+  for (const [key, entry] of photoUrls) if (!item || entry.item === item.id) releasePhoto(key, entry);
 }
 function openViewer(id, start) {
   const item = findTask(id), files = photosOf(item);
@@ -339,11 +375,11 @@ function openViewer(id, start) {
       image.removeAttribute("src");
       if (healing || position !== next) { if (position === next) count.textContent = words().photoFailed; return; }
       healing = true;
-      healPhoto(item, files[next].index).then(url => url ?? photoUrl(item, files[next].index, true, true))
+      healPhoto(item, files[next].index, true).then(url => url ?? photoUrl(item, files[next].index, true))
         .then(url => { if (position === next && url) image.src = url; else if (position === next) count.textContent = words().photoFailed; })
         .catch(() => { if (position === next) count.textContent = words().photoFailed; });
     };
-    photoUrl(item, files[next].index, true, true).then(url => url ?? photoUrl(item, files[next].index, true, true))
+    photoUrl(item, files[next].index, true)
       .then(url => { if (position === next && url) image.src = url; })
       .catch(error => { if (position === next) count.textContent = error?.status === 429 ? words().busy : words().photoFailed; });
   }

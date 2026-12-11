@@ -67,3 +67,90 @@ test("the task screen shows attachments without add buttons: adding is done in E
   const view = part("export function attachments(", "function dropMedia(");
   assert.doesNotMatch(view, /pickFiles|uploadAll|addFile/u);
 });
+
+// download/photoUrl from the Mini App with a fake clock and fake network.
+function photos(load = async body => "photo-" + body.index) {
+  let clock = 0;
+  const timers = [], requests = [], kept = new Map(), created = [], revoked = [];
+  const context = {
+    Date: { now: () => clock },
+    setTimeout: (callback, ms) => { timers.push({ at: clock + ms, callback }); },
+    URL: {
+      createObjectURL: blob => { const url = "blob:" + blob; created.push(url); return url; },
+      revokeObjectURL: url => revoked.push(url),
+    },
+    photosOf: item => item.media.filter(file => file.type === "photo"),
+    devicePhoto: async key => kept.get(key) ?? null,
+    keepPhoto: async (key, blob) => { kept.set(key, blob); },
+    api: async (route, body) => { requests.push([clock, body.index]); return load(body); },
+  };
+  const code = part("const photoUrls = new Map();", "export const storedPhoto").replace("export function", "function");
+  const { photoUrl, prunePhotos } = runInNewContext(code + "\n({ photoUrl, prunePhotos })", context);
+  const flush = async () => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+  const advance = async ms => {
+    const until = clock + ms;
+    for (;;) {
+      await flush();
+      timers.sort((a, b) => a.at - b.at);
+      if (!timers.length || timers[0].at > until) break;
+      const next = timers.shift();
+      clock = next.at;
+      next.callback();
+    }
+    clock = until;
+    await flush();
+  };
+  return { photoUrl, prunePhotos, requests, advance, created, revoked };
+}
+
+test("every preview arrives: at most 8 a minute in the background, the viewer goes first", async () => {
+  const { photoUrl, requests, advance } = photos();
+  const item = { id: 1, media: Array.from({ length: 10 }, (_, index) => ({ index, type: "photo", key: "k" + index })) };
+  const shown = [];
+  for (const file of item.media) photoUrl(item, file.index).then(url => shown.push(url));
+  await advance(1000);
+  assert.equal(requests.length, 8);
+  // Opening photo 10 does not wait for the minute: it is asked for at once.
+  assert.equal(await photoUrl(item, 9, true), "blob:photo-9");
+  assert.equal(requests.length, 9);
+  await advance(61000);
+  assert.equal(shown.length, 10);
+  assert.equal(requests.filter(([, index]) => index === 9).length, 1);
+  assert.ok(requests.filter(([at]) => at < 60000).length <= 9);
+});
+
+test("the 429 preview retries in order after the cooldown", async () => {
+  let first = true;
+  const { photoUrl, requests, advance } = photos(async body => {
+    if (first) { first = false; throw Object.assign(new Error("rate limit"), { status: 429 }); }
+    return "photo-" + body.index;
+  });
+  const item = { id: 1, media: [{ index: 0, key: "a" }, { index: 1, key: "b" }] };
+  const previews = Promise.all([photoUrl(item, 0), photoUrl(item, 1)]);
+  await advance(29999);
+  assert.deepEqual(requests, [[0, 0]]);
+  await advance(1);
+  assert.deepEqual(await previews, ["blob:photo-0", "blob:photo-1"]);
+  assert.deepEqual(requests, [[0, 0], [30000, 0], [30000, 1]]);
+});
+
+test("the viewer shares an in-flight photo and pruning releases only live URLs", async () => {
+  let complete;
+  const response = new Promise(resolve => { complete = resolve; });
+  const { photoUrl, prunePhotos, requests, advance, created, revoked } = photos(() => response);
+  const item = { id: 1, media: [{ index: 0, type: "photo" }, { index: 1, type: "photo", key: "b" }] };
+  const preview = photoUrl(item, 0);
+  const removed = photoUrl(item, 1);
+  await advance(0);
+  assert.equal(photoUrl(item, 0, true), preview);
+  prunePhotos([{ ...item, media: [item.media[0]] }]);
+  assert.equal(await removed, null);
+  complete("shared");
+  assert.equal(await preview, "blob:shared");
+  await advance(0);
+  assert.deepEqual(requests, [[0, 0]]);
+  assert.deepEqual(created, ["blob:shared"]);
+  prunePhotos([]);
+  await advance(0);
+  assert.deepEqual(revoked, created);
+});

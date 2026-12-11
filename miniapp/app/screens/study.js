@@ -214,11 +214,10 @@ function draftMedia(item, draft, repaint) {
     row.append(make("span", null, "file-icon"), make("span", name, "file-name file-open"), drop);
     return row;
   };
-  let previews = 0;
   const kept = (item?.media ?? []).filter(file => !draft.drop.has(file.index) || draft.drop.get(file.index) !== file.key);
   for (const file of kept) {
     const remove = change(() => draft.drop.set(file.index, file.key));
-    if (file.type === "photo") grid.append(draftThumb(storedPhoto(item, file.index, previews++ < 4), w.addPhoto, remove, () => healPhoto(item, file.index)));
+    if (file.type === "photo") grid.append(draftThumb(storedPhoto(item, file.index), w.addPhoto, remove, () => healPhoto(item, file.index)));
     else grid.append(fileRow(file.name ?? w.files(1), remove));
   }
   for (const entry of draft.files) {
