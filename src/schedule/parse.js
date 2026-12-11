@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { dayKey, parseScheduleDate } from "../dates.js";
 import { isExactGroup, looksLikeGroup, normalizeGroupName } from "../group.js";
 import { buildScheduleTimeline } from "./timeline.js";
-import { mergedStudentRoom, studentTableLine } from "./student-table.js";
+import { mergedStudentRoom, outsideLessonMark, studentTableLine } from "./student-table.js";
 
 function cleanCell(value) {
   return String(value ?? "").replace(/[|¦]/g, "").replace(/\s+/g, " ").trim();
@@ -18,7 +18,9 @@ function parseTableLine(line) {
     subject: cells[3] ?? "",
     room: cells.length === 7 ? cells[4] : merged?.room ?? "",
     teacher: cells.length === 7 ? cells[5] : merged?.teacher ?? "",
-    valid: !cells[0] && !cells.at(-1) && (cells.length === 7 || merged !== null || (cells.length === 5 && !cells[2])),
+    // The 8Са card has no mark notes, so an accepted outside mark is dropped
+    // like a mark in the group column.
+    valid: !cells[0] && (!cells.at(-1) || outsideLessonMark(cells) !== "") && (cells.length === 7 || merged !== null || (cells.length === 5 && !cells[2])),
   };
 }
 

@@ -25,6 +25,16 @@ export function studentTableLine(rows, index) {
   return line.slice(0, split) + "¦" + line.slice(split + 1);
 }
 
+// Only known marks can continue a group. A short label with a missing group
+// number must still fail validation instead of attaching lessons to its neighbor.
+export const lessonMark = label => /^(?:п\/г|лр|лп|пз|кп)$/iu.test(label);
+
+// Accept a known mark past the right border only on a numbered lesson row.
+export function outsideLessonMark(cells) {
+  const number = cells[2];
+  return cells.length === 7 && /^\d{1,2}$/u.test(number) && Number(number) > 0 && lessonMark(cells[6]) ? cells[6] : "";
+}
+
 export function mergedStudentRoom(cells) {
   if (cells.length !== 6 || !/^\d{1,2}$/u.test(cells[2])) return null;
   // With room and subject merged, keep the entire original subject cell.

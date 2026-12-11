@@ -92,3 +92,28 @@ test('a numeric room merged with the teacher is restored in both parsers', () =>
   const { subject, room, teacher } = personal.schedules[0].lessons[1].variants[0];
   assert.deepEqual([subject, room, teacher], ['Физика', '2243', 'Пример А.Б.']);
 });
+
+test('a known mark printed past the right border keeps the lesson in Main and Personal', () => {
+  const marked = pdf('¦    ¦ 2¦ФИЗИКА¦237¦Пример В Г ¦ЛР');
+  const main = parseGroupSchedule(marked, options);
+  assert.deepEqual(main.lessons.map(l => [l.number, l.subject, l.rooms[0]]), [[1, 'МАТЕМАТИКА', '245'], [2, 'ФИЗИКА', '237']]);
+  const personal = parseAllGroupSchedules(marked, options);
+  assert.equal(personal.errors.length, 0);
+  assert.equal(personal.schedules[0].degraded, undefined);
+  const lesson = personal.schedules[0].lessons[1];
+  assert.equal(lesson.variants[0].teacher, 'Пример В.Г.');
+  assert.deepEqual(lesson.notes.map(n => n.text), ['ЛР']);
+  // The same mark in the group column is not duplicated.
+  const both = parseAllGroupSchedules(pdf('¦ ЛР ¦ 2¦ФИЗИКА¦237¦Пример В Г ¦лр'), options);
+  assert.deepEqual(both.schedules[0].lessons[1].notes.map(n => n.text), ['ЛР']);
+  // Any other text past the border, or a mark on an unnumbered row, still fails.
+  for (const line of [
+    '¦    ¦ 2¦ФИЗИКА¦237¦Пример В Г ¦237',
+    '¦    ¦ 2¦ФИЗИКА¦237¦Пример В Г ¦ЛР 2',
+    '¦    ¦  ¦вся группа¦¦¦ЛР',
+    '¦    ¦00¦ФИЗИКА¦237¦Пример В Г ¦ЛР',
+  ]) {
+    assert.throws(() => parseGroupSchedule(pdf(line), options), /Malformed table/, line);
+    assert.equal(parseAllGroupSchedules(pdf(line), options).schedules[0].degraded.reason, 'columns', line);
+  }
+});

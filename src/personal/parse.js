@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { parseScheduleDate, dayKey } from "../dates.js";
 import { buildScheduleTimeline } from "../schedule/timeline.js";
-import { mergedStudentRoom, studentTableLine } from "../schedule/student-table.js";
+import { lessonMark, mergedStudentRoom, outsideLessonMark, studentTableLine } from "../schedule/student-table.js";
 import { groupKey, displayGroup, isGroupLabel, mergeCatalog } from "./catalog.js";
 import { degradedNotice, degradedRowsLimit, degradedRowLength } from "./degraded.js";
 import { compactSchedule, validSchedule } from "./ingest.js";
@@ -11,9 +11,6 @@ const hash = value => createHash("sha256").update(JSON.stringify(value)).digest(
 const border = line => /^[-+L└─┌┐┘┬┴┼]/u.test(line);
 const heading = line => /^(?:РАСПИСАНИЕ|с уч[её]том|ПОНЕДЕЛЬНИК|ВТОРНИК|СРЕД[АУ]|ЧЕТВЕРГ|ПЯТНИЦ[АУ]|СУББОТ[АУ]|ВОСКРЕСЕНЬЕ)/iu.test(line);
 const footer = line => /^Зам\.\s*директора/iu.test(line);
-// Only known marks can continue a group. A short label with a missing group
-// number must still fail validation instead of attaching lessons to its neighbor.
-const lessonMark = label => /^(?:п\/г|лр|лп|пз|кп)$/iu.test(label);
 const noteText = text => /^(?:вся группа|подгрупп[аы]|примечание|\*|для |сбор |занятия |начало )/iu.test(text);
 // A few isolated typos are safe to publish; above this threshold suspect the whole PDF layout.
 const degradedShare = 0.1;
@@ -106,7 +103,8 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     // Short text rows are notes/statuses. A numbered lesson needs its columns.
     const merged = mergedStudentRoom(cells);
     const validColumns = cells.length === 7 || (cells.length === 5 && !cells[2]) || merged;
-    if (!validColumns || cells[0] || cells.at(-1)) {
+    const outsideMark = outsideLessonMark(cells);
+    if (!validColumns || cells[0] || (cells.at(-1) && !outsideMark)) {
       error("columns", "Malformed table columns", ref);
       continue;
     }
@@ -146,6 +144,8 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     }
     lesson.variants.push({ subject, room, teacher, ...ref, continuations: [] });
     if (knownMark) lesson.notes.push({ text: label, ...ref });
+    if (outsideMark && !(knownMark && label.toLowerCase() === outsideMark.toLowerCase()))
+      lesson.notes.push({ text: outsideMark, ...ref });
   }
   if (!tableSeen || !groups.size || !footerSeen) structuralErrors.push({ message: "Incomplete student table envelope" });
   const scheduleSet = bells?.previous && date < bells.effectiveFrom ? bells.previous : bells;
