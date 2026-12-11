@@ -113,9 +113,10 @@ export async function miniAppApi(request, env, route) {
   }
   if (route === "bootstrap") return bootstrap(url.searchParams.get("v") === "1" ? 1 : 0);
   if (route === "ideas") {
-    // A JSON-escaped 300-character suggestion still fits in this bound.
+    // A 500-character answer fits even with four UTF-8 bytes per character.
     const idea = ideaRequest(await readJson(request, 4096));
     if (!idea) return fail(400);
+    if ((idea.op === "reply" || idea.op === "delete") && String(id) !== String(env.ADMIN_USER_ID)) return fail(403);
     return new Response((await personal("miniapp/ideas", idea)).body, { headers: jsonHeaders });
   }
   if (route === "media") {

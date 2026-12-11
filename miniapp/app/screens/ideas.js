@@ -6,7 +6,7 @@ import { api, say } from "../app.js";
 // The idea wall: a short public suggestion, one vote per idea, the most
 // supported on top. The list is read only when this screen opens, never with
 // the timetable, so it costs nothing to people who do not open it.
-const wall = { items: null, owner: false, min: 5, limit: 300, loading: false, failed: false, loadedAt: 0, draft: "", sending: false, voting: new Set() };
+const wall = { items: null, owner: false, min: 5, limit: 300, replyLimit: 500, loading: false, failed: false, loadedAt: 0, draft: "", sending: false, voting: new Set() };
 let listHost = null;
 const length = text => Array.from(text.trim()).length;
 
@@ -15,7 +15,7 @@ const length = text => Array.from(text.trim()).length;
 function take(result, keepOrder = false) {
   if (!result?.ok || !Array.isArray(result.ideas)) return;
   wall.owner = Boolean(result.owner);
-  wall.min = result.min ?? wall.min; wall.limit = result.limit ?? wall.limit;
+  wall.min = result.min ?? wall.min; wall.limit = result.limit ?? wall.limit; wall.replyLimit = result.replyLimit ?? wall.replyLimit;
   if (keepOrder && wall.items) {
     const fresh = new Map(result.ideas.map(idea => [idea.id, idea]));
     const kept = wall.items.filter(idea => fresh.has(idea.id)).map(idea => fresh.get(idea.id));
@@ -99,8 +99,11 @@ function paintList() {
     } else box.append(EmptyState(w.ideasLoading));
     return;
   }
-  const active = wall.items.filter(idea => idea.status !== "done"), done = wall.items.filter(idea => idea.status === "done");
-  box.append(SectionHeader(w.ideasTop), active.length ? Card(...active.map(IdeaRow)) : EmptyState(w.ideasEmpty));
+  // Three parts: new ideas to vote for, what is planned, what is done.
+  const part = status => wall.items.filter(idea => idea.status === status);
+  const open = part("open"), planned = part("planned"), done = part("done");
+  if (open.length || !planned.length) box.append(SectionHeader(w.ideasTop), open.length ? Card(...open.map(IdeaRow)) : EmptyState(w.ideasEmpty));
+  if (planned.length) box.append(SectionHeader(w.ideasPlanned), Card(...planned.map(IdeaRow)));
   if (done.length) box.append(SectionHeader(w.ideasDone), Card(...done.map(IdeaRow)));
 }
 
@@ -108,11 +111,17 @@ function IdeaRow(idea) {
   const w = words(), row = make("div", null, "idea" + (idea.status === "done" ? " done" : ""));
   const body = make("div", null, "idea-body");
   body.append(make("p", idea.text, "idea-text"));
-  const tags = [idea.status === "planned" && w.ideaPlanned, idea.status === "done" && w.ideaDoneTag, idea.mine && w.ideaMine].filter(Boolean);
+  // The section already says planned or done; only "yours" stays a tag.
+  const tags = [idea.mine && w.ideaMine].filter(Boolean);
   if (tags.length) {
     const line = make("div", null, "idea-tags");
     line.append(...tags.map(tag => make("span", tag, "tag")));
     body.append(line);
+  }
+  if (idea.reply) {
+    const reply = make("div", null, "idea-reply");
+    reply.append(make("small", w.ideaReplyLabel), make("p", idea.reply));
+    body.append(reply);
   }
   const side = make("div", null, "idea-side");
   const vote = button(null, "idea-vote" + (idea.voted ? " on" : ""), () => toggleVote(idea));
@@ -159,14 +168,44 @@ function manage(idea) {
       list.append(item);
     };
     if (wall.owner) {
+      option(idea.reply ? w.ideaReplyEdit : w.ideaReply, () => answer(idea));
+      if (idea.reply) option(w.ideaReplyRemove, () => change({ op: "reply", id: idea.id, text: "" }));
       for (const status of ["open", "planned", "done", "hidden"]) {
         if (status !== idea.status) option(w.ideaStatus[status], () => change({ op: "status", id: idea.id, status }));
       }
+      option(w.ideaDelete, async () => {
+        if (await confirmAction(w.ideaDeleteSure, w.remove)) await change({ op: "delete", id: idea.id });
+      });
+      list.lastChild.classList.add("danger");
     } else option(w.ideaRemove, async () => {
       if (await confirmAction(w.ideaRemoveSure, w.remove)) await change({ op: "remove", id: idea.id });
     });
     parent.append(list);
   });
+}
+// The owner's one public answer under an idea; saving again replaces it.
+function answer(idea) {
+  const w = words();
+  // The menu sheet is still sliding away; the answer opens right after it.
+  setTimeout(() => Sheet(w.ideaReply, parent => {
+    parent.append(make("p", idea.text, "sheet-lead idea-quote"));
+    const field = make("textarea");
+    field.maxLength = wall.replyLimit; field.rows = 4;
+    field.value = idea.reply ?? "";
+    field.placeholder = w.ideaReplyPlaceholder;
+    field.setAttribute("aria-label", w.ideaReplyLabel);
+    const save = button(w.ideaReplySave, "primary idea-send", async () => {
+      const text = field.value.trim();
+      if (!text) return;
+      save.disabled = true;
+      try { await send({ op: "reply", id: idea.id, text }); haptic("success"); closeSheet(true); }
+      catch (error) { save.disabled = false; say(error?.status === 404 ? w.ideaGone : w.failed); }
+      finally { paintList(); }
+    });
+    field.oninput = () => { save.disabled = !field.value.trim(); };
+    field.oninput();
+    parent.append(field, save);
+  }), 320);
 }
 async function change(body) {
   try { await send(body); haptic("success"); }

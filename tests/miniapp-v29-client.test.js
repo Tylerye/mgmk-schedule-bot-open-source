@@ -11,9 +11,14 @@ class Element {
     this.style = { setProperty() {} };
     this.classList = { add: value => { this.className = ((this.className ?? "") + " " + value).trim(); }, toggle() {} };
   }
-  append(...children) { this.children.push(...children); }
-  prepend(...children) { this.children.unshift(...children); }
-  replaceChildren(...children) { this.children = children; }
+  append(...children) { this.attach(children); this.children.push(...children); }
+  prepend(...children) { this.attach(children); this.children.unshift(...children); }
+  replaceChildren(...children) { this.attach(children); this.children = children; }
+  attach(children) { for (const child of children) if (child instanceof Element) child.parent = this; }
+  replaceWith(child) {
+    child.parent = this.parent;
+    this.parent.children[this.parent.children.indexOf(this)] = child;
+  }
   setAttribute(name, value) { this[name] = value; }
   addEventListener(name, callback) { this[name] = callback; }
   querySelector(selector) {
@@ -82,11 +87,40 @@ test("published practice uses the same current lesson card and metadata as other
   state.data = { group: { id: "8СА" }, homework: [] };
   state.lang = "ru";
   const view = DayPager([day(date, [event])], { date }, { own: true });
-  assert.deepEqual(view.children, ["day-title", "week-strip", "now", "day-pager"].map(name => byClass(view, name)[0]));
+  assert.deepEqual(view.children, ["day-title", "week-strip", "day-pager"].map(name => byClass(view, name)[0]));
+  // Today's card is the top of today's page, so a swipe carries it away.
+  assert.equal(byClass(view, "day-list")[0].children[0], byClass(view, "now")[0]);
   const active = byClass(view, "active")[0];
   assert.equal(String(active.dataset.lesson), "2");
   assert.match(active.text, /209:1009:55Производственное обучениекаб\. 305 · Иванов И\.И\./u);
   assert.match(byClass(view, "now")[0].text, /Производственное обучение/u);
+});
+
+test("the day swipe previews the new week and restores selection on cancel", t => {
+  t.mock.method(globalThis, "setTimeout", () => {});
+  const saturday = "2026-12-12", monday = "2026-12-14";
+  const cursor = { date: saturday };
+  state.lang = "ru";
+  const view = DayPager([day(saturday), day(monday)], cursor);
+  const selected = () => byClass(view, "day-cell").find(cell => cell["aria-pressed"] === "true").dataset.date;
+  const pointer = x => ({ isPrimary: true, clientX: x, clientY: 100, target: { closest: () => null } });
+  globalThis.innerWidth = 390;
+  try {
+    view.onpointerdown(pointer(200));
+    view.onpointermove(pointer(170));
+    assert.equal(selected(), saturday);
+    view.onpointermove(pointer(100));
+    assert.equal(selected(), monday);
+    assert.match(byClass(view, "day-title")[0].text, /понедельник/iu);
+    assert.equal(cursor.date, saturday);
+    view.onpointercancel();
+    assert.equal(selected(), saturday);
+    view.onpointerdown(pointer(200));
+    view.onpointermove(pointer(100));
+    view.onpointerup();
+    assert.equal(cursor.date, monday);
+    assert.equal(selected(), monday);
+  } finally { delete globalThis.innerWidth; }
 });
 
 test("legal cards split policy lines only and keep the author's Telegram button", () => {

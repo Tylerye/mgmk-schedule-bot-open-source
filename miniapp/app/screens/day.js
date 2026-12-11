@@ -209,12 +209,13 @@ const gapLabel = (length, view) => length <= WINDOW ? words().break : view === "
 
 const sunday = date => noon(date).getUTCDay() === 0;
 const offsetDate = (date, offset) => new Date(noon(date).valueOf() + offset * 86400000).toISOString().slice(0,10);
+const weekOf = date => offsetDate(date, -((noon(date).getUTCDay() + 6) % 7));
 function WeekStrip(date, select, map) {
-  const row = make("div", null, "week-strip"), weekday = noon(date).getUTCDay(), currentDate = today();
-  const monday = offsetDate(date, -(weekday === 0 ? 6 : weekday - 1));
+  const row = make("div", null, "week-strip"), monday = weekOf(date), currentDate = today();
   for (let n = 0; n < 6; n++) {
     const value = offsetDate(monday, n), known = map.get(value);
     const cell = button(null, "day-cell", () => select(value));
+    cell.dataset.date = value;
     cell.setAttribute("aria-pressed", String(value === date));
     cell.append(make("small", format({ weekday: "short" }).format(noon(value)).replace(".", "")), make("b", String(noon(value).getUTCDate())));
     if (value < currentDate) cell.classList.add("past");
@@ -352,6 +353,14 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
   const group = own ? state.data.group.id : null;
   let enter = 0;
   function select(date) { cursor.date = date; draw(); }
+  const turnAt = () => Math.min(65, innerWidth * .16);
+  // Today's card is part of today's page, so it slides away with it.
+  function page(day, changed) {
+    const list = dayList(day, tasks, group, changed, view);
+    const now = own && day.date === today() ? NowCard(day, group, list) : null;
+    if (now) list.prepend(now);
+    return list;
+  }
   function draw() {
     const date = cursor.date ?? defaultDay(days), current = fallback(date);
     // An empty Sunday is not a page to swipe through; it shows only when it is the open day.
@@ -361,12 +370,29 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
       draw();
       shell.querySelector('[data-lesson="' + number + '"]')?.scrollIntoView({block:"nearest"});
     };
-    const pager = make("div", null, "day-pager"), slide = dayList(current, tasks, group, changed, view);
+    const pager = make("div", null, "day-pager"), slide = page(current, changed);
     pager.append(slide);
-    const now = own && date === today() ? NowCard(current, group, slide) : null;
     const hint = own && keys.length > 1 && !swipeKnown() ? SwipeHint() : null;
-    const strip = WeekStrip(date, select, map);
-    shell.replaceChildren(DayHeader(date, heading, current.preliminary), strip, ...(hint ? [hint] : []), ...(now ? [now] : []), pager);
+    let strip = WeekStrip(date, select, map);
+    let header = DayHeader(date, heading, current.preliminary);
+    shell.replaceChildren(header, strip, ...(hint ? [hint] : []), pager);
+    // While the finger is past the turning point, the title and the week strip
+    // already show the day it turns to; back under it, they show this one again.
+    let shown = date;
+    const show = value => {
+      if (value === shown) return;
+      const fresh = DayHeader(value, heading, fallback(value).preliminary);
+      header.replaceWith(fresh); header = fresh;
+      if (weekOf(shown) !== weekOf(value)) {
+        const nextStrip = WeekStrip(value, select, map);
+        strip.replaceWith(nextStrip); strip = nextStrip;
+        weekSwipe(strip, value, keys);
+      } else {
+        for (const cell of strip.querySelectorAll(".day-cell")) cell.setAttribute("aria-pressed", String(cell.dataset.date === value));
+      }
+      shown = value;
+      haptic("select");
+    };
     weekSwipe(strip, date, keys);
     // A new week slides in from the side it was swiped to.
     if (enter && !lowMotion()) {
@@ -398,13 +424,14 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
       if (next !== target) {
         neighbor?.remove(); neighbor = null; target = next;
         if (next) {
-          neighbor = dayList(fallback(next), tasks, group, changed, view); neighbor.classList.add("neighbor"); neighbor.inert = true; pager.append(neighbor);
+          neighbor = page(fallback(next), changed); neighbor.classList.add("neighbor"); neighbor.inert = true; pager.append(neighbor);
           // The pager is as tall as the taller day while both are on screen, so a
           // long day slides in whole instead of being cut and then jumping.
           pager.style.minHeight = Math.max(slide.offsetHeight, neighbor.offsetHeight) + "px";
         }
       }
       touch.dx = next ? dx : 0;
+      show(next && Math.abs(dx) > turnAt() ? next : date);
       if (!next) { slide.style.transform = ""; return; }
       try { if (!shell.hasPointerCapture(e.pointerId)) shell.setPointerCapture(e.pointerId); } catch { /* Released pointer. */ }
       slide.style.transform = "translateX(" + dx + "px)";
@@ -414,7 +441,8 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
       if (!touch) return;
       const dx = touch.dx; touch = null;
       if (!neighbor || !dx) return;
-      const advance = commit && Math.abs(dx) > Math.min(65, innerWidth * .16);
+      const advance = commit && Math.abs(dx) > turnAt();
+      if (!advance) show(date);
       const finish = () => { if (advance) { learnSwipe(); select(target); } else draw(); };
       if (lowMotion()) { finish(); return; }
       finishing = true;
@@ -441,7 +469,6 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
   // of the next or previous week, or its first loaded day. Without a loaded
   // week it only stretches a little and comes back.
   function weekSwipe(strip, date, keys) {
-    const weekOf = value => offsetDate(value, -((noon(value).getUTCDay() + 6) % 7));
     const targetWeek = step => {
       const wanted = offsetDate(date, step * 7), monday = weekOf(wanted);
       if (keys.includes(wanted)) return wanted;

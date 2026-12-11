@@ -212,12 +212,13 @@ textarea:focus { border-color:var(--accent); outline:none }
 
 /* Schedule */
 .week-strip { position:sticky; top:calc(-1 * var(--s2)); z-index:1; display:grid; grid-template-columns:repeat(6,1fr); gap:6px; margin-inline:calc(-1 * var(--s1)); padding:var(--s2) 0; background:var(--bg); touch-action:pan-y }
-.day-cell { display:grid; justify-items:center; gap:2px; min-height:62px; padding:var(--s2) 0; border-radius:16px; font-variant-numeric:tabular-nums; grid-template-rows:auto auto 4px; background:var(--surface) }
-.day-cell small { font-weight:600; text-transform:lowercase }
-.day-cell b { font-size:20px; font-weight:800; line-height:1.1; letter-spacing:-.02em }
+/* The strip has its own warm fill, so it never reads as one more class card */
+.day-cell { display:grid; justify-items:center; gap:2px; min-height:70px; padding:var(--s2) 0; border-radius:18px; font-variant-numeric:tabular-nums; grid-template-rows:auto auto 4px; background:var(--tint,var(--surface)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 16%,transparent) }
+.day-cell small { font-size:13px; font-weight:650; text-transform:lowercase }
+.day-cell b { font-size:23px; font-weight:800; line-height:1.1; letter-spacing:-.02em }
 
 .day-cell.past:not([aria-pressed="true"]),.day-cell.blank:not([aria-pressed="true"]) { opacity:.5 }
-.day-cell[aria-pressed="true"] { background:var(--amber); color:var(--on-accent) }
+.day-cell[aria-pressed="true"] { background:var(--amber); color:var(--on-accent); box-shadow:0 8px 20px -10px var(--now-shadow) }
 .day-cell[aria-pressed="true"] small,.day-cell[aria-pressed="true"] b { color:inherit }
 .day-cell.today::after { content:""; width:4px; height:4px; border-radius:50%; background:currentColor; margin-top:1px }
 .day-cell.today:not([aria-pressed="true"]) { color:var(--link) }
@@ -268,6 +269,7 @@ textarea:focus { border-color:var(--accent); outline:none }
 .day-list { min-height:120px; display:grid; gap:var(--s2); align-content:start }
 .day-list.neighbor { position:absolute; inset:0 0 auto; pointer-events:none }
 .day-list > .banner { margin:0 }
+.day-list > .now { margin-bottom:var(--s1) }
 .lesson,.soft { display:grid; grid-template-columns:52px minmax(0,1fr); gap:var(--s3); padding:var(--s3) var(--s4) var(--s3) var(--s3);
   border:1.5px solid transparent; border-radius:18px; background:var(--surface); box-shadow:var(--shadow) }
 .lesson.active,.soft.active { background:linear-gradient(var(--surface),var(--surface)) padding-box,var(--amber) border-box }
@@ -486,6 +488,8 @@ textarea:focus { border-color:var(--accent); outline:none }
 .now:active { transform:scale(.985) }
 .chip:active,.day-cell:active,.primary:active,.secondary:active,.hw-link:active { transform:scale(.96) }
 .list-row:active,.task-open:active { transform:scale(.99) }
+/* The day under a swiping finger lights up smoothly */
+.day-cell { transition:transform 160ms cubic-bezier(.2,.8,.25,1),background-color 180ms ease,color 180ms ease,box-shadow 180ms ease }
 button:focus:not(:focus-visible) { outline:none }
 #island button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
 /* A mouse gets a hover, a finger does not */
@@ -524,6 +528,12 @@ button:focus:not(:focus-visible) { outline:none }
 .idea-more { display:grid; place-items:center; width:36px; height:40px; color:var(--hint) }
 .idea-more .icon { width:20px; height:20px; fill:currentColor; stroke:none }
 .idea-quote { margin-bottom:var(--s3); overflow-wrap:anywhere }
+/* The developer's answer sits under the idea as a quiet warm quote */
+.idea-reply { margin-top:var(--s2); padding:var(--s2) var(--s3); border-left:3px solid var(--accent); border-radius:4px var(--r-s) var(--r-s) 4px; background:var(--tint,var(--surface)) }
+.idea-reply small { display:block; color:var(--link); font-size:12px; font-weight:750; text-transform:uppercase; letter-spacing:.05em }
+.idea-reply p { margin-top:2px; font-size:15px; line-height:1.35; overflow-wrap:anywhere }
+.sheet-body > .idea-send { margin-top:var(--s3) }
+.options .option.danger strong { color:var(--danger) }
 .idea-entry .idea-entry-icon { flex:none; width:22px; height:22px; color:var(--accent) }
 .idea-notice { position:relative; display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:var(--s2) var(--s3); margin-bottom:var(--s3);
   padding:var(--s3) calc(var(--s4) + 28px) var(--s3) var(--s3); border-radius:18px; background:var(--surface); box-shadow:inset 0 0 0 1.5px var(--accent),var(--shadow) }

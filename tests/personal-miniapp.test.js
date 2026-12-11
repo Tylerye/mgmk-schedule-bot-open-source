@@ -686,6 +686,24 @@ test("workerd idea wall is owner-only behind its flag and keeps one vote per acc
     assert.equal(studentView.owner, false);
     assert.equal((await app("ideas", { op: "remove", id, userId: owner }, student)).status, 404);
     assert.equal((await app("ideas", { op: "status", id, status: "hidden" }, student)).status, 403);
+    for (const body of [{ op: "reply", id, text: "Ответ" }, { op: "delete", id }]) {
+      assert.equal((await app("ideas", { ...body, userId: owner }, student)).status, 403);
+      assert.equal((await personal.fetch("http://local/miniapp/ideas", { method: "POST",
+        headers: { authorization: "Bearer " + shared }, body: JSON.stringify({ ...body, userId: student }) })).status, 403);
+    }
+    const text = "😀".repeat(500);
+    const replied = await app("ideas", { op: "reply", id, text });
+    assert.equal(replied.status, 200);
+    assert.equal((await replied.json()).ideas.find(idea => idea.id === id).reply, text);
+    const cleared = await app("ideas", { op: "reply", id, text: "" });
+    assert.equal(cleared.status, 200);
+    assert.equal(Object.hasOwn((await cleared.json()).ideas.find(idea => idea.id === id), "reply"), false);
+    const votedId = studentView.ideas.find(idea => idea.status === "open").id;
+    assert.equal((await app("ideas", { op: "vote", id: votedId, on: true }, student)).status, 200);
+    const deleted = await app("ideas", { op: "delete", id: votedId });
+    assert.equal(deleted.status, 200);
+    assert.equal((await deleted.json()).ideas.some(idea => idea.id === votedId), false);
+    assert.equal(await db.prepare("SELECT 1 FROM idea_votes WHERE idea_id=?").bind(votedId).first(), null);
     assert.equal((await app("ideas", { op: "list" }, 300)).status, 403);
     await main.fetch("http://local/test/limit");
     assert.equal((await app("ideas", { op: "list" }, student)).status, 429);

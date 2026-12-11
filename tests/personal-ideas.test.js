@@ -5,7 +5,7 @@ import { purgeAccountStatements } from "../src/personal/privacy.js";
 import { personalFixture } from "./helpers/personal-fixture.js";
 
 const fixture = () => personalFixture(["0005_partial_queue_indexes.sql", "0006_partial_diagnostics_indexes.sql",
-  "0007_inbox_uploading_index.sql", "0008_account_privacy.sql", "0009_ideas.sql"]);
+  "0007_inbox_uploading_index.sql", "0008_account_privacy.sql", "0009_ideas.sql", "0010_idea_replies.sql"]);
 const now = Date.parse("2026-12-10T12:00:00Z");
 
 test("idea requests accept only bounded plain text and known operations", () => {
@@ -73,5 +73,40 @@ test("account deletion removes the person's votes from counters and their ideas 
     const view = await ideasView(store, 3, false);
     assert.deepEqual(view.ideas.map(({ id, votes, voted }) => ({ id, votes, voted })), [{ id: second, votes: 1, voted: true }]);
     assert.equal((await store.first("SELECT COUNT(*) n FROM idea_votes WHERE idea_id=? OR user_id=1", first)).n, 0);
+  } finally { close(); }
+});
+
+test("the owner answers an idea once, can change or take back the answer, and deletes for good", async () => {
+  const { store, close } = await fixture();
+  try {
+    await store.run("INSERT INTO users(user_id,group_id) VALUES(1,'A'),(2,'A'),(9,'A')");
+    assert.equal(await changeIdea(store, 1, { op: "add", text: "Темная тема" }, now, false), "ok");
+    const { id } = await store.first("SELECT id FROM ideas");
+    assert.equal(await changeIdea(store, 2, { op: "vote", id, on: true }, now, false), "ok");
+
+    assert.deepEqual(ideaRequest({ op: "reply", id, text: "  Сделаю\nв V2.2 " }), { op: "reply", id, text: "Сделаю в V2.2" });
+    assert.deepEqual(ideaRequest({ op: "reply", id, text: "" }), { op: "reply", id, text: null });
+    assert.equal(ideaRequest({ op: "reply", id, text: "я".repeat(501) }), null);
+    assert.equal(ideaRequest({ op: "reply", id, text: "   " }), null);
+    assert.deepEqual(ideaRequest({ op: "delete", id: String(id) }), { op: "delete", id });
+
+    // Only the owner answers and deletes.
+    assert.equal(await changeIdea(store, 1, { op: "reply", id, text: "Мой ответ" }, now, false), 403);
+    assert.equal(await changeIdea(store, 1, { op: "delete", id }, now, false), 403);
+
+    assert.equal(await changeIdea(store, 9, { op: "reply", id, text: "Сделаю в V2.2" }, now, true), "ok");
+    assert.equal(await changeIdea(store, 9, { op: "reply", id, text: "Уже в работе" }, now, true), "ok");
+    const seen = await ideasView(store, 2, false);
+    assert.equal(seen.ideas[0].reply, "Уже в работе");
+    assert.equal(Object.hasOwn(seen, "replyLimit"), false);
+    assert.equal((await ideasView(store, 9, true)).replyLimit, 500);
+    assert.equal(await changeIdea(store, 9, { op: "reply", id, text: null }, now, true), "ok");
+    assert.equal(Object.hasOwn((await ideasView(store, 2, false)).ideas[0], "reply"), false);
+
+    assert.equal(await changeIdea(store, 9, { op: "delete", id }, now, true), "ok");
+    assert.equal(await store.first("SELECT 1 FROM ideas WHERE id=?", id), null);
+    assert.equal(await store.first("SELECT 1 FROM idea_votes WHERE idea_id=?", id), null);
+    assert.equal(await changeIdea(store, 9, { op: "delete", id }, now, true), 404);
+    assert.equal(await changeIdea(store, 9, { op: "reply", id, text: "Поздно" }, now, true), 404);
   } finally { close(); }
 });

@@ -3,8 +3,10 @@ import { itemIdValid } from "./miniapp-actions.js";
 
 // The idea wall: anyone with the Mini App can post a short suggestion and give
 // one vote to each idea. Other people see only the text and the votes, never
-// the author. The owner marks ideas as planned, done or hidden.
+// the author. The owner marks ideas as planned, done or hidden, answers an
+// idea once (the answer can be changed or taken back) and can delete it.
 export const ideaTextLimit = 300;
+export const ideaReplyLimit = 500;
 export const ideaMinLength = 5;
 export const ideaDailyLimit = 3;
 const DAY = 86_400_000;
@@ -16,12 +18,12 @@ export const ideasAllowed = (value, id, ownerId) => miniAppAllowed(miniAppMode(v
 
 // One line of plain text: control characters and runs of spaces become one
 // space. The client renders it with textContent, so markup stays text.
-export function cleanIdea(text) {
-  if (typeof text !== "string" || text.length > ideaTextLimit * 4) return null;
+export function cleanIdea(text, min = ideaMinLength, limit = ideaTextLimit) {
+  if (typeof text !== "string" || text.length > limit * 4) return null;
   const clean = text.toWellFormed().normalize("NFC").replace(/[\u200B\uFEFF\p{Bidi_Control}]/gu, "")
     .replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
   const length = Array.from(clean).length;
-  return length >= ideaMinLength && length <= ideaTextLimit ? clean : null;
+  return length >= min && length <= limit ? clean : null;
 }
 
 export function ideaRequest(input) {
@@ -34,12 +36,18 @@ export function ideaRequest(input) {
   if (!itemIdValid(input?.id)) return null;
   const id = Number(input.id);
   if (op === "vote") return typeof input.on === "boolean" ? { op, id, on: input.on } : null;
-  if (op === "remove") return { op, id };
+  if (op === "remove" || op === "delete") return { op, id };
+  // An empty answer takes the answer back.
+  if (op === "reply") {
+    if (input.text === "" || input.text === null) return { op, id, text: null };
+    const text = cleanIdea(input.text, 1, ideaReplyLimit);
+    return text ? { op, id, text } : null;
+  }
   if (op === "status") return statuses.includes(input.status) ? { op, id, status: input.status } : null;
   return null;
 }
 
-const listSql = "SELECT i.id,i.text,i.status,i.votes,i.user_id=? AS mine,"
+const listSql = "SELECT i.id,i.text,i.status,i.votes,i.reply,i.user_id=? AS mine,"
   + "EXISTS(SELECT 1 FROM idea_votes v WHERE v.idea_id=i.id AND v.user_id=?) AS voted FROM ideas i WHERE ";
 export const ideaListStatements = userId => [
   [listSql + "i.status IN ('open','planned') ORDER BY i.votes DESC,i.id DESC LIMIT " + activePage, userId, userId],
@@ -49,8 +57,8 @@ export const ideaListStatements = userId => [
 export async function ideasView(store, userId, owner) {
   const [active, done] = await Promise.all(ideaListStatements(userId).map(statement => store.all(...statement)));
   const view = row => ({ id: row.id, text: row.text, status: row.status, votes: Math.max(0, row.votes),
-    mine: Boolean(row.mine), voted: Boolean(row.voted) });
-  return { ok: true, owner, limit: ideaTextLimit, min: ideaMinLength, ideas: [...active, ...done].map(view) };
+    mine: Boolean(row.mine), voted: Boolean(row.voted), ...(row.reply && { reply: row.reply }) });
+  return { ok: true, owner, limit: ideaTextLimit, min: ideaMinLength, ...(owner && { replyLimit: ideaReplyLimit }), ideas: [...active, ...done].map(view) };
 }
 
 // Writes return "ok" or the HTTP status the Mini App understands:
@@ -92,6 +100,20 @@ export async function changeIdea(store, userId, request, now, owner) {
     if (!owner) return 403;
     const changed = await store.run("UPDATE ideas SET status=? WHERE id=? AND status<>?", request.status, request.id, request.status);
     return changed.meta?.changes ? "ok" : 409;
+  }
+  if (request.op === "reply") {
+    if (!owner) return 403;
+    const changed = await store.run("UPDATE ideas SET reply=? WHERE id=?", request.text, request.id);
+    return changed.meta?.changes ? "ok" : 404;
+  }
+  // Only the owner deletes for good: the idea and the votes given to it.
+  if (request.op === "delete") {
+    if (!owner) return 403;
+    const [, idea] = await store.batch([
+      ["DELETE FROM idea_votes WHERE idea_id=?", request.id],
+      ["DELETE FROM ideas WHERE id=?", request.id],
+    ]);
+    return idea.meta?.changes ? "ok" : 404;
   }
   return 400;
 }

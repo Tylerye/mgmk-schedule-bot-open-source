@@ -11,7 +11,7 @@ import { personalFixture } from "./helpers/personal-fixture.js";
 const DAY = 86_400_000;
 const fixture = () => personalFixture([
   "0005_partial_queue_indexes.sql", "0006_partial_diagnostics_indexes.sql",
-  "0007_inbox_uploading_index.sql", "0008_account_privacy.sql", "0009_ideas.sql",
+  "0007_inbox_uploading_index.sql", "0008_account_privacy.sql", "0009_ideas.sql", "0010_idea_replies.sql",
 ]);
 
 test("Mini App opens use the Minsk day, bounded keys, and survive midnight request reordering", async () => {

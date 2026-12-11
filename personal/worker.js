@@ -305,7 +305,7 @@ export default {
         return json({ ok: true, ...result });
       }
       if (path === "/miniapp/ideas") {
-        const input = await readJson(request, 2048);
+        const input = await readJson(request, 4096);
         const { userId } = input;
         if (!miniAppAllowed(miniAppMode(env.PERSONAL_MINIAPP), userId, env.ADMIN_USER_ID) || !pilotAllowed(env, userId)
           || !ideasAllowed(env.PERSONAL_IDEAS, userId, env.ADMIN_USER_ID)) return json({ ok: false }, 404);
@@ -314,6 +314,7 @@ export default {
         const idea = ideaRequest(input);
         if (!idea) return json({ ok: false }, 400);
         const owner = String(userId) === String(env.ADMIN_USER_ID);
+        if ((idea.op === "reply" || idea.op === "delete") && !owner) return json({ ok: false }, 403);
         if (idea.op !== "list") {
           if (paused) return json({ ok: false }, 503);
           // A write is charged to the button lane, like any other tap.

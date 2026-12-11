@@ -41,7 +41,7 @@ function dayView(date, calendar, lang) {
     ...(schedule?.degraded && /^https:\/\//iu.test(schedule.source?.url ?? "") && { pdfUrl: schedule.source.url }) };
 }
 
-function boundedJson(result, today) {
+function boundedJson(result, today, neighborStart) {
   const encode = () => JSON.stringify(result);
   const fits = json => utf8.encode(json).byteLength <= maxBytes;
   let json = encode();
@@ -57,7 +57,12 @@ function boundedJson(result, today) {
   json = encode();
   while (!fits(json)) {
     const days = result.week.days;
-    const index = days.findLastIndex(day => day.date !== today && (day.events.length || day.notes?.length || day.degraded?.rows.length));
+    const full = day => day.date !== today && (day.events.length || day.notes?.length || day.degraded?.rows.length);
+    // The last day goes first (the next week); the week before goes before
+    // the far days of the current one.
+    const earlier = neighborStart ? days.findLastIndex(day => full(day) && day.date < neighborStart) : -1;
+    const later = days.findLastIndex(full);
+    const index = later >= 0 && days[later].date > result.week.to ? later : earlier >= 0 ? earlier : later;
     if (index >= 0) {
       const day = days[index];
       days[index] = { ...day, events: [], notes: undefined, ...(day.degraded && { degraded: { reason: day.degraded.reason, rows: [] } }) };
@@ -97,6 +102,10 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false)
   // already passed this week stay reachable by swiping back.
   const thisMonday = addDays(today, -((new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7));
   let from = thisMonday < range.start ? thisMonday : range.start;
+  // The Mini App also swipes to the week before and the week after, as soon as
+  // a day of that week is published (the college often sends Monday on Friday).
+  const lastMonday = addDays(from, -7), nextMonday = addDays(range.start, 7);
+  if (v1) from = lastMonday;
   const nextSearchEnd = addDays(today, 7);
   let through = range.end > nextSearchEnd ? range.end : nextSearchEnd;
   const anchor = earliestHomework(groupState.items, user.group_id, now);
@@ -111,6 +120,10 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false)
   };
   const days = Array.from({ length: 6 }, (_, index) => dayView(addDays(range.start, index), calendar, lang));
   if (thisMonday < range.start) days.push(...Array.from({ length: 6 }, (_, index) => dayView(addDays(thisMonday, index), calendar, lang)));
+  if (v1) for (const monday of [lastMonday, nextMonday]) {
+    const week = Array.from({ length: 6 }, (_, index) => addDays(monday, index));
+    if (week.some(date => calendar.published.has(date))) days.push(...week.map(date => dayView(date, calendar, lang)));
+  }
   if (!days.some(day => day.date === today)) days.push(dayView(today, calendar, lang));
   if (!days.some(day => day.date >= today && day.events.some(event => event.type === "lesson"))) {
     for (let date = addDays(range.end > today ? range.end : today, 1); date <= through && date <= nextSearchEnd; date = addDays(date, 1)) {
@@ -119,6 +132,7 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false)
     }
   }
   days.sort((a, b) => a.date.localeCompare(b.date));
+  for (let index = days.length - 1; index > 0; index--) if (days[index].date === days[index - 1].date) days.splice(index, 1);
   const normalized = normalizeHomework(groupState, user, calendar, now);
   const projected = projectHomework(normalized, user, calendar).items;
   const homework = (await Promise.all(projected.map(async item => ({
@@ -135,5 +149,5 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false)
       autoPin: Boolean(user.auto_pin), afterLesson: state.afterLesson ?? "keep", language: lang },
     subjects: listSubjects(calendar).map(({ key, label }) => ({ key, label, dates: datesFor(key) })), mediaLimits: homeworkMediaLimits }),
     group: { id: user.group_id, label: displayGroup(data.schedules[0]?.displayGroup ?? data.plan?.label ?? user.group_id) },
-    week: { from: range.start, to: range.end, days }, homework }, today);
+    week: { from: range.start, to: range.end, days }, homework }, today, v1 ? thisMonday : null);
 }
