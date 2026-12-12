@@ -9,8 +9,8 @@ const env = { PERSONAL_HOMEWORK_REMINDERS: "owner", ADMIN_USER_ID: "100", PERSON
   MINIAPP_URL: "https://example.invalid/app/" };
 const task = { id: 1, date: "2026-12-15", group: "1A", subject: "Физика", text: "§ 2" };
 
-test("only the 19:00 Minsk Cron starts a homework pass", async () => {
-  for (const [minute, expected] of [[-1,0],[0,1],[1,0],[60,0]]) {
+test("each Cron from 19:00 through 19:29 Minsk starts a homework pass", async () => {
+  for (const [minute, expected] of [[-1,0],[0,1],[1,1],[5,1],[29,1],[30,0],[59,0],[60,0]]) {
     const pending = [], paths = [];
     const SELF = { async fetch(url) { paths.push(new URL(url).pathname); return Response.json({}); } };
     await worker.scheduled({ scheduledTime: now.getTime() + minute * 60000 }, { ...env, SELF },
@@ -88,6 +88,46 @@ test("concurrent passes serialize, even when two readers saw an empty receipt", 
   const { send, calls } = await setup(t);
   await Promise.all([send(), send()]);
   assert.equal(calls.length, 1);
+});
+
+const at = minute => new Date(now.getTime() + minute * 60000);
+
+test("a missed reminder is sent at 19:05 and later passes do not redeliver it", async t => {
+  const { candidates, store, client, calls, changes } = await setup(t);
+  await reminders.sendReminder(store, client, env, 100, at(5));
+  assert.equal(calls.length, 1);
+  const after = changes();
+  for (const minute of [6, 29]) {
+    assert.deepEqual(await candidates(env, at(minute)), []);
+    await reminders.sendReminder(store, client, env, 100, at(minute));
+  }
+  assert.equal(calls.length, 1);
+  assert.equal(changes(), after);
+});
+
+test("19:29 is eligible but a pass crossing 19:30 cannot send, even without a receipt", async t => {
+  const { store, client, calls, candidates, changes } = await setup(t);
+  const last = new Date("2026-12-14T16:29:59.999Z");
+  const end = new Date(last.getTime() + 1);
+  assert.deepEqual(await candidates(env, last), [100]);
+  await reminders.sendReminder(store, client, env, 100, last, () => end.getTime());
+  const before = changes();
+  for (const time of [end, at(31), at(59), at(60)]) {
+    assert.deepEqual(await candidates(env, time), []);
+    await reminders.sendReminder(store, client, env, 100, time);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(changes(), before);
+});
+
+test("an existing operation always excludes the recipient on later ticks", async t => {
+  const { candidates, sqlite } = await setup(t);
+  for (const status of ["started","uncertain","succeeded","failed","retry"]) {
+    sqlite.prepare("INSERT OR REPLACE INTO operations(id,user_id,method,status,started_at) VALUES(?,100,'sendMessage',?,?)")
+      .run("100:homework-reminder:2026-12-15", status, now.getTime());
+    assert.deepEqual(await candidates(), [], status);
+    assert.deepEqual(await candidates(env, at(5)), [], status);
+  }
 });
 
 test("an ambiguous reminder is never sent twice", async t => {

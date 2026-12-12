@@ -4,10 +4,10 @@ import { plannedDay } from "./week.js";
 import { miniAppAllowed, miniAppMenuUrl } from "./miniapp-access.js";
 import { telegramOperation } from "./delivery.js";
 
-// Minsk is UTC+3. Cron is the only producer. Do not catch up at night.
+// Minsk is UTC+3. Each minute in [19:00, 19:30) can pick up a missed pass.
 export function reminderTime(env, now) {
   return ["owner", "all"].includes(env.PERSONAL_HOMEWORK_REMINDERS)
-    && env.PERSONAL_DELIVERY_ENABLED !== "false" && now.getUTCHours() === 16 && now.getUTCMinutes() === 0;
+    && env.PERSONAL_DELIVERY_ENABLED !== "false" && now.getUTCHours() === 16 && now.getUTCMinutes() < 30;
 }
 export function reminderAllowed(env, id) {
   return miniAppAllowed(env.PERSONAL_HOMEWORK_REMINDERS, id, env.ADMIN_USER_ID) && Boolean(miniAppMenuUrl(env, id));
@@ -28,7 +28,7 @@ function eligible(env, date, id, details = false) {
     + " AND coalesce(i.value->>'done',0)=0 AND coalesce(i.value->>'$.relative.from',i.value->>'date') BETWEEN ? AND ?)"
     + (env.PERSONAL_PRIVACY_V28 === "true" ? " AND NOT EXISTS(SELECT 1 FROM privacy_accounts a WHERE a.user_id=u.user_id AND a.deleting=1)" : "")
     + " AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=u.user_id AND status='pending')"
-    + " AND NOT EXISTS(SELECT 1 FROM operations WHERE id=u.user_id||':'||? AND status<>'retry')",
+    + " AND NOT EXISTS(SELECT 1 FROM operations WHERE id=u.user_id||':'||?)",
   ...(id ? ["homework:" + id] : []), lower, date, key(date)];
 }
 

@@ -600,20 +600,28 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   await idle();
   await personal.fetch("http://local/test/delivery?enabled=true");
   await db.exec("UPDATE users SET sound=1 WHERE user_id=100");
+  await setTime("19:05");
   const start = await writes();
   await tick();
   const sent = await writes();
+  assert.equal(traffic.filter(method => method === "sendMessage").length, 1);
+  const repeat = await meters(personal);
+  await setTime("19:29");
   await tick();
-  assert.equal(await writes(), sent);
+  const end = await meters(personal);
+  console.log("Reminder window D1 repeat", { reads: end.reads - repeat.reads, writes: end.writes - repeat.writes });
+  assert.equal(end.writes, sent);
   assert.equal(traffic.filter(method => method === "sendMessage").length, 1);
   assert.match(uploadMode.reminder.text, /Напоминание о ДЗ на понедельник.*07\.12[\s\S]*Математика[\s\S]*A &lt; B &amp; C/u);
   assert.equal(uploadMode.reminder.disable_notification, false);
   assert.equal(uploadMode.reminder.reply_markup.inline_keyboard[0][0].web_app.url, appUrl + "?homework=" + tomorrow);
   console.log("Reminder D1 writes", { enable: enabled - disabled, disable: disabled - initial, send: sent - start });
   assert.ok(sent - start > 0 && sent - start <= 16);
-  await setTime("20:00");
-  await tick();
-  assert.equal(await writes(), sent);
+  for (const time of ["19:30", "20:00"]) {
+    await setTime(time);
+    await tick();
+    assert.deepEqual(await meters(personal), end);
+  }
 }
 
 async function instrumented(entry) {
