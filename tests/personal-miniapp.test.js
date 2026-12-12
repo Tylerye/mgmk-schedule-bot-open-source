@@ -555,15 +555,75 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
     if (!await db.prepare("SELECT 1 FROM inbox WHERE status='pending'").first()) break;
   }
   assert.equal((await ok(await api("bootstrap?v=1", {}))).settings.changes, true);
+
+  const preference = async on => ok(await action("remind:" + (on ? "on" : "off")));
+  const tomorrow = "2026-12-07";
+  const task = { ...seed, date: tomorrow, text: "A < B & C", done: false };
+  const setTime = time => personal.fetch("http://local/test/time?at=" + Date.parse("2026-12-06T" + time + ":00+03:00"));
+  const tick = async () => ok(await personal.fetch("http://local/tick/homework", {
+    method: "POST", headers: { authorization: "Bearer " + shared },
+  }));
+  const idle = async () => {
+    const start = await writes();
+    await tick();
+    assert.equal(await writes(), start);
+    assert.ok(!traffic.includes("sendMessage"));
+  };
+  await reset({ items: [task] });
+  assert.equal((await ok(await api("bootstrap?v=1", {}))).settings.remind, true);
+  assert.equal((await ok(await api("bootstrap?v=1", {}, 200))).settings.remind, undefined);
+  assert.equal((await api("action", { action: "remind:on", requestId: "hidden_reminder" }, 200)).status, 403);
+  const initial = await writes();
+  assert.equal((await preference(false)).settings.remind, false);
+  const disabled = await writes();
+  await setTime("19:00");
+  await idle();
+  await setTime("18:59");
+  assert.equal((await preference(true)).settings.remind, true);
+  const enabled = await writes();
+  await idle();
+  await setTime("19:00");
+  for (const items of [[], [{ ...task, done: true }], [{ ...task, date: null }], [{ ...task, date: "2026-12-08" }]]) {
+    await reset({ items });
+    await idle();
+  }
+  // Monday's published lessons move this subject to Tuesday per the weekly plan.
+  await reset({ items: [{ ...task, subject: "PLAN ONLY" }] });
+  await idle();
+  await reset({ items: [task] });
+  for (const change of ["paused=1", "blocked=1", "group_id='OTHER'"]) {
+    await db.exec("UPDATE users SET " + change + " WHERE user_id=100");
+    await idle();
+    await db.prepare("UPDATE users SET paused=0,blocked=0,group_id=? WHERE user_id=100").bind(group).run();
+  }
+  await personal.fetch("http://local/test/delivery?enabled=false");
+  await idle();
+  await personal.fetch("http://local/test/delivery?enabled=true");
+  await db.exec("UPDATE users SET sound=1 WHERE user_id=100");
+  const start = await writes();
+  await tick();
+  const sent = await writes();
+  await tick();
+  assert.equal(await writes(), sent);
+  assert.equal(traffic.filter(method => method === "sendMessage").length, 1);
+  assert.match(uploadMode.reminder.text, /Напоминание о ДЗ на понедельник.*07\.12[\s\S]*Математика[\s\S]*A &lt; B &amp; C/u);
+  assert.equal(uploadMode.reminder.disable_notification, false);
+  assert.equal(uploadMode.reminder.reply_markup.inline_keyboard[0][0].web_app.url, appUrl + "?homework=" + tomorrow);
+  console.log("Reminder D1 writes", { enable: enabled - disabled, disable: disabled - initial, send: sent - start });
+  assert.ok(sent - start > 0 && sent - start <= 16);
+  await setTime("20:00");
+  await tick();
+  assert.equal(await writes(), sent);
 }
 
 async function instrumented(entry) {
   const contents = `
     import worker from './${entry}';
     const RealDate = Date;
+    let instant = ${now};
     globalThis.Date = class extends RealDate {
-      constructor(...args) { super(...(args.length ? args : [${now}])); }
-      static now() { return ${now}; }
+      constructor(...args) { super(...(args.length ? args : [instant])); }
+      static now() { return instant; }
     };
     const count = { sql: 0, reads: 0, writes: 0 };
     let mode = "owner", limited = false, ideasMode, delivery;
@@ -588,6 +648,7 @@ async function instrumented(entry) {
     });
     export default { fetch(request, env, ctx) {
       const path = new URL(request.url).pathname;
+      if (path === "/test/time") { instant = Number(new URL(request.url).searchParams.get("at")); return new Response(); }
       if (path === "/test/meters") return Response.json(count);
       if (path === "/test/delivery") { delivery = new URL(request.url).searchParams.get("enabled"); return new Response(); }
       if (path === "/test/mode") { mode = new URL(request.url).searchParams.get("mode"); return new Response(); }
@@ -609,11 +670,15 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
   const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
-    PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_MEDIA: "all" };
+    PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_MEDIA: "all", PERSONAL_HOMEWORK_REMINDERS: "owner" };
   const traffic = [], uploadMode = { value: "success" };
   async function telegram(request) {
     const method = new URL(request.url).pathname.split("/").at(-1);
     traffic.push(method);
+    if (method === "sendMessage") {
+      uploadMode.reminder = await request.json();
+      return Response.json({ ok: true, result: { message_id: 731 } });
+    }
     if (method === "getFile") {
       const id = new URLSearchParams(await request.text()).get("file_id");
       return Response.json({ ok: true, result: { file_path: id === "private_thumb" ? "photos/tiny.jpg" : "photos/test.jpg" } });
@@ -633,7 +698,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
   }
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...base, name: "main", script: mainScript, bindings, outboundService: telegram, d1Databases: { DB: "legacy" }, serviceBindings: { PERSONAL: "personal" } },
-    { ...base, name: "personal", script: personalScript, bindings, d1Databases: { DB: "personal" }, serviceBindings: { SELF: "personal" } },
+    { ...base, name: "personal", script: personalScript, bindings, outboundService: telegram, d1Databases: { DB: "personal" }, serviceBindings: { SELF: "personal" } },
   ] }));
   try {
     const [main, personal] = await Promise.all([mf.getWorker("main"), mf.getWorker("personal")]);

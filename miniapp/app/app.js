@@ -1,7 +1,7 @@
 import { state, initData, webApp, words, haptic, today, untilNextMinute, lessonsOf } from "./model.js";
 import { startNav, showShell, hasOverlay, redraw, currentTab, invalidateRoot, push, switchTab } from "./nav.js";
 import { schedule, followNewDay } from "./screens/schedule.js";
-import { study } from "./screens/study.js";
+import { study, openHomeworkDay } from "./screens/study.js";
 import { find, clearDirectory } from "./screens/find.js";
 import { profile, renderLegal } from "./screens/profile.js";
 import { ideasScreen } from "./screens/ideas.js";
@@ -37,6 +37,10 @@ const page = new URLSearchParams(location.search);
 const policyOnly = page.get("policy") === "1";
 let openIdeasOnBootstrap = !policyOnly && page.get("open") === "ideas";
 let openIdeasAfterRender = false;
+const linkedDate = page.get("homework");
+let homeworkLink = !policyOnly && /^\d{4}-\d{2}-\d{2}$/u.test(linkedDate)
+  && Number.isFinite(Date.parse(linkedDate)) && new Date(linkedDate).toISOString().slice(0,10) === linkedDate ? linkedDate : null;
+let homeworkAfterRender;
 export const requestId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 export function accept(result) {
   if (result?.status !== "ready") throw Object.assign(new Error("status"), { result });
@@ -79,7 +83,11 @@ export function render() {
   const all = renderedData !== state.data;
   const changed = all || renderedPending !== state.pending || renderedFlash !== state.flash;
   showShell(Boolean(state.data), {all, sheet:changed, paint:changed});
-  if (openIdeasAfterRender) {
+  if (homeworkAfterRender) {
+    const date = homeworkAfterRender;
+    homeworkAfterRender = null;
+    switchTab("study", { root: true, then: () => openHomeworkDay(date) });
+  } else if (openIdeasAfterRender) {
     openIdeasAfterRender = false;
     switchTab("profile", { root: true, then: () => push(ideasScreen) });
   }
@@ -303,7 +311,9 @@ async function clearAccountCache() {
 function applyBootstrap(result) {
   if (result.status === "ready") {
     accept(result); notice = null;
-    openIdeasAfterRender = openIdeasOnBootstrap && Boolean(state.data.ideas);
+    homeworkAfterRender = typeof result.settings?.remind === "boolean" ? homeworkLink : null;
+    homeworkLink = null;
+    openIdeasAfterRender = !homeworkAfterRender && openIdeasOnBootstrap && Boolean(state.data.ideas);
     openIdeasOnBootstrap = false;
   } else {
     state.data = null; discardCache(); notice = result.status;

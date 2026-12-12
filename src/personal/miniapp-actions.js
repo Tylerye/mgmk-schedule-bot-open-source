@@ -16,7 +16,7 @@ export function appAction(body, allowMedia = false) {
   }
   if (action === "hw:media" && allowMedia && itemIdValid(body.id) && validHomeworkMedia({ media: body.media, caption: "" }))
     return { action, id: Number(body.id), media: body.media };
-  return /^(?:toggle:(?:sound|changes|auto_pin|pin|paused)|lang:(?:ru|en)|group:\d{1,3}[\p{L}]{1,6}|hw:after:(?:keep|done|delete|settings)|hw:(?:done|reopen|remove|removemedia|clearmedia):[1-9]\d{0,15}|hw:dropmedia:[1-9]\d{0,15}:(?:0|[1-9]\d?):[a-f0-9]{24}|hw:(?:move|date):[1-9]\d{0,15}:\d{4}-\d{2}-\d{2})$/u.test(action) ? { action } : null;
+  return /^(?:remind:(?:on|off)|toggle:(?:sound|changes|auto_pin|pin|paused)|lang:(?:ru|en)|group:\d{1,3}[\p{L}]{1,6}|hw:after:(?:keep|done|delete|settings)|hw:(?:done|reopen|remove|removemedia|clearmedia):[1-9]\d{0,15}|hw:dropmedia:[1-9]\d{0,15}:(?:0|[1-9]\d?):[a-f0-9]{24}|hw:(?:move|date):[1-9]\d{0,15}:\d{4}-\d{2}-\d{2})$/u.test(action) ? { action } : null;
 }
 
 export async function appUpdateId(userId, requestId) {

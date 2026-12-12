@@ -209,7 +209,10 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     if (!app && !action.startsWith("hw:showmedia:")) jobs.push(supersedeNavigation);
     if (action === "start" || (action === "app" && !miniAppUrl)) action = user.group_id ? "menu" : "language";
     if ((action === "menu" || update.action === "start") && user.has_homework) jobs.push(discardHomeworkDraft(user.user_id));
-    if (action === "hw" || action.startsWith("hw:")) {
+    if (app && (action === "remind:on" || action === "remind:off")) {
+      const state = await readHomework(store, user.user_id);
+      jobs.push(store.settingStatement("homework:" + user.user_id, { ...state, remind: action === "remind:on" }));
+    } else if (action === "hw" || action.startsWith("hw:")) {
       const refreshDates = new Set();
       const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates, homeworkMedia);
       if (app && view.invalid) { await reject(); return; }

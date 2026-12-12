@@ -1,3 +1,4 @@
+import { reminderAllowed, reminderTime, reminderCandidates, sendReminder } from "../src/personal/homework-reminder.js";
 import { bearerMatches } from "../src/secret-compare.js";
 import { deliveryInboxPriority, PersonalStore } from "../src/personal/store.js";
 import { admittedUpdate, earlierScreenReply, enqueuePersonalUpdate, enqueueStatement, isInlineNavigation, isScheduleTap, processPersonalInbox, screenHandoffMs } from "../src/personal/inbox.js";
@@ -323,6 +324,31 @@ export default {
         const result = await accountPrivacy(store, userId, { now: now.getTime(), channel, entry, accept, legacy: legacy || Boolean(user) });
         return json({ ...result, lang });
       }
+      if (path === "/tick/homework") {
+        const ids = await reminderCandidates(store, env, now);
+        const retry = [];
+        const attempt = async id => {
+          try { return (await internal(env, "/tick/homework/" + id)).retry; }
+          catch { console.warn(JSON.stringify({ event: "personal_homework_recipient_error" })); }
+        };
+        for (const id of ids) {
+          if (!reminderTime(env, new Date())) break;
+          if (pilotAllowed(env, id) && await attempt(id)) retry.push(id);
+        }
+        // Short contention with a command or a Telegram slot. Never retry an
+        // ambiguous send. The recipient endpoint also checks the wall clock.
+        if (retry.length) {
+          await wait(1500);
+          for (const id of retry) await attempt(id);
+        }
+        return json({ ok: true });
+      }
+      if (/^\/tick\/homework\/\d+$/u.test(path)) {
+        const id = Number(path.split("/").at(-1));
+        const retry = pilotAllowed(env, id) && await sendReminder(store,
+          new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), env, id, now, Date.now);
+        return json({ ok: true, retry });
+      }
       if (path === "/tick/privacy" && env.PERSONAL_PRIVACY_V28 === "true") {
         const pending = await store.first("SELECT user_id FROM privacy_accounts WHERE deleting=1 ORDER BY user_id LIMIT 1");
         if (!pending) return json({ ok: true, idle: true });
@@ -445,12 +471,13 @@ export default {
           return json({ caption, reservationId });
         }
         return new Response(await miniAppView(store, userId, now, input.v === 1,
-          input.countOpen === true && String(userId) !== String(env.ADMIN_USER_ID)),
+          input.countOpen === true && String(userId) !== String(env.ADMIN_USER_ID), reminderAllowed(env, userId)),
           { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
       }
       const update = path === "/inbox" ? await readJson(request, 8192) : null;
       const app = update?.source === "miniapp";
       if (app && (!miniAppAllowed(miniAppMode(env.PERSONAL_MINIAPP), update.userId, env.ADMIN_USER_ID)
+        || (typeof update.action === "string" && update.action.startsWith("remind:") && !reminderAllowed(env, update.userId))
         || paused)) return json({ ok: false }, 403);
       if (path === "/inbox" && (!Number.isSafeInteger(update.update_id) || (app ? update.update_id >= 0 : update.update_id < 0)
         || !Number.isSafeInteger(update.userId) || update.userId <= 0 || !pilotAllowed(env, update.userId)
@@ -748,6 +775,10 @@ export default {
         console.warn(JSON.stringify({ event: "personal_retention_lane_error" }));
       }));
     if (!backgroundPolicy(tick).run) return;
+    if (reminderTime(env, tick))
+      context.waitUntil(internal(env, "/tick/homework").catch(() => {
+        console.warn(JSON.stringify({ event: "personal_homework_reminder_error" }));
+      }));
     // A delayed trigger still gets the previous recovery window. On-time
     // triggers can use most of the minute without adding another lease.
     const deadline = Math.max((controller.scheduledTime ?? Date.now()) + CRON_PUMP_MS, Date.now() + FINISH_PUMP_MS);

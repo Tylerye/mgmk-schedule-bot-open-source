@@ -1,4 +1,4 @@
-import { state, words, findTask, today, nowTime, fold, dateLabel, haptic } from "../model.js";
+import { longDate, state, words, findTask, today, nowTime, fold, dateLabel, haptic } from "../model.js";
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
 import { act, actSeries, refreshAttachmentConflict, render, requestId, say } from "../app.js";
@@ -73,6 +73,17 @@ export function study(parent) {
     if (!groups.size) content.append(EmptyState(w.emptyHomework));
   }
   paint(); parent.append(chips, content);
+}
+export function openHomeworkDay(date) {
+  push(parent => {
+    const w = words();
+    const backButton = button(null, "back", back);
+    backButton.append(icon("back"), make("span", w.back));
+    parent.append(backButton, LargeTitle(w.homework, null, longDate(date)));
+    const tasks = state.data.homework.filter(item => item.date === date);
+    if (!tasks.length) parent.append(EmptyState(w.emptyHomework));
+    else parent.append(Card(...tasks.map(TaskRow)));
+  });
 }
 export function openTask(id) {
   push(parent => {

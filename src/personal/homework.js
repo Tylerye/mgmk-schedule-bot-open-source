@@ -183,7 +183,7 @@ export async function affectedHomeworkCards(store, user, now, sourceDate, oldSch
 export const discardHomeworkDraft = id => ["UPDATE settings SET value=json_set(value,'$.draft',NULL) "
   + "WHERE key=? AND json_type(value,'$.draft')='object'", homeworkKey(id)];
 
-function orderedHomework(items, schedule, group, date) {
+export function orderedHomework(items, schedule, group, date, includeUnnumbered = false) {
   const due = items.filter(item => !item.done && item.group === group && item.date === date);
   if (!due.length) return [];
   const lessonNumbers = new Map();
@@ -192,11 +192,11 @@ function orderedHomework(items, schedule, group, date) {
     lessonNumbers.set(key, Math.min(lesson.number, lessonNumbers.get(key) ?? Infinity));
   }
   return due.map(item => ({ item, number: lessonNumbers.get(subjectKey(item.subject)) }))
-    .filter(task => task.number !== undefined)
+    .filter(task => includeUnnumbered || task.number !== undefined)
     .sort((a, b) => (a.number ?? 99) - (b.number ?? 99) || a.item.id - b.item.id);
 }
 
-function homeworkBlock({ item, number }, en, preview = false) {
+export function homeworkBlock({ item, number }, en, preview = false) {
   const text = preview ? (item.text ?? "").replace(/[^\S\r\n]+/gu, " ") : item.text;
   const excerpt = preview && text.length > 160 ? short(text, 160) + "…" : text;
   const title = number ? lessonHeading({ number }, en) + " · " : "";

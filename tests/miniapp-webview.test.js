@@ -79,7 +79,7 @@ test("the boot guard reports a slow start and is quiet after navigation starts",
   assert.equal(ready.status.textContent, "Загружаем расписание…");
 });
 
-test("the ideas link opens once after the first ready bootstrap with ideas enabled", async () => {
+test("homework and ideas links open once after the first eligible ready bootstrap", async () => {
   const source = await readFile(new URL("app.js", app), "utf8");
   const part = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
   const script = [
@@ -99,10 +99,17 @@ test("the ideas link opens once after the first ready bootstrap with ideas enabl
       fadeNote() {}, discardCache() {}, Screen: () => ({}), renderLegal() {},
       showShell: ready => calls.push(ready ? "ready" : "waiting"),
       switchTab: (name, { root, then }) => { assert.equal(root, true); calls.push(name); then(); },
+      openHomeworkDay: date => calls.push(date),
       push: screen => { assert.equal(screen, ideasScreen); calls.push("ideas"); },
     });
     return { ...handlers, calls, state };
   };
+  const reminder = launch("?homework=2026-12-15");
+  for (let i=0; i<2; i++) {
+    reminder.applyBootstrap({ status: "ready", settings: { remind: false } });
+    reminder.render();
+  }
+  assert.deepEqual(reminder.calls, ["ready","study","2026-12-15","ready"]);
   const wall = launch("?open=ideas");
   wall.applyBootstrap({ status: "consent", existing: true, lang: "ru" });
   wall.render();

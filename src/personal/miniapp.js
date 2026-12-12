@@ -96,7 +96,7 @@ function boundedJson(result, today, neighborStart) {
   return encode();
 }
 
-export async function miniAppView(store, id, now, v1 = false, countOpen = false) {
+export async function miniAppView(store, id, now, v1 = false, countOpen = false, reminders = false) {
   const user = v1 ? await store.user(id) : await store.first("SELECT group_id,language,blocked FROM users WHERE user_id=?", id);
   const lang = user?.language === "en" ? "en" : "ru";
   if (!user || user.blocked || !user.group_id)
@@ -150,7 +150,7 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false)
   })))).sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "9999").localeCompare(b.date ?? "9999"));
   const minsk = new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 19) + "+03:00";
   return boundedJson({ ok: true, status: "ready", lang, now: minsk,
-    ...(v1 && { settings: { sound: Boolean(user.sound), changes: Boolean(user.changes), paused: Boolean(user.paused),
+    ...(v1 && { settings: { ...(reminders && { remind: state.remind !== false }), sound: Boolean(user.sound), changes: Boolean(user.changes), paused: Boolean(user.paused),
       autoPin: Boolean(user.auto_pin), afterLesson: state.afterLesson ?? "keep", language: lang },
     subjects: listSubjects(calendar).map(({ key, label }) => ({ key, label, dates: datesFor(key) })), mediaLimits: homeworkMediaLimits }),
     group: { id: user.group_id, label: displayGroup(data.schedules[0]?.displayGroup ?? data.plan?.label ?? user.group_id) },

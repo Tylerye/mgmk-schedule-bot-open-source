@@ -40,21 +40,25 @@ export function profile(parent) {
   parent.append(Footnote());
 }
 
-function settingsScreen(parent) {
+export function settingsScreen(parent) {
   const w = words(), settings = state.data.settings;
   parent.append(BackButton(), LargeTitle(w.settings));
   if (!settings) return;
   const switches = Card();
-  for (const [name, key] of [["sound","sound"],["changes","changes"],["autoPin","auto_pin"],["paused","paused"]]) {
+  const options = [["sound","sound"],["changes","changes"],["autoPin","auto_pin"],["paused","paused"]];
+  if (typeof settings.remind === "boolean") options.push(["remind","remind"]);
+  for (const [name, key] of options) {
     const row = locked(button(null, "toggle", () => {
       // The switch moves at once; a failed save redraws it from the server state.
       row.setAttribute("aria-checked", String(row.getAttribute("aria-checked") !== "true"));
       haptic("select");
-      void act({ action: "toggle:" + key }, null, { background: true });
+      const action = key === "remind" ? (settings.remind ? "remind:off" : "remind:on") : "toggle:" + key;
+      void act({ action }, null, { background: true });
     }));
     row.setAttribute("role", "switch"); row.setAttribute("aria-checked", String(settings[name]));
     row.append(make("span", w[name]), make("i", null, "switch")); switches.append(row);
   }
+  if (typeof settings.remind === "boolean") switches.append(make("p", w.remindHint, "card-note"));
   const modes = [["keep",w.keep],["done",w.markDoneMode],["delete",w.deleteMode]];
   const after = Card(make("p", w.afterLesson, "card-label"),
     Segmented(modes, settings.afterLesson, mode => act({ action: "hw:after:" + mode }, null, { background: true })));
