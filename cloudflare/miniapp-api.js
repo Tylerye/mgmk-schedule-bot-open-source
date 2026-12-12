@@ -118,7 +118,8 @@ async function handle(request, env, route, mark = () => {}) {
   const url = new URL(request.url);
   const linked = route === "file" && request.method === "GET" && url.searchParams.has("signature");
   // A download link carries the account it was signed for.
-  const proof = linked ? await verifyFileLink(url.searchParams, env.PERSONAL_SHARED_SECRET) : null;
+  const fileSecret = env.MINIAPP_FILE_SIGNING_SECRET || env.PERSONAL_SHARED_SECRET;
+  const proof = linked ? await verifyFileLink(url.searchParams, fileSecret) : null;
   const id = linked ? (proof ? Number(proof.user) : null) : await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
   const accountRoute = route === "consent" || route === "delete";
   const privacy = privacyEnabled(env);
@@ -263,11 +264,11 @@ async function handle(request, env, route, mark = () => {}) {
   if (route === "file" || route === "file-link") {
     const { itemId, index, key } = input;
     if (!itemIdValid(itemId) || !attachmentIndexValid(index) || (key !== undefined && !attachmentKeyValid(key))) return fail(400);
-    const file = await (await personal("miniapp/file", { itemId, index: Number(index), key })).json();
+    const file = await (await personal("miniapp/file", { itemId, index: Number(index), key, requirePrivacy: privacy })).json();
     mark("file");
     if (!mediaKey(file.id)) return fail(404);
     if (route === "file-link") return Response.json({
-      url: await makeFileLink(url.origin, env.PERSONAL_SHARED_SECRET, id, itemId, index, file.id),
+      url: await makeFileLink(url.origin, fileSecret, id, itemId, index, file.id),
     }, { headers: jsonHeaders });
     if (proof && proof.attachment !== await attachmentFingerprint(file.id)) return fail(404);
     const bytes = await telegramFile(env.BOT_TOKEN, file.id);

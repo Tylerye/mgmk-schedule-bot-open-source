@@ -21,6 +21,7 @@ const now = Date.parse("2026-12-05T16:30:00+03:00");
 const token = "123:miniapp-fixture", shared = "miniapp-fixture-shared";
 const appUrl = "https://example.invalid/app/";
 const owner = 100;
+const fileKey = "fixture-file-key";
 test("Telegram thumbnails select a small photo without changing the original", () => {
   const photo = width => ({ width, height: 100, file_id: "photo_" + width, file_unique_id: "unique_" + width });
   const pick = (...sizes) => collectHomeworkMedia({ photo: sizes.map(photo) });
@@ -347,6 +348,9 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   const { url } = await ok(await api("file-link", { itemId: 11, index: 0 }));
   assert.doesNotMatch(url, /private_upload|unique_upload|initData|miniapp-fixture/u);
   const tampered = new URL(url);
+  const issuedAt = (Number(tampered.searchParams.get("expires")) - 300) * 1000;
+  assert.ok(await verifyFileLink(tampered.searchParams, fileKey, issuedAt));
+  assert.equal(await verifyFileLink(tampered.searchParams, shared, issuedAt), null);
   tampered.searchParams.set("index", "1");
   assert.equal((await main.fetch(tampered.href)).status, 403);
   const downloaded = await main.fetch(url);
@@ -428,6 +432,22 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.equal(small.headers.get("cache-control"), "no-store");
   assert.deepEqual([...new Uint8Array(await small.arrayBuffer())], [0,0,0,4,255,216,255,217]);
   assert.deepEqual(traffic.slice(-2), ["getFile", "tiny.jpg"]);
+  const issued = (await ok(await api("file-link", {itemId:11,index:0}))).url;
+  const revoked = async () => {
+    for (const route of ["file","file-link"]) assert.equal((await api(route,{itemId:11,index:0})).status,404);
+    assert.equal((await main.fetch(issued)).status,404);
+    assert.equal((await thumbs([first])).status,404);
+  };
+  for (const change of ["blocked=1","group_id='OTHER'"]) {
+    await db.exec("UPDATE users SET " + change + " WHERE user_id=100");
+    await revoked();
+    await db.prepare("UPDATE users SET blocked=0,group_id=? WHERE user_id=100").bind(group).run();
+  }
+  await reset({items:[{...seed, media:[]}]});
+  assert.equal((await api("file",{itemId:11,index:0})).status,404);
+  assert.equal((await api("file-link",{itemId:11,index:0})).status,404);
+  assert.equal((await main.fetch(issued)).status,404);
+  assert.equal((await thumbs([first])).status,409);
   const entries = Array.from({ length: 10 }, (_, i) => ({ t: "p", id: "image_" + i, u: "key_" + i, s: "private_thumb" }));
   await reset({ items: [{ ...seed, media: entries }] });
   const keys = (await ok(await api("bootstrap?v=1", {}))).homework[0].media.map(({ index, key }) => ({ index, key }));
@@ -678,7 +698,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
   const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
-    PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_MEDIA: "all", PERSONAL_HOMEWORK_REMINDERS: "owner" };
+    PERSONAL_SHARED_SECRET: shared, MINIAPP_FILE_SIGNING_SECRET: fileKey, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_MEDIA: "all", PERSONAL_HOMEWORK_REMINDERS: "owner" };
   const traffic = [], uploadMode = { value: "success" };
   async function telegram(request) {
     const method = new URL(request.url).pathname.split("/").at(-1);

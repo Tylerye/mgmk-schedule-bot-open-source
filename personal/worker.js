@@ -412,11 +412,17 @@ export default {
         if (path === "/miniapp/file" || path === "/miniapp/upload" || path === "/miniapp/thumbs") {
           if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, userId, env.ADMIN_USER_ID)
             || !itemIdValid(input.itemId)) return json({ ok: false }, 403);
-          const state = await readHomework(store, userId);
-          const item = state.items.find(entry => String(entry.id) === String(input.itemId));
+          const reading = path !== "/miniapp/upload";
+          const row = reading && await store.first("SELECT s.value,u.group_id FROM settings s JOIN users u ON u.user_id=? "
+            + "WHERE s.key=? AND u.blocked=0"
+            + (input.requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts a WHERE a.user_id=u.user_id AND a.deleting=0)" : ""),
+            userId, "homework:" + userId);
+          if (reading && !row) return json({ ok: false }, 404);
+          const state = reading ? JSON.parse(row.value) : await readHomework(store, userId);
+          const item = state.items.find(entry => String(entry.id) === String(input.itemId)
+            && (!reading || entry.group === row.group_id));
           if (!item) return json({ ok: false }, 404);
           if (path === "/miniapp/thumbs") {
-            if (!await uploadUser(store, input, item.group)) return json({ ok: false }, 403);
             if (!Array.isArray(input.files) || !input.files.length || input.files.length > 10) return json({ ok: false }, 400);
             const ids = [];
             for (const ref of input.files) {

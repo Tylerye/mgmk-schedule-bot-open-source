@@ -37,7 +37,19 @@ export async function reminderCandidates(store, env, now) {
   if (!reminderTime(env, now)) return [];
   const owner = env.PERSONAL_HOMEWORK_REMINDERS === "owner" ? Number(env.ADMIN_USER_ID) : null;
   if (owner !== null && !reminderAllowed(env, owner)) return [];
-  const rows = await store.all(...eligible(env, tomorrow(now), owner));
+  const date = tomorrow(now);
+  if (owner !== null) return (await store.all(...eligible(env, date, owner))).map(row => row.user_id);
+  // Ten recipients leave room for every retry. Resume in settings primary key order.
+  const cursorKey = "reminders:cursor";
+  const cursor = await store.setting(cursorKey, {});
+  const current = cursor.date === date;
+  if (current && cursor.resumeAt > now.getTime()) return [];
+  const [query, ...params] = eligible(env, date, null);
+  const rows = await store.all(query + " AND h.key>? ORDER BY h.key LIMIT 10",
+    ...params, current ? cursor.after : "homework:");
+  const full = rows.length === 10;
+  await store.setSetting(cursorKey, { date, after: full ? "homework:" + rows.at(-1).user_id : "homework:",
+    resumeAt: full ? 0 : now.getTime() + 10 * 60000 });
   return rows.map(row => row.user_id).filter(id => reminderAllowed(env, id));
 }
 

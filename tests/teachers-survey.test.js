@@ -68,6 +68,7 @@ test("an ambiguous survey send is not repeated", async () => {
 test("votes keep the first answer, remove buttons and tell the owner who voted how", async () => {
   const { mf, db, calls, client, env, config } = await setup();
   try {
+    env.TEACHER_SURVEY = "off";
     const tap = async (update_id, id, data, username) => {
       const update = await collectTeacherUpdate(db, { update_id, callback_query: { id: "cb" + update_id, from: { id, username }, data,
         message: { message_id: 900, chat: { id, type: "private" } } } }, env);

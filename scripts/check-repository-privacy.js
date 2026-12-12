@@ -21,6 +21,10 @@ const secrets = [
 ];
 let failed = false;
 const publicMode=process.argv.includes('--public');
+// Only synthetic IDs used by the public fixtures and documented examples.
+const examples = new Set(["-100", "-1001", "-1009", "-100900000003", "-2002", "-300", "-999",
+  "1", "7", "22", "25", "42", "43", "45", "100", "101", "102", "200", "201", "202", "300", "400",
+  "777", "999", "8888", "10005", "900000001", "900000002"]);
 for (const file of files) {
   if (file !== ".env.example" && forbidden.test(file)) {
     console.error(`Private file must not be tracked: ${file}`);
@@ -33,8 +37,17 @@ for (const file of files) {
   }
   if (!existsSync(file)) continue;
   const content = readFileSync(file).toString("utf8");
-  if(publicMode && /^(src|cloudflare|personal)\//.test(file) && /(?:userId|CURATOR_USER_ID)\s*[:=]\s*["']?[1-9]\d{5,}/.test(content)) {console.error('Numeric privilege binding must not be embedded in public runtime: '+file);failed=true;}
-  if(/^(src|cloudflare|personal)\//.test(file) && /(?:PARSER_SHARED_SECRET|HEALTH_READ_SECRET|MAINTENANCE_SIGNING_SECRET|PERSONAL_SHARED_SECRET)\s*[:=]\s*["'][A-Za-z0-9_-]{24,}["']/.test(content)){console.error('Possible embedded credential: '+file+'; value omitted');failed=true;}
+  if (publicMode) {
+    const bindings = content.matchAll(/\b(?:[a-z_]*user_?id|chat_?id|owner_?id|teacher_?id|admin_?id|curator_?id)["']?\s*[:=]\s*["']?(-?[1-9]\d*)/giu);
+    const teacherNames = content.matchAll(/\busername["']?\s*:\s*["']([^"']+)["']/giu);
+    const realName = /(?:^|\/)teachers\.js$/u.test(file)
+      && [...teacherNames].some(([, name]) => !/^example_teacher_(one|two|three|four|five)$/u.test(name));
+    if (realName || /\.pdf$/iu.test(file) || content.startsWith("%PDF-") || [...bindings].some(match => !examples.has(match[1]))) {
+      console.error("Private PDF or non-example account binding: " + file);
+      failed = true;
+    }
+  }
+  if(/^(src|cloudflare|personal)\//.test(file) && /(?:PARSER_SHARED_SECRET|HEALTH_READ_SECRET|MAINTENANCE_SIGNING_SECRET|MINIAPP_FILE_SIGNING_SECRET|PERSONAL_SHARED_SECRET)\s*[:=]\s*["'][A-Za-z0-9_-]{24,}["']/.test(content)){console.error('Possible embedded credential: '+file+'; value omitted');failed=true;}
   for (const [kind, pattern] of secrets) if (pattern.test(content)) {
     console.error(`Possible ${kind} in ${file}; value omitted`);
     failed = true;

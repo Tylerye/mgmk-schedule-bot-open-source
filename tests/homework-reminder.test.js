@@ -196,3 +196,26 @@ test("an ambiguous reminder is never sent twice", async t => {
   await send();
   assert.equal(calls.length, 1);
 });
+
+test("60 candidates: 55 without work tomorrow cannot starve the final five", async t => {
+  const { store, sqlite, calls, client, candidates } = await setup(t);
+  const config = { ...env, PERSONAL_HOMEWORK_REMINDERS: "all" };
+  for(let i=0;i<60;i++){
+    const id=100+i;
+    sqlite.prepare("INSERT OR IGNORE INTO users(user_id,group_id) VALUES(?,'1A')").run(id);
+    await store.setSetting("homework:"+id,{items:[i<55 ? {...task,date:"2026-12-13"} : task]});
+  }
+  await store.setSetting("homework:200",{items:[]});
+  const visited = new Set();
+  for(let i=0;i<10;i++){
+    const at = new Date(now.getTime()+60000*i);
+    const ids = await candidates(config,at);
+    assert.ok(ids.length<=10);
+    for(const id of ids){
+      assert.ok(!visited.has(id)); visited.add(id);
+      await reminders.sendReminder(store, client, config, id, new Date(at.getTime() + (id%10)*1500));
+    }
+  }
+  assert.equal(visited.size,60);
+  assert.deepEqual(calls.map(c=>c.body.chat_id),[155,156,157,158,159]);
+});
