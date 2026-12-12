@@ -1,3 +1,4 @@
+import { collectClock, saveClocks, clockCollector, applyClocks } from '../cloudflare/maintenance-clock.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -113,4 +114,58 @@ test('a callback acknowledgement survives superseding older jobs and follows the
  const calls=[],client={async call(method){calls.push(method);return true}};
  await deliverUser(f.store,client,100,{now:at('07:01')});await deliverUser(f.store,client,100,{now:at('07:02')});
  assert.deepEqual(calls,['editMessageText','answerCallbackQuery']);
+});
+
+test("aggregate accepts only matching successes and cannot erase a newer error or replace a new clock", async t => {
+  const {DB,sqlite} = await mainFixture(t);
+  const env = { DB, CF_VERSION_METADATA: {id:"v1"} };
+  const time = Date.now(), old = time-181000;
+  const anchor = {version:"v1",tick:old};
+  const key = "health:teacher-test";
+  await writeTeacherStatus(DB,key,{error:false,...anchor},new Date(old));
+  await patchHealth(DB,{queuesStamp:anchor,lastQueuesSuccessAt:new Date(old).toISOString()});
+  const context = {waitUntil(){ assert.fail("not close to expiry"); }};
+  const from = lane => collectClock(env,lane,time,context);
+  const queues = await from("queues"), teacher = await from("teacher-test");
+  const collector = clockCollector(env,time);
+  collector.add("teacher-test",{ok:true,lane:"teacher-test",...teacher});
+  collector.add("queues",{ok:true,lane:"queues",...queues});
+  collector.add("source",{ok:true,lane:"source",duplicate:true,...queues});
+  collector.add("live",{ok:true,lane:"live",stamp:{...queues.stamp,tick:old}});
+  collector.add("attention",{ok:true,lane:"attention",stamp:{...queues.stamp,version:"other"}});
+  await collector.finish();
+  const read = () => JSON.parse(sqlite.prepare("SELECT owner FROM runtime_locks WHERE name='maintenance:success'").get().owner);
+  assert.deepEqual(Object.keys(read()).sort(),["queues","teacher-test"]);
+  await saveClocks(DB,{queues:{...queues.stamp,tick:old}});
+  assert.equal(read().queues.tick,time);
+  const prior = sqlite.prepare("SELECT total_changes() n").get().n;
+  await saveClocks(DB,{queues:queues.stamp});
+  assert.equal(sqlite.prepare("SELECT total_changes() n").get().n,prior);
+  const state = {queuesStamp:anchor};
+  const teachers = {"teacher-test":{...anchor,at:new Date(old).toISOString()}};
+  applyClocks(state,read(),teachers);
+  assert.equal(state.lastQueuesSuccessAt,queues.stamp.at);
+  assert.equal(teachers["teacher-test"].at,teacher.stamp.at);
+  assert.equal(await collectClock({...env,CF_VERSION_METADATA:{id:"v2"}},"queues",time+1,context),null);
+  const failure = {event:"queues",at:new Date().toISOString()};
+  await patchHealth(DB,{queuesError:failure,queuesStamp:{...anchor,tick:time+10}},{lane:"queues",tick:time+10});
+  await patchHealth(DB,{queuesError:null,queuesStamp:anchor},{lane:"queues",tick:time});
+  assert.equal(await from("queues"),null);
+  const h = JSON.parse(sqlite.prepare("SELECT json FROM app_state").get().json).health;
+  applyClocks(h,read());
+  assert.deepEqual(h.queuesError,failure);
+  assert.equal(h.lastQueuesSuccessAt,new Date(old).toISOString());
+  await writeTeacherStatus(DB,key,{error:true,...anchor,tick:time+1});
+  await writeTeacherStatus(DB,key,{error:false,...anchor});
+  assert.equal(await from("teacher-test"),null);
+});
+
+test("last chance lane saves its clock even when the response is lost", async t => {
+  const {DB,sqlite} = await mainFixture(t);
+  const now = Date.now(), old = now-900000;
+  await writeTeacherStatus(DB,"health:teacher-test",{error:false,version:"local",tick:old},new Date(old));
+  const pending = [];
+  const {stamp} = await collectClock({DB},"teacher-test",now,{waitUntil(p){pending.push(p);}});
+  await Promise.all(pending);
+  assert.equal(JSON.parse(sqlite.prepare("SELECT owner FROM runtime_locks WHERE name='maintenance:success'").get().owner)["teacher-test"].tick,stamp.tick);
 });

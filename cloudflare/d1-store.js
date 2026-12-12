@@ -1,3 +1,4 @@
+import { clockQuery, applyClocks } from "./maintenance-clock.js";
 import { EMPTY_STATE } from "../src/state-shape.js";
 
 export class D1StateStore {
@@ -6,8 +7,10 @@ export class D1StateStore {
     this.state = structuredClone(EMPTY_STATE);
   }
 
-  async load() {
-    const row = await this.database.prepare("SELECT json FROM app_state WHERE id = 1").first();
+  async load(withClocks = false) {
+    const row = await this.database.prepare("SELECT json" + (withClocks ? ", " + clockQuery + " AS clocks" : "")
+      + " FROM app_state WHERE id = 1").first();
+    this.clocks = JSON.parse(row?.clocks ?? "{}");
     if (row?.json) {
       const loaded = JSON.parse(row.json);
       this.state = {
@@ -17,6 +20,7 @@ export class D1StateStore {
         health: { ...structuredClone(EMPTY_STATE.health), ...(loaded.health ?? {}) },
       };
     }
+    if (withClocks) applyClocks(this.state.health, this.clocks);
     this.savedJson = JSON.stringify(this.state);
     this.savedContentJson = JSON.stringify({ ...this.state, health: null });
     this.savedHealth = { ...this.state.health };
@@ -64,11 +68,14 @@ export class D1StateStore {
 
 // Source discovery uses its own lease and only patches health. A concurrent
 // Telegram snapshot must neither block discovery nor overwrite these fields.
-export async function patchHealth(database, patch, { heartbeatKey, now = new Date() } = {}) {
+export async function patchHealth(database, patch, { heartbeatKey, now = new Date(), lane, tick } = {}) {
   const serialized = JSON.stringify(patch);
   const args = [JSON.stringify(EMPTY_STATE), serialized, now.toISOString(), serialized];
   let condition = "";
-  if (heartbeatKey) {
+  if (lane && tick) {
+    condition = " WHERE COALESCE(json_extract(app_state.json,?),0)<?";
+    args.push("$.health." + lane + "Stamp.tick", tick);
+  } else if (heartbeatKey) {
     if (!/^[A-Za-z]+$/u.test(heartbeatKey)) throw new Error("Invalid heartbeat key");
     const clocks = new Set(["lastCronCompletedAt", "lastReconcileSuccessAt", "lastSourcePollAt", "lastSourcePollSuccessAt", "nextSourcePollAt", "lastQueuesSuccessAt", "lastAttentionSuccessAt"]);
     condition = " WHERE (COALESCE(json_extract(app_state.json,?), '')<=?";

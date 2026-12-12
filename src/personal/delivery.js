@@ -288,7 +288,7 @@ function nextDue(user, schedules, cards, now) {
 function dueStatement(user, value) {
   return ["UPDATE users SET next_due=? WHERE user_id=? AND next_due IS NOT ?", value, user.user_id, value];
 }
-async function pinStatement(store, user, cards, now, manual = false) {
+async function pinStatement(store, user, cards, now, manual = false, publication) {
   if (!user.auto_pin || user.paused || !choosePersonalPin(pinCards(cards), currentPin(user), now)) return [];
   // A pending check reads current cards; replacing it would only bump revisions.
   const pending = await store.first("SELECT id, json_extract(payload,'$.manual') AS manual FROM jobs WHERE id=? AND status='pending' AND epoch=?",
@@ -300,11 +300,11 @@ async function pinStatement(store, user, cards, now, manual = false) {
   }
   // New timetable cards have priority 1. Finish sending them before follow-up
   // background pins; explicit requests keep their original priority.
-  return [store.jobStatement(user, "pin", "", { priority: manual ? 1 : 2, due: now.getTime(), ...(manual ? { payload: { manual: true } } : {}) })];
+  return [store.jobStatement(user, "pin", "", { priority: manual ? 1 : 2, due: now.getTime(), payload: { ...(manual ? { manual: true } : {}), publication } })];
 }
 
 export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock,
-  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, onInbox } = {}) {
+  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, onInbox, resume } = {}) {
   const jobMode = interactive ? 'saving' : mode;
   return store.lock(id, now.getTime(), async (token, claimed, complete) => {
     const work = catchUp ? { user: await store.user(id) } : claimed;
@@ -322,6 +322,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const job = catchUp ? await store.pendingJob(id, now.getTime(), jobMode) : work.job;
     if (!job) return;
     const payload = JSON.parse(job.payload);
+    if (resume && (payload.publication !== resume.id || !await resume.valid())) return;
     // Old pending rows must never fall through to generic delivery.
     if (job.kind === "rating-response" || (job.kind === "alert" && /^(?:(?:format-)?rating-|miniapp-v17|beta-|notice-20261202-v18|miniapp-release-v2-|(?:theme-)?updates-20261124-v14|ideas-20261210-v2-1)/u.test(job.date))) {
       await finishJob(store, job, "cancelled");
@@ -495,7 +496,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
           : ["UPDATE users SET pin_message_id=?,pin_date=?,next_due=? WHERE user_id=?", desired.messageId, desired.date, next, id];
         const statements = [pin];
         if (user.pin_message_id && user.pin_message_id !== desired.messageId) statements.push(store.jobStatement(user, "unpin", String(user.pin_message_id), { priority: payload.manual ? 1 : 2, due: now.getTime(), payload: {
-          messageId: user.pin_message_id, manual: true,
+          messageId: user.pin_message_id, manual: true, publication: payload.publication,
         } }));
         statements.push(doneJob(job));
         await store.batch(statements);
@@ -604,7 +605,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
           }
         }
         cards.push({ ...card, date: job.date, parts, schedule });
-        statements.push(...await pinStatement(store, user, cards, now, payload.manual === true));
+        statements.push(...await pinStatement(store, user, cards, now, payload.manual === true, payload.publication));
         schedules.push(schedule);
         const next = nextDue(user, schedules, cards, now);
         if (user.next_due !== next) statements.push(dueStatement(user, next));

@@ -1,3 +1,4 @@
+import { pendingPublications, claimPublication, ownsPublication } from "../src/personal/night-publication.js";
 import { reminderAllowed, reminderTime, reminderCandidates, sendReminder } from "../src/personal/homework-reminder.js";
 import { bearerMatches } from "../src/secret-compare.js";
 import { deliveryInboxPriority, PersonalStore } from "../src/personal/store.js";
@@ -89,7 +90,7 @@ async function eraseMainAccount(env, userId) {
   });
   if (!result.ok || !(await result.json()).deleted) throw new Error("Main deletion deferred");
 }
-async function kick(env, { inbox = true, delivery = true, due = false, fanout = false, deadline = Date.now() + FINISH_PUMP_MS } = {}) {
+async function kick(env, { inbox = true, delivery = true, due = false, fanout = false, resume = "", deadline = Date.now() + FINISH_PUMP_MS } = {}) {
   // Bounded orchestration: each inbox/user runs in a separate HTTP invocation
   // with its own CPU budget. A minute Cron resumes after isolate termination.
   let calls = 0;
@@ -97,7 +98,7 @@ async function kick(env, { inbox = true, delivery = true, due = false, fanout = 
   const busyUsers = new Set();
   // Fresh fanout inserts a dense wave of immediately due rows. The ordered
   // index can stop at the first entries, without enumerating priorities.
-  const deliveryPath = fanout ? "/tick/delivery?publication=1" : "/tick/delivery";
+  const deliveryPath = fanout || resume ? "/tick/delivery?publication=1" + resume : "/tick/delivery";
   const failedLanes = new Set();
   const run = async path => {
     calls++;
@@ -509,6 +510,7 @@ export default {
         if (result.queued && !paused) context.waitUntil(deliverInteractive(env, Number(env.ADMIN_USER_ID)).catch(() => {}));
         return json({ ok: true, ...result });
       }
+      const resumeId = url.searchParams.get("resume");
       const source = ['/source-status', '/catalog', '/begin', '/stage', '/finish', '/source-error', '/week-source', '/tick/recover'].includes(path);
       if (path === "/tick" && await store.accountIdleTick(now))
         return json({ ok: true, inbox: 0, fanout: 0, due: 0, delivery: 0, recover: false });
@@ -531,7 +533,7 @@ export default {
         service: path === "/health",
         router: ["/tick", "/tick/inbox", "/tick/delivery", "/tick/due", "/tick/fanout"].includes(path),
         userWork: /^\/(inbox|delivery|due)\/-?\d+$/u.test(path),
-        lane: path === '/health' ? 'service' : (['/tick/fanout', '/tick/due', '/fanout'].includes(path) || path.startsWith('/due/')) ? 'background'
+        lane: resumeId || path === "/tick/resume" ? "background" : path === '/health' ? 'service' : (['/tick/fanout', '/tick/due', '/fanout'].includes(path) || path.startsWith('/due/')) ? 'background'
           : source ? 'source' : 'interactive',
       }); started = true;
       if (budget.mode === "stopped") {
@@ -542,6 +544,14 @@ export default {
         return json({ok:!source,stopped:true,pending:false}, source || app || path === "/inbox" ? 503 : 200);
       }
 
+      if (path === "/tick/resume") {
+        const owner = budget.mode === "normal" && backgroundPolicy(now).night
+          ? await claimPublication(store, url.searchParams.get("id"), now.getTime()) : null;
+        return json({ ok: true, owner });
+      }
+      const owner = resumeId && url.searchParams.get("owner");
+      const resume = resumeId ? { id: resumeId, valid: () => ownsPublication(store, resumeId, owner, Date.now()) } : null;
+      if (resume && (budget.mode !== "normal" || (path === "/tick/delivery" && !await resume.valid()))) return json({ ok: true, pending: false });
       if (path === "/tick") {
         const [recovery, ...args] = budget.rows_written + 200 < store.quota.source ? store.recoveryCandidate(now) : ["0"];
         const work = await store.first(pendingPriorities + "SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM inbox WHERE status='pending' LIMIT 1)) inbox,"
@@ -624,7 +634,7 @@ export default {
         const body = await readJson(request, MAX_STAGE_BYTES); await stageSchedules(store, body.id, body.schedules);
       } else if (path === "/finish") {
         const body = await readJson(request, 4096);
-        const activated = await finishDataset(store, body.id, now.getTime());
+        const activated = await finishDataset(store, body.id, now.getTime(), !paused && budget.mode === "normal" && backgroundPolicy(now).night);
         // Start delivery as soon as a new source is durable. Cron still recovers
         // interrupted pumps; repeated finish calls never replay a publication.
         if (activated && !paused && budget.mode === 'normal')
@@ -724,13 +734,14 @@ export default {
         }
         const publication = url.searchParams.get("publication") === "1";
         const prefix = publication ? "" : pendingPriorities;
-        const range = publication ? "" : priorityRange;
+        const range = resume ? " AND json_extract(j.payload,'$.publication')=?" : publication ? "" : priorityRange;
+        const scope = resume ? [resume.id] : [];
         const eligibility = (budget.mode === "normal" ? commandsWhenIdle("j") : manualJobsOnly(budget.mode)) + deliveryInboxPriority("j");
         const rows = await store.all(prefix + "SELECT user_id FROM (SELECT j.user_id,j.priority,j.due,u.last_api_at FROM jobs j "
           + "JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.last_api_at+" + deliveryChatInterval + "<=?"
           + range + eligibility + " AND u.blocked=0 ORDER BY j.priority,j.due LIMIT 128) "
-          + "GROUP BY user_id ORDER BY MIN(priority),MIN(due),MIN(last_api_at) LIMIT ?", now.getTime(), now.getTime(), DELIVERY_WAVE_USERS);
-        await runUserLanes(env, rows, id => `/delivery/${id}?background=1`, now.getTime(), DELIVERY_LANES, 8500);
+          + "GROUP BY user_id ORDER BY MIN(priority),MIN(due),MIN(last_api_at) LIMIT ?", now.getTime(), now.getTime(), ...scope, DELIVERY_WAVE_USERS);
+        await runUserLanes(env, rows, id => `/delivery/${id}?background=1` + (resume ? `&resume=${resume.id}&owner=${owner}` : ""), now.getTime(), DELIVERY_LANES, 8500);
         // Skip still-cooling users without allocating their locks, intents and
         // HTTP lanes. Other subscribers can advance immediately; only a wave
         // with no eligible recipient waits for the earliest durable deadline.
@@ -739,7 +750,7 @@ export default {
           + "WHERE j.status='pending' AND j.due<=? AND u.blocked=0 AND u.last_api_at+" + deliveryChatInterval + "<=?" + range + eligibility + " LIMIT 1) THEN ? "
           + "ELSE (SELECT MIN(MAX(j.due,u.last_api_at+" + deliveryChatInterval + ")) FROM jobs j JOIN users u ON u.user_id=j.user_id "
           + "WHERE j.status='pending' AND j.due<=? AND u.blocked=0" + range + eligibility + ") END due",
-          clock, clock, clock, clock + 1200);
+          clock, clock, ...scope, clock, clock + 1200, ...scope);
         return json({ ok: true, pending: next?.due != null && next.due <= Date.now() + 1200,
           nextDue: next?.due ?? null, ready: rows.length === DELIVERY_WAVE_USERS && next?.due === clock });
       } else if (/^\/delivery\/\d+$/u.test(path)) {
@@ -748,7 +759,7 @@ export default {
           const background = url.searchParams.get("background") === "1";
           const acquired = await deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
             { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
-              clock: Date.now, interactive: !background, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
+              clock: Date.now, resume, interactive: !background, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
               onInbox: wakeAfterDelivery(env, context, id) });
           if (background) return json({ ok: true });
           const next = await store.first("SELECT (SELECT MIN(due) FROM jobs WHERE user_id=? AND status='pending'" + manualJobsOnly("saving")
@@ -772,7 +783,21 @@ export default {
       context.waitUntil(internal(env, "/tick/retention").catch(() => {
         console.warn(JSON.stringify({ event: "personal_retention_lane_error" }));
       }));
-    if (!backgroundPolicy(tick).run) return;
+    if (!backgroundPolicy(tick).run) {
+      if (env.PERSONAL_DELIVERY_ENABLED !== "false") context.waitUntil((async () => {
+        const entries = await pendingPublications(new PersonalStore(env.DB, env), Date.now());
+        // At most one extra pump per skipped minute. A superseded or empty
+        // earlier publication must not hide another date with real work.
+        for (const [id, publication] of entries.slice(0, 4)) {
+          const delay = publication.at + FINISH_SETTLE_MS - Date.now();
+          if (delay > 0) await wait(delay);
+          const { owner } = await internal(env, "/tick/resume?id=" + encodeURIComponent(id));
+          if (owner) return kick(env, { inbox: false, resume: "&resume=" + id + "&owner=" + owner,
+            deadline: Date.now() + 33000 });
+        }
+      })().catch(() => console.warn(JSON.stringify({ event: "personal_publication_deferred" }))));
+      return;
+    }
     if (reminderTime(env, tick))
       context.waitUntil(internal(env, "/tick/homework").catch(() => {
         console.warn(JSON.stringify({ event: "personal_homework_reminder_error" }));

@@ -53,7 +53,13 @@ export async function api(route, body, { form, blob, compact, mediaSync, timeout
 let launch = null;
 if (initData && validAge() && new URLSearchParams(location.search).get("policy") !== "1") {
   const started = performance.now();
-  launch = api("bootstrap").then(result => {
+  const early = typeof window !== "undefined" && window.takeEarlyBootstrap?.(initData, state.lang);
+  launch = early ? early.then(result => {
+    ownerTiming = result.owner;
+    timing("request", 0, result.started);
+    timing("bootstrap", result.started, result.finished);
+    return result.data;
+  }) : api("bootstrap").then(result => {
     timing("request", 0, started);
     timing("bootstrap", started);
     return result;

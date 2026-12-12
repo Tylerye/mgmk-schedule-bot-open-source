@@ -2,10 +2,8 @@ const caches = new WeakMap();
 const tableCount = "(SELECT COUNT(*) FROM runtime_locks)";
 const durableCount = "COALESCE((SELECT rows FROM security_storage_counts WHERE name='runtime_locks')," + tableCount + ")";
 
-function incrementAdmission(database, count, { name, slot, limit, teacherId }, afterPrevious) {
-  // SQLite changes() sees the preceding statement in this D1 batch, excluding
-  // bookkeeping triggers. Keep the same partial increments on a denial.
-  const capacity = afterPrevious ? `CASE WHEN changes()=1 THEN ${count}<100000 ELSE 0 END` : `${count}<100000`;
+function incrementAdmission(database, count, { name, slot, limit, teacherId }) {
+  const capacity = `${count}<100000`;
   return database.prepare("INSERT INTO runtime_locks(name,owner,locked_until) SELECT ?, '1', ? WHERE " + capacity + " "
     + "ON CONFLICT(name) DO UPDATE SET owner=CASE WHEN runtime_locks.locked_until=excluded.locked_until "
     + "THEN CAST(CAST(runtime_locks.owner AS INTEGER)+1 AS TEXT) ELSE '1' END,locked_until=excluded.locked_until "
@@ -13,6 +11,26 @@ function incrementAdmission(database, count, { name, slot, limit, teacherId }, a
     + "(runtime_locks.locked_until=excluded.locked_until AND CAST(runtime_locks.owner AS INTEGER)<?)"
     + (teacherId ? " RETURNING EXISTS(SELECT 1 FROM teacher_users WHERE user_id=?) AS enrolled" : ""))
     .bind(name, slot, limit, ...(teacherId ? [teacherId] : []));
+}
+
+// Keep the decimal minute prefix readable by a rolling older Worker. The
+// suffix is [ten-second slot, spent, accepted]. A burst denial still charges
+// the minute, a minute denial never touches the burst. Import a legacy burst
+// only while converting that user's current minute.
+function userAdmission(db, count, minute, burst) {
+  const prior = "substr(runtime_locks.owner,instr(runtime_locks.owner,' ')+1)";
+  const slot = "json_extract(" + prior + ",'$[0]')";
+  const spent = "CASE WHEN " + slot + "=?3 THEN json_extract(" + prior + ",'$[1]') "
+    + "WHEN instr(runtime_locks.owner,' ')=0 THEN COALESCE((SELECT CAST(owner AS INTEGER) FROM runtime_locks "
+    + "WHERE name=?6 AND locked_until=?3),0) ELSE 0 END";
+  return db.prepare("INSERT INTO runtime_locks(name,owner,locked_until) SELECT ?1,'1 '||json_array(CAST(?3 AS INTEGER),1,1),?2 "
+    + "WHERE CASE WHEN changes()=1 THEN " + count + "<100000 ELSE 0 END "
+    + "ON CONFLICT(name) DO UPDATE SET owner=CASE WHEN runtime_locks.locked_until<?2 THEN excluded.owner ELSE "
+    + "(CAST(runtime_locks.owner AS INTEGER)+1)||' '||CASE WHEN " + slot + ">?3 THEN json_set(" + prior + ",'$[2]',0) "
+    + "ELSE json_array(CAST(?3 AS INTEGER),CAST(MIN(?5,(" + spent + ")+1) AS INTEGER),(" + spent + ")<?5) END END,locked_until=?2 "
+    + "WHERE runtime_locks.locked_until<?2 OR (runtime_locks.locked_until=?2 AND CAST(runtime_locks.owner AS INTEGER)<?4) "
+    + "RETURNING json_extract(substr(owner,instr(owner,' ')+1),'$[2]') AS accepted")
+    .bind(minute.name, minute.slot, burst.slot, minute.limit, burst.limit, burst.name);
 }
 
 function positive(value, fallback) {
@@ -65,7 +83,7 @@ export async function admitInteractive(env, id, now = Date.now(), { album, teach
     const slot = Math.floor(now / (period * 1000));
     return { name: `ingress:${subject}:${period}`, slot, period, limit, teacherId: teacher && subject === "all" ? id : null };
   });
-  const batch = count => env.DB.batch(rules.map((rule, index) => incrementAdmission(env.DB, count, rule, index !== 0)));
+  const batch = count => env.DB.batch([incrementAdmission(env.DB, count, rules[0]), userAdmission(env.DB, count, rules[1], rules[2])]);
   let results;
   try {
     results = await batch(durableCount);
@@ -79,7 +97,8 @@ export async function admitInteractive(env, id, now = Date.now(), { album, teach
     results = await batch(tableCount);
   }
   if (teacher && results[0]?.meta?.changes > 0) teacher.enrolled = Boolean(results[0].results?.[0]?.enrolled);
-  const rejected = rules.find((_, index) => !(results[index]?.meta?.changes > 0));
+  const rejected = !results[0]?.meta?.changes ? rules[0] : !results[1]?.meta?.changes ? rules[1]
+    : results[1].results?.[0]?.accepted === 1 ? null : rules[2];
   if (rejected) {
     if (cache.size >= 4096) cache.delete(cache.keys().next().value);
     cache.set(user, (rejected.slot + 1) * rejected.period * 1000);

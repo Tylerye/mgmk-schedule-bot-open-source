@@ -1,3 +1,5 @@
+import { pendingPublications, claimPublication, ownsPublication } from '../src/personal/night-publication.js';
+import { beginDataset, stageSchedules, finishDataset, fanoutBatch } from '../src/personal/ingest.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -581,4 +583,40 @@ test('delivery health starts at the pending index and excludes blocked and futur
   await f.store.batch(Array.from({ length: 100 }, (_,i) => f.store.jobStatement(user,'card',String(i),{due:+now+1})));
   const health = await deliveryHealth(f.store,now);
   assert.deepEqual([health.pendingJobs,health.jobLagSeconds],[1,2]);
+});
+
+test("night delivery lease is bounded to one activation, handles cooldown and refuses stale work", async t => {
+  const f = await personalFixture(["0005_partial_queue_indexes.sql","0006_partial_diagnostics_indexes.sql","0011_retention_indexes.sql"]);
+  t.after(() => f.close());
+  const {store,sqlite} = f, now = +local("20:01");
+  const id = "b".repeat(64), card = await sampleSchedule("8Са","2026-11-13");
+  await store.run("INSERT INTO users(user_id,group_id) VALUES(20,?)",card.canonicalGroup);
+  await beginDataset(store,{id,date:card.date,generation:2,manifest:{[card.canonicalGroup]:card.hash},observations:[]});
+  await stageSchedules(store,id,[card]);
+  assert.equal(await finishDataset(store,id,now,true),true);
+  assert.equal(await finishDataset(store,id,now+1,true),false);
+  assert.equal((await pendingPublications(store,now+1))[0][0],id);
+  assert.equal(await claimPublication(store,id,now+30000),null);
+  await fanoutBatch(store,now);
+  assert.equal(await claimPublication(store,id,now+28999),null);
+  const claims = await Promise.all([1,2].map(() => claimPublication(store,id,now+30000)));
+  assert.equal(claims.filter(Boolean).length,1);
+  const owner = claims.find(Boolean);
+  assert.ok(await ownsPublication(store,id,owner,now+30001));
+  assert.equal(await ownsPublication(store,id,"wrong",now+30001),false);
+  assert.equal(await ownsPublication(store,id,owner,now+74000),false);
+  const sends = [];
+  const resume = { id,valid:()=>ownsPublication(store,id,owner,now+31000) };
+  const client = {call:async method=>{
+    sends.push(method);
+    throw Object.assign(new Error("cooldown"),{ apiRejected:true,errorCode:429,parameters:{retry_after:10} });
+  }};
+  await deliverUser(store,client,20,{now:new Date(now+31000),resume});
+  assert.equal(sends.length,1);
+  assert.ok((await store.first("SELECT next_at FROM rate_gate WHERE key='telegram'")).next_at>=now+41000);
+  await store.run("UPDATE active_versions SET generation=3 WHERE date=?",card.date);
+  assert.equal(await resume.valid(),false);
+  await deliverUser(store,client,20,{now:new Date(now+44000),resume});
+  assert.equal(sends.length,1);
+  for (const table of ["inbox","jobs"]) assert.ok(!sqlite.prepare("PRAGMA index_list("+table+")").all().some(r=>r.name===table+"_retention"));
 });

@@ -199,3 +199,25 @@ test("the HTML and all static dependencies use one immutable version, including 
   assert.match(headers, /\/app\/\r?\n +Cache-Control: no-cache/u);
   assert.match(headers, /\/app\/static\/\*\r?\n +Cache-Control: public, max-age=31536000, immutable/u);
 });
+
+test("the early signed request overlaps SDK loading and can be consumed only once for the same identity", async () => {
+  const fresh = "auth_date="+Math.floor(Date.now()/1000)+"&user="+encodeURIComponent(JSON.stringify({language_code:"en"}));
+  function launch(data, search="") {
+    const calls = [];
+    const window = { addEventListener() {} };
+    runInNewContext(bootSource, { window, document: { getElementById(){} }, setTimeout(){}, clearTimeout(){},
+      location:{ hash:"#tgWebAppData="+encodeURIComponent(data), search }, URLSearchParams, performance, AbortController,
+      async fetch(url,options) {
+        calls.push([url,options.headers.authorization]);
+        return Response.json({status:"ready"});
+      } });
+    return {window,calls};
+  }
+  assert.equal(launch(fresh,"?policy=1").calls.length,0);
+  assert.equal(launch("auth_date=1").calls.length,0);
+  const {window,calls} = launch(fresh);
+  assert.deepEqual(calls,[["./api/bootstrap?v=1&lang=en","tma "+fresh]]);
+  assert.equal((await window.takeEarlyBootstrap(fresh,"en")).data.status,"ready");
+  assert.equal(window.takeEarlyBootstrap,undefined);
+  assert.equal(launch(fresh).window.takeEarlyBootstrap("other","en"),null);
+});

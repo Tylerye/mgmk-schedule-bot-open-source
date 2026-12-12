@@ -1,3 +1,5 @@
+import { nightMarker } from "./night-publication.js";
+import { backgroundPolicy } from "../background-policy.js";
 import { mergeCatalog, groupKey } from "./catalog.js";
 import { jobConflictUpdate } from './store.js';
 import { enqueueMissingFanout, missingFanoutPrefix, missingFanoutStatement } from './missing-groups.js';
@@ -91,7 +93,7 @@ export async function activeSourceStatus(store, sourceId, date = null) {
   return { enabled: true, known, activeGeneration: active?.generation ?? null };
 }
 
-export async function finishDataset(store, id, now = Date.now()) {
+export async function finishDataset(store, id, now = Date.now(), resume = false) {
   const dataset = await store.first("SELECT * FROM datasets WHERE id=?", id);
   if (!dataset) throw new Error("Unknown dataset");
   if (dataset.status === "ready") return false;
@@ -125,6 +127,7 @@ export async function finishDataset(store, id, now = Date.now()) {
       dataset.date, dataset.generation, dataset.date, id],
   ];
   if (dataset.source_id) statements.splice(3, 0, missingFanoutStatement(dataset, now));
+  if (resume) statements.splice(dataset.source_id ? 5 : 4, 0, nightMarker(dataset, now));
   const results = await store.batch(statements);
   return Number(results[dataset.source_id ? 4 : 3]?.meta?.changes) > 0;
 }
@@ -161,10 +164,10 @@ export async function fanoutBatch(store, now = Date.now()) {
   await store.batch([
     ["UPDATE job_revision_sequence SET value=value+? WHERE id=1 AND EXISTS(" + recipients + ")", limit, event.dataset_id, event.date, 1],
     ["INSERT INTO jobs(id,user_id,epoch,kind,date,priority,due,payload,revision) "
-      + "SELECT CAST(u.user_id AS TEXT)||':card:'||?,u.user_id,u.epoch,'card',?,1,?,'{}',"
+      + "SELECT CAST(u.user_id AS TEXT)||':card:'||?,u.user_id,u.epoch,'card',?,1,?,?,"
       + "(SELECT value FROM job_revision_sequence WHERE id=1)-?+ROW_NUMBER() OVER (ORDER BY u.group_id,u.user_id) "
       + "FROM (" + recipients + ") u WHERE 1 " + jobConflictUpdate({ publication: true }),
-      event.date, event.date, now, limit, event.dataset_id, event.date, limit],
+      event.date, event.date, now, backgroundPolicy(new Date(now)).night ? JSON.stringify({ publication: event.dataset_id }) : '{}', limit, event.dataset_id, event.date, limit],
     ["WITH progress AS MATERIALIZED (SELECT group_id,MAX(user_id) next_cursor FROM (" + recipients + ") GROUP BY group_id) "
       + "UPDATE fanout SET cursor=COALESCE((SELECT next_cursor FROM progress WHERE group_id=fanout.group_id),cursor),"
       + "status=CASE WHEN EXISTS(SELECT 1 FROM users u WHERE u.group_id=fanout.group_id AND u.paused=0 AND u.blocked=0 "

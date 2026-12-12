@@ -78,7 +78,10 @@ test('workerd delivers a new publication without duplicate finish sends', async 
       if(new URL(request.url).pathname==='/test-inbox') {
         const pending=[];
         const response=await worker.fetch(new Request('http://localhost/inbox',request),env,{waitUntil(p){pending.push(p)}});
-        await Promise.all(pending);return response;
+        // waitUntil callbacks may register another foreground delivery while
+        // the first promise is running. Keep the invocation alive for those too.
+        while (pending.length) await Promise.all(pending.splice(0));
+        return response;
       }
       if(new URL(request.url).pathname==='/test-finish') {
         const pending=[];

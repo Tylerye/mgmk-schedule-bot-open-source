@@ -397,7 +397,8 @@ export async function teacherSurveySummary(database) {
 
 export async function writeTeacherStatus(database, key, value, now = new Date()) {
   await database.prepare("INSERT INTO teacher_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value "
-    + "WHERE COALESCE(json_extract(teacher_settings.value,'$.at'),'')<=? OR json_remove(teacher_settings.value,'$.at') IS NOT json_remove(excluded.value,'$.at')")
+    + (value.tick ? "WHERE COALESCE(json_extract(teacher_settings.value,'$.tick'),0)<json_extract(excluded.value,'$.tick') AND ? IS NOT NULL"
+      : "WHERE COALESCE(json_extract(teacher_settings.value,'$.at'),'')<=? OR json_remove(teacher_settings.value,'$.at') IS NOT json_remove(excluded.value,'$.at')"))
     .bind(key, JSON.stringify({ ...value, at: now.toISOString() }), new Date(now.getTime() - 180000).toISOString()).run();
 }
 

@@ -1,6 +1,6 @@
 // A plain script, older than the app's modules: when an old WebView cannot run
 // them, the screen says so instead of "Загружаем расписание…" forever.
-// Nothing is sent anywhere; the WebView version is shown to the user only.
+// The WebView version is shown to the user only.
 (function () {
   var shown = false;
   var sdk = document.getElementById("telegram-sdk");
@@ -35,4 +35,43 @@
   }, true);
   window.addEventListener("unhandledrejection", function () { setTimeout(function () { show(false); }, 0); });
   setTimeout(function () { show(true); }, 20000);
+})();
+
+// Overlap the signed request with the deferred SDK. Never use URL data to
+// select local storage, grant access or render a screen. The server verifies
+// the signature and the module consumes the response for an exact match.
+(function () {
+  try {
+    if (!location.hash || new URLSearchParams(location.search).get("policy") === "1") return;
+    var signed = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData");
+    if (!signed || signed.length > 16384) return;
+    var fields = new URLSearchParams(signed);
+    var issued = Number(fields.get("auth_date")) * 1000;
+    if (!isFinite(issued) || Date.now() < issued - 300000 || Date.now() > issued + 86400000) return;
+    var user = JSON.parse(fields.get("user") || "{}");
+    var lang = /^en/.test(user.language_code || "") ? "en" : "ru";
+    var started = performance.now();
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 12000);
+    var pending = fetch("./api/bootstrap?v=1&lang=" + lang, {
+      method: "POST", cache: "no-store", redirect: "error", signal: controller.signal,
+      headers: { authorization: "tma " + signed, "content-type": "application/json" }, body: "{}"
+    }).then(function (response) {
+      if (!response.ok) {
+        var error = new Error("api");
+        error.status = response.status;
+        throw error;
+      }
+      return response.json().then(function (data) {
+        return { data: data, owner: response.headers.get("X-Owner-Timing") === "1",
+          started: started, finished: performance.now() };
+      });
+    });
+    function clear() { clearTimeout(timer); }
+    pending.then(clear, clear);
+    window.takeEarlyBootstrap = function (data, language) {
+      delete window.takeEarlyBootstrap;
+      return data === signed && language === lang ? pending : null;
+    };
+  } catch (e) { /* SDK-only launch on older clients or malformed fragments. */ }
 })();

@@ -1,3 +1,4 @@
+import { collectClock, clockCollector, applyClocks } from "./maintenance-clock.js";
 import { bearerMatches, sameSecret } from "../src/secret-compare.js";
 import { admitInteractive } from "./ingress-admission.js";
 import { collectHomeworkMedia } from "../src/personal/homework-media.js";
@@ -170,7 +171,7 @@ function isPermanentTelegramFailure(error) {
   return error.errorCode >= 400 && error.errorCode < 500 && ![408, 429].includes(error.errorCode);
 }
 
-async function reconcile(env, store, config, logger, now = new Date()) {
+async function reconcile(env, store, config, logger, now = new Date(), deferSave = false) {
   const client = telegramClient(env, logger);
   if (!client.botId) await client.getMe();
   let result;
@@ -188,7 +189,7 @@ async function reconcile(env, store, config, logger, now = new Date()) {
   }
   store.state.health.lastTelegramSuccessAt = new Date().toISOString();
   store.state.health.lastReconcileSuccessAt = new Date().toISOString();
-  await store.save();
+  if (!deferSave) await store.save();
   return result;
 }
 
@@ -316,7 +317,7 @@ async function drainReadOnlyInbox(env, config, logger, updateId = null) {
         return;
       }
       const store = new D1StateStore(env.DB);
-      await store.load();
+      await store.load(true);
       // These commands only read a snapshot. Never save it over concurrent Cron
       // or callback changes; webhook delivery is tracked separately in D1.
       await processTelegramUpdates({
@@ -439,15 +440,21 @@ async function dispatchMaintenance(env, tick = new Date()) {
   const policy = backgroundPolicy(tick);
   const fullSourcePoll = policy.run && (policy.night || tick.getUTCMinutes() % 2 === 0);
   const lanes = policy.run ? maintenanceLanes(env).filter(lane => lane !== "teacher-source" || fullSourcePoll) : ["source"];
+  const issued = Date.now();
+  const clocks = clockCollector(env, issued);
   const results = await Promise.allSettled(lanes.map(async lane => {
     const path = "/internal/maintenance/" + (lane === "source" && !fullSourcePoll ? "source-probe" : lane);
     const response = await fetch(maintenanceOrigin + path, {
-      method: "POST", headers: await maintenanceHeaders(env, path),
+      method: "POST", headers: await maintenanceHeaders(env, path, issued),
       signal: AbortSignal.timeout(55_000), redirect: "manual",
     });
-    await response.body?.cancel();
-    if (!response.ok) throw new Error(`Maintenance ${lane}: HTTP ${response.status}`);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`Maintenance ${lane}: HTTP ${response.status}`);
+    }
+    clocks.add(lane, await response.json());
   }));
+  await clocks.finish();
   for (const [index, result] of results.entries()) if (result.status === "rejected") {
     logger.error("maintenance_dispatch_failed", { lane: lanes[index], error: result.reason.message });
   }
@@ -461,7 +468,16 @@ async function handleMaintenance(request, env, pathname, context) {
   const lane = probe ? "source" : pathname.slice("/internal/maintenance/".length);
   if (!maintenanceLanes(env).includes(lane)) return json({ ok: false }, 404);
   if (request.method !== "POST") return json({ ok: false }, 405);
-  const interval = Math.floor(Number(request.headers.get("x-maintenance-time")) / 60000);
+  const tick = Number(request.headers.get("x-maintenance-time"));
+  const interval = Math.floor(tick / 60000);
+  const stamp = { tick, version: env.CF_VERSION_METADATA?.id ?? "local" };
+  const teacher = lane.startsWith("teacher-");
+  const preview = teacher && TEACHER_ACCOUNTS.some(t => t.sourceTeacherId && "teacher-"+t.id === lane);
+  const success = async (patch, force = false) => {
+    const receipt = !force && await collectClock(env, lane, tick, context);
+    if (receipt) return receipt;
+    await patchHealth(env.DB, { ...patch, [lane+"Stamp"]: stamp }, { lane, tick });
+  };
   const combinedSourceLease = lane === "source" || lane === "teacher-source";
   const claim = async () => (await env.DB.prepare("INSERT INTO runtime_locks(name,owner,locked_until) VALUES(?,'maintenance',?) ON CONFLICT(name) DO UPDATE SET locked_until=excluded.locked_until WHERE runtime_locks.locked_until<excluded.locked_until").bind(`maintenance-admission:${lane}`, interval).run()).meta?.changes > 0;
   // Idle probes only read current state and coalesce health. Claim the signed
@@ -474,23 +490,29 @@ async function handleMaintenance(request, env, pathname, context) {
     : lane === "attention"
     ? attentionMaintenance(env, configFromEnv(env), createLogger(env.LOG_LEVEL || "info"), claim).then(async result => {
       if (result?.duplicate) return result;
-      await patchHealth(env.DB, { lastAttentionSuccessAt: new Date().toISOString(), attentionError: null }, { heartbeatKey: "lastAttentionSuccessAt" });
+      return success({ lastAttentionSuccessAt: new Date().toISOString(), attentionError: null });
     })
-    : scheduled(env, lane, combinedSourceLease || lane === "live" ? interval : null, lane === "queues" ? claim : null, probe);
+    : scheduled(env, lane, combinedSourceLease || lane === "live" ? interval : null, lane === "queues" ? claim : null, probe, { success, stamp });
   // Keep the claimed work alive if the caller disconnects. Never retry an
   // ambiguous dispatch inside the same tick; durable queues resume next minute.
   context.waitUntil(task.catch(() => {}));
   try {
     const result = await task;
     if (result?.duplicate) return json({ ok: true, duplicate: true });
-    if (lane.startsWith("teacher-") && (result?.acquired || result?.checked)) {
-      await writeTeacherStatus(env.DB, `health:${lane}`, { error: false, ...(lane === "teacher-source" ? result.value : {}) });
+    if (teacher && (result?.acquired || result?.checked)) {
+      const status = { error: false, ...(lane === "teacher-source" ? result.value : {}) };
+      if (!preview) {
+        const receipt = await collectClock(env, lane, tick, context, status);
+        if (receipt) return json({ ok: true, lane, ...receipt });
+        Object.assign(status, stamp);
+      }
+      await writeTeacherStatus(env.DB, "health:"+lane, status);
     }
-    return json({ ok: true });
+    return json({ ok: true, lane, stamp: result?.stamp });
   }
   catch (error) {
-    if (lane.startsWith("teacher-")) await writeTeacherStatus(env.DB, `health:${lane}`, { error: true });
-    if (lane === "attention") await patchHealth(env.DB, { attentionError: { at: new Date().toISOString(), event: "attention" } });
+    if (teacher) await writeTeacherStatus(env.DB, "health:"+lane, { error: true, ...(preview ? {} : stamp) });
+    else await patchHealth(env.DB, { [lane+"Stamp"]: stamp, [lane+"Error"]: { at: new Date().toISOString(), event: lane } }, { lane, tick });
     createLogger(env.LOG_LEVEL || "info").error("maintenance_failed", { lane, error: error.message });
     return json({ ok: false }, 503);
   }
@@ -527,7 +549,7 @@ async function pollTeacherSource(env, config, logger, interval = null) {
   }, { name: "teacher-source", leaseMs: 180000, interval });
 }
 
-async function scheduled(env, lane = "all", interval = null, admit = null, probe = false) {
+async function scheduled(env, lane = "all", interval = null, admit = null, probe = false, clock = null) {
   const config = configFromEnv(env);
   const now = new Date();
   const cacheKey = JSON.stringify([env.CF_VERSION_METADATA?.id ?? "local", config.bells, config.pinSwitchTime, config.timezone, config.displayGroup]);
@@ -536,8 +558,7 @@ async function scheduled(env, lane = "all", interval = null, admit = null, probe
     const state = row?.json ? JSON.parse(row.json) : null;
     if (state?.chatId && state.health?.liveCacheKey === cacheKey && state.health?.nextLiveReconcileAt > now.getTime()
       && !state.health?.liveError) {
-      await patchHealth(env.DB, { lastReconcileSuccessAt: now.toISOString(), lastCronCompletedAt: now.toISOString(), liveError: null }, { heartbeatKey: "lastReconcileSuccessAt", now });
-      return;
+      return clock.success({ lastReconcileSuccessAt: now.toISOString(), lastCronCompletedAt: now.toISOString(), liveError: null });
     }
   }
   const logger = createLogger(env.LOG_LEVEL || "info");
@@ -561,9 +582,12 @@ async function scheduled(env, lane = "all", interval = null, admit = null, probe
     reapplyFutureBellSchedule(store.state, config);
     try {
       const renderedAt = new Date();
-      await reconcile(env, store, config, logger, renderedAt);
+      await reconcile(env, store, config, logger, renderedAt, lane === "live");
       if (lane === "live") {
         store.state.health.liveCacheKey = cacheKey;
+        store.state.health.liveStamp = clock.stamp;
+        store.state.health.liveError = null;
+        store.state.health.lastCronCompletedAt = new Date().toISOString();
         // If an API call straddles a lesson boundary, leave an expired deadline
         // so the next tick catches up; never skip that boundary until the next.
         store.state.health.nextLiveReconcileAt = nextLiveReconcileAt(store.state, config, renderedAt);
@@ -572,6 +596,7 @@ async function scheduled(env, lane = "all", interval = null, admit = null, probe
     finally { await store.save(); }
   }, { interval: lane === "live" ? interval : null }));
   if (lane === "live" && interval !== null && telegram && !telegram.acquired) return { duplicate: true };
+  if (lane === "live" && telegram?.acquired) return;
   if (telegram && !telegram.acquired) logger.warn("reconcile_deferred", { reason: "state_lock_busy" });
   if (lane === "all") await phase("telegram_inbox", () => drainInbox(env, config, logger));
   }
@@ -625,13 +650,21 @@ async function scheduled(env, lane = "all", interval = null, admit = null, probe
   }
   const latest = errors.at(-1);
   const failure = latest ? { at: new Date().toISOString(), event: latest.event, message: latest.error.message } : null;
-  await patchHealth(env.DB, {
+  const patch = {
     ...sourceHealth,
     lastCronCompletedAt: new Date().toISOString(),
     ...(lane === "queues" && !failure ? { lastQueuesSuccessAt: new Date().toISOString() } : {}),
     // One successful lane must not erase another lane's unresolved failure.
     ...(lane === "all" ? { lastError: failure } : { [`${lane}Error`]: failure }),
-  }, { heartbeatKey: lane === "source" ? "lastSourcePollSuccessAt" : lane === "queues" ? "lastQueuesSuccessAt" : undefined });
+  };
+  if (clock) {
+    if (failure) {
+      await patchHealth(env.DB, { ...patch, [lane+"Stamp"]: clock.stamp }, { lane, tick: clock.stamp.tick });
+      throw errors[0].error;
+    }
+    return clock.success(patch, Boolean(sourceHealth.lastSourceChangeAt));
+  }
+  await patchHealth(env.DB, patch);
   logger.info("cron_cycle_complete", { lane, ok: errors.length === 0 });
   if (errors.length > 0) throw errors[0].error;
 }
@@ -668,7 +701,8 @@ export default {
       const window = healthReadWindows.get(env);
       if (window && now - window.start < 60000 && window.count >= 6) return json({ ok: false }, 429);
       healthReadWindows.set(env, !window || now - window.start >= 60000 ? { start: now, count: 1 } : { ...window, count: window.count + 1 });
-      const state = await new D1StateStore(env.DB).load();
+      const store = new D1StateStore(env.DB);
+      const state = await store.load(true);
       const background = backgroundPolicy(new Date(now));
       const failure = state.health.liveError ?? state.health.sourceError ?? state.health.queuesError ?? state.health.attentionError ?? state.health.lastError;
       const stale = Boolean(state.chatId) && [state.health.lastSourcePollSuccessAt, state.health.lastReconcileSuccessAt,
@@ -678,6 +712,7 @@ export default {
       if (env.TEACHERS_ENABLED === "true") {
         const rows = (await env.DB.prepare("SELECT key,value FROM teacher_settings WHERE key LIKE 'health:teacher-%'").all()).results;
         const health = Object.fromEntries(rows.map(r => [r.key.slice(7), JSON.parse(r.value)]));
+        applyClocks(state.health, store.clocks, health);
         const lanes = maintenanceLanes(env).filter(l => l.startsWith("teacher-"));
         teachers = { enabled: true, stale: lanes.some(l => !health[l]?.at || health[l]?.error || now - Date.parse(health[l].at) > background.staleAfterMs) };
       }
