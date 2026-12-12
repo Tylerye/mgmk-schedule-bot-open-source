@@ -3,7 +3,13 @@ import { readFile } from "node:fs/promises";
 import { compactSchedule, MAX_STAGE_BYTES, MAX_STAGE_SCHEDULES } from "../src/personal/ingest.js";
 import { parseAllGroupSchedules } from "../src/personal/parse.js";
 
-export const personalFingerprint = source => JSON.stringify([source.id, source.lastModified ?? null, source.contentLength ?? null, source.etag ?? null]);
+// Keep these inputs in sync with the workflow path filter. Ignore checkout line endings.
+const parserVersion = createHash("sha256");
+for (const path of ["src/personal/parse.js", "src/pdf/extract-inprocess.js", "src/schedule/student-table.js", "src/schedule/timeline.js", "config/bells.json"]) {
+  parserVersion.update(path).update((await readFile(new URL("../" + path, import.meta.url), "utf8")).replaceAll("\r\n", "\n"));
+}
+const revision = parserVersion.digest("hex");
+export const personalFingerprint = source => JSON.stringify([revision, source.id, source.lastModified ?? null, source.contentLength ?? null, source.etag ?? null]);
 
 export async function publishPersonalSource({ pdf, bells, source, contentHash, generation, request, reports }) {
   const report = { date: source.scheduleDate, scope: "personal", generation, published: false, groups: 0, events: [] };

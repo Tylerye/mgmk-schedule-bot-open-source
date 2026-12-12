@@ -62,3 +62,14 @@ test("empty force date retains ordinary recovery and a forced date ignores an un
     path: "/internal/personal/source-error", body: { date: target.date, generation: now.getTime() },
   });
 });
+
+test("recovery notices an old parser revision once within the existing window", async t => {
+  const { run, downloads } = fixture(t, ({ id }) => {
+    const current = JSON.parse(personalFingerprint({ id }));
+    assert.match(current[0], /^[a-f0-9]{64}$/);
+    if (id === target.id) current[0] = "old";
+    return { known: { fingerprint: JSON.stringify(current) } };
+  });
+  await assert.rejects(run(""), /recovery incomplete/);
+  assert.deepEqual(downloads, [target.id]);
+});

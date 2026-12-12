@@ -250,3 +250,16 @@ test("support details render from the private binding without entering the job p
   assert.doesNotMatch(calls[0].body.text, /IBAN|Пополнение счета/u);
   assert.equal(calls[0].body.reply_markup.inline_keyboard[0][0].callback_data, "personal:support");
 });
+
+test("rejection receipts retain only code and classification", async t => {
+  const { store, close } = await personalFixture(); t.after(close);
+  await store.run("INSERT INTO users(user_id) VALUES(100)");
+  const user = await store.user(100);
+  for (const [i, description] of ["message not found", "not enough rights", "invalid message", "unknown"].entries()) {
+    const code = i === 3 ? 409 : 400;
+    const client = { async call() { throw { errorCode: code, description, apiRejected: true }; } };
+    await telegramOperation(store, client, user, "reject" + i, "unpinChatMessage", {}, now.getTime() + i*5000);
+    const row = await store.first("SELECT result FROM operations WHERE id=?", "100:reject" + i);
+    assert.deepEqual(JSON.parse(row.result), { code, class: ["not_found","rights","bad_request","other"][i], replaceable: false });
+  }
+});

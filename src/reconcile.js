@@ -159,10 +159,16 @@ export function desiredPinnedDate(state, config, now) {
   return state.pinnedSchedule?.date ?? null;
 }
 
+function isCurrentPin(item, current) {
+  return current && String(item.chatId) === String(current.chatId)
+    && Number(item.messageId) === Number(current.messageId);
+}
+
 async function retryPendingUnpins({ client, store, logger }) {
   const pending = [...new Map(store.state.pendingUnpinMessageIds.map((item) => [`${item.chatId}:${item.messageId}`, item])).values()];
   store.state.pendingUnpinMessageIds = [];
   for (const item of pending) {
+    if (isCurrentPin(item, store.state.pinnedSchedule)) continue;
     try {
       await client.unpinOwnMessage(item.chatId, item.messageId);
     } catch (error) {
@@ -274,6 +280,7 @@ export async function ensureDesiredState({ client, store, config, logger, now = 
       }
       const oldPin = currentPin ? { ...currentPin } : null;
       store.state.pinnedSchedule = { chatId: String(store.state.chatId), date: desiredDate, messageId: desiredMessageId };
+      store.state.pendingUnpinMessageIds = store.state.pendingUnpinMessageIds.filter(item => !isCurrentPin(item, store.state.pinnedSchedule));
       await store.save();
       if (oldPin && Number(oldPin.messageId) !== Number(desiredMessageId)) {
         try {

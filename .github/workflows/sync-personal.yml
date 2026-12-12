@@ -1,5 +1,13 @@
 name: Recover personal pilot source
 on:
+  push:
+    branches: [main]
+    paths:
+      - src/personal/parse.js
+      - src/pdf/extract-inprocess.js
+      - src/schedule/student-table.js
+      - src/schedule/timeline.js
+      - config/bells.json
   workflow_dispatch:
     inputs:
       force_date:
@@ -14,6 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sync:
+    if: github.event_name == 'workflow_dispatch' || github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

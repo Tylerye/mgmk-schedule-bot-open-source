@@ -521,3 +521,24 @@ test("pinChatMessage permission errors are warnings rather than reconciliation f
   assert.equal(context.store.state.pinnedSchedule, null);
   assert.equal(context.calls.filter(({ method }) => method === "send").length, 1);
 });
+
+test("rotation retires stale cleanup only for the current chat and message", async () => {
+  const c = fixture(["2026-09-15", "2026-09-17"]);
+  const run = now => ensureDesiredState({ ...c, config, now });
+  await run(afterCutoff);
+  c.store.state.schedules["2026-09-16"] = record("2026-09-16");
+  const original = c.client.unpinOwnMessage;
+  c.client.unpinOwnMessage = async () => { throw new Error("offline"); };
+  await run(new Date("2026-09-16T08:00Z"));
+  c.client.unpinOwnMessage = original;
+  c.calls.length = 0;
+  c.store.state.pendingUnpinMessageIds.push({ chatId: "-2002", messageId: 102 });
+  await run(new Date("2026-09-16T13:02Z"));
+  assert.deepEqual(c.calls.filter(x => x.method.endsWith("pin")).map(x => [x.method,x.chatId,x.messageId]),
+    [["pin","-1001",102],["unpin","-1001",103],["unpin","-2002",102]]);
+  c.calls.length = 0;
+  c.store.state.pendingUnpinMessageIds.push({ chatId: -1001, messageId: "102" });
+  await run(new Date("2026-09-16T13:03Z"));
+  assert.equal(c.calls.some(x => x.method === "unpin"), false);
+  assert.deepEqual(c.store.state.pendingUnpinMessageIds, []);
+});

@@ -155,14 +155,19 @@ export async function telegramOperation(store, client, user, key, method, body, 
       await store.run("UPDATE operations SET status='uncertain' WHERE id=?", id);
       return { uncertain: true };
     }
+    const code = error.apiRejected && Number.isInteger(error.errorCode) ? error.errorCode : null;
+    const refusal = code === null ? {} : { code, class:
+      code === 403 || /not enough rights|forbidden|administrator rights/i.test(error.description ?? "") ? "rights"
+        : code === 404 || /not found/i.test(error.description ?? "") ? "not_found"
+        : code === 400 ? "bad_request" : "other" };
     if (error.errorCode === 403 && error.apiRejected) {
-      await store.batch([["UPDATE users SET blocked=1,next_due=NULL WHERE user_id=?", user.user_id], ...(journal ? [["UPDATE operations SET status='retry' WHERE id=?", id]] : [])]);
+      await store.batch([["UPDATE users SET blocked=1,next_due=NULL WHERE user_id=?", user.user_id], ...(journal ? [["UPDATE operations SET status='retry',result=? WHERE id=?", JSON.stringify(refusal), id]] : [])]);
       return { blocked: true };
     }
     if (error.errorCode === 429) {
       const retryAt = (clock?.() ?? now) + Math.max(1, Number(error.parameters?.retry_after) || 30) * 1000;
       cooldownUntil = Math.max(cooldownUntil, retryAt);
-      await store.batch([["UPDATE rate_gate SET next_at=MAX(next_at,?) WHERE key='telegram'", retryAt], ...(journal ? [["UPDATE operations SET status='retry' WHERE id=?", id]] : [])]);
+      await store.batch([["UPDATE rate_gate SET next_at=MAX(next_at,?) WHERE key='telegram'", retryAt], ...(journal ? [["UPDATE operations SET status='retry',result=? WHERE id=?", JSON.stringify(refusal), id]] : [])]);
       const count = await store.setting("429", 0);
       await store.setSetting("429", count + 1);
       return { retryAt };
@@ -170,7 +175,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
     const permanent = error.apiRejected && error.errorCode >= 400 && error.errorCode < 500;
     const replaceable = permanent && method === 'editMessageText' && /message to edit not found/iu.test(error.description ?? '');
     const missingPin = permanent && method === 'pinChatMessage' && /message to pin not found/iu.test(error.description ?? '');
-    const failure = { replaceable, ...(missingPin ? { missingPin: true } : {}) };
+    const failure = { ...refusal, replaceable, ...(missingPin ? { missingPin: true } : {}) };
     if (journal) await store.run("UPDATE operations SET status=?,result=? WHERE id=?", permanent ? "failed" : "retry", JSON.stringify(failure), id);
     return permanent ? { failed: true, ...failure } : { retryAt: now + 5000 };
   }
