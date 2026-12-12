@@ -11,16 +11,16 @@ test("launch starts one signed bootstrap before screens, never for policy or exp
   const html = await readFile(new URL("index.html", app), "utf8");
   assert.match(html, /telegram-web-app\.js[\s\S]*type="module" src="\.\/start\.js"[\s\S]*type="module" src="\.\/app\.js"/u);
   const script = (await readFile(new URL("start.js", app), "utf8")).replace(/^import .*$/gmu, "").replaceAll("export ", "");
-  const launch = (search, initData) => {
+  const launch = (search, initData, owner = false) => {
     const calls = [];
-    const take = runInNewContext(script + "\ntakeLaunch", {
+    const take = runInNewContext(script + "\n({takeLaunch, launchSummary, timing})", {
       state: { lang: "ru" }, initData, location: { search }, URLSearchParams, performance, AbortSignal,
       async fetch(url, options) {
         calls.push([url, options.headers.authorization]);
-        return Response.json({ status: "ready" });
+        return Response.json({ status: "ready" }, { headers: { "X-Owner-Timing": owner ? "1" : "0" } });
       },
     });
-    return { calls, take };
+    return { calls, take: take.takeLaunch, ...take };
   };
   const fresh = "auth_date=" + Math.floor(Date.now()/1000);
   for (const skip of [launch("?policy=1", fresh), launch("", ""), launch("", "auth_date=1")]) {
@@ -31,6 +31,12 @@ test("launch starts one signed bootstrap before screens, never for policy or exp
   assert.deepEqual(open.calls, [["./api/bootstrap?v=1&lang=ru", "tma " + fresh]]);
   assert.equal((await open.take()).status, "ready");
   assert.equal(open.take(), null);
+  open.timing("render", 0);
+  assert.equal(open.launchSummary(), "");
+  const admin = launch("", fresh, true);
+  await admin.take();
+  admin.timing("render", 0);
+  assert.match(admin.launchSummary(), /SDK .*bootstrap .*кадр .*мс/u);
 });
 
 function bootFixture(alreadyStarted = false) {
@@ -44,7 +50,7 @@ function bootFixture(alreadyStarted = false) {
     window, navigator: { language: "ru", userAgent: "Chrome/87.0" },
     document: {
       documentElement: { getAttribute: () => alreadyStarted ? "1" : null },
-      getElementById: () => status,
+      getElementById: id => id === "status" ? status : null,
       createElement: () => ({}),
     },
     setTimeout(callback, delay) { timers.push({ callback, delay }); },

@@ -46,6 +46,7 @@ test("workerd isolates D1 and authenticated service bindings; staged data is inv
     assert.equal((await post("finish", { id: input.id })).status, 200);
     const health = await (await post("health", {})).json();
     assert.equal(health.groups, 1); assert.equal(health.days, 1); assert.equal(health.users, 1);
+    assert.equal(health.storage.snapshots, 1); assert.equal(health.storage.jobs, 1);
     const received = await mf.dispatchFetch("http://localhost/telegram/webhook", { method: "POST", headers: { "x-telegram-bot-api-secret-token": "hook" },
       body: JSON.stringify({ update_id: 99, message: { text: "/start", chat: { id: 100, type: "private" }, from: { id: 100 } } }) });
     assert.equal(received.status, 200);

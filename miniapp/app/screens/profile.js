@@ -1,3 +1,4 @@
+import { launchSummary } from "../start.js";
 import { state, words, motionLevel, saveMotion, haptic, webApp } from "../model.js";
 import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, confirmAction } from "../ui.js";
 import { back, push } from "../nav.js";
@@ -38,6 +39,8 @@ export function profile(parent) {
     ...["guide", "privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title, () => push(view => legalScreen(view, kind)))),
     ListRow(w.contact, writeAuthor, w.contactHint)));
   parent.append(Footnote());
+  const summary = launchSummary();
+  if (summary) parent.append(make("p", summary, "footnote"));
 }
 
 export function settingsScreen(parent) {

@@ -1,7 +1,6 @@
 import { commandsWhenIdle, manualJobsOnly, personalQuota } from './quota.js';
 import { dateInTimezone } from '../dates.js';
 const stoppedDays = new WeakMap();
-const idleReadEstimate = new WeakMap();
 const notice = "COALESCE(json_extract(jobs.payload,'$.missingNotice'),json_extract(excluded.payload,'$.missingNotice'))";
 const keepMissingNotice = payload => `CASE WHEN ${notice} IS NULL THEN ${payload} ELSE json_set(${payload},'$.missingNotice',json(${notice})) END`;
 const replaceJob = `payload=${keepMissingNotice('excluded.payload')},revision=excluded.revision,status='pending',completed_at=NULL`;
@@ -260,28 +259,19 @@ export class PersonalStore {
     if (cached?.day === day && cached.lane === 'interactive' && cached.until > now.getTime()) return false;
     // Probe jobs_ready(status,priority,due) once per supported priority.
     // Unknown priorities conservatively wake the router, including legacy jobs.
-    // Match the normal router admission headroom, even for the last idle tick.
-    const estimate = idleReadEstimate.get(this.db) ?? 8;
     const [recovery, ...recoveryArgs] = this.recoveryCandidate(now);
-    const result = await this.run("UPDATE budgets SET requests=requests+2,rows_read=rows_read+?,rows_written=rows_written+2"
-      + " WHERE day=? AND requests+2<22000 AND rows_read+2000<800000 AND rows_written+20<?"
-      + " AND NOT EXISTS(SELECT 1 FROM inbox WHERE status='pending')"
+    // Do not create a budget row on a quiet UTC rollover. All real work
+    // still goes through the atomic router reservation below.
+    const idle = await this.first("SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM inbox WHERE status='pending')"
       + " AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.status='pending' AND j.priority IN (-2,-1,0,1,2,3,4,5) AND j.due<=?"
       + " AND EXISTS(SELECT 1 FROM users u WHERE u.user_id=j.user_id AND u.blocked=0))"
       + " AND NOT EXISTS(SELECT 1 FROM jobs WHERE status='pending' AND priority < -2)"
       + " AND NOT EXISTS(SELECT 1 FROM jobs WHERE status='pending' AND priority > 5)"
       + " AND NOT EXISTS(SELECT 1 FROM fanout WHERE status='pending')"
       + " AND NOT EXISTS(SELECT 1 FROM users WHERE paused=0 AND blocked=0 AND next_due<=?)"
-      + " AND NOT (rows_written+220<? AND " + recovery + ")",
-      estimate, day, this.quota.background, now.getTime(), now.getTime(), this.quota.source, ...recoveryArgs);
-    if (!result.meta.changes) return false;
-    const measured = this.read + 1;
-    if (estimate !== measured || this.written !== 1) {
-      this.reserved = { read: estimate, written: 2 };
-      await this.flushBudget(now);
-      idleReadEstimate.set(this.db, measured);
-    }
-    return true;
+      + " AND NOT (" + recovery + " AND NOT EXISTS(SELECT 1 FROM budgets WHERE day=? AND rows_written+220>=?))",
+      now.getTime(), now.getTime(), ...recoveryArgs, day, this.quota.source);
+    return Boolean(idle);
   }
   async budget(now = new Date(), requests = 1, { service = false, router = false, userWork = false, lane = service ? 'service' : 'interactive', with: statements = [] } = {}) {
     const day = now.toISOString().slice(0, 10); // Account daily quotas use UTC.

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { personalFixture, sampleSchedule, installSchedules } from './helpers/personal-fixture.js';
 import { enqueuePersonalUpdate, processPersonalInbox } from '../src/personal/inbox.js';
 import { PersonalStore } from '../src/personal/store.js';
-import { deliverUser, enqueueDue } from '../src/personal/delivery.js';
+import { deliverUser, enqueueDue, deliveryHealth } from '../src/personal/delivery.js';
 import { renderPersonal, nextRenderAt, nextPersonalPinAt, choosePersonalPin } from '../src/personal/view.js';
 
 const local = (time, day='2026-11-12') => new Date(`${day}T${time}:00+03:00`);
@@ -546,4 +546,49 @@ test('publication during clock edit leaves the overdue card recoverable', async 
   assert.equal((await f.store.card(f.user, f.s.date)).parts[0].hash, null);
   await deliverUser(f.store, f.client, 100, { now: local('09:01'), catchUp: true });
   assert.equal((await f.store.card(f.user, f.s.date)).schedule_hash, newer.hash);
+});
+
+test('idle ticks stay read-only with or without a UTC budget row', async t => {
+  const f = await personalFixture(['0005_partial_queue_indexes.sql']);
+  t.after(() => f.close());
+  for (const day of [null, '2026-11-12']) {
+    if (day) await f.store.run('INSERT INTO budgets(day) VALUES(?)', day);
+    const before = f.sqlite.prepare('SELECT total_changes() n').get().n;
+    assert.equal(await f.store.accountIdleTick(local('08:00')), true);
+    assert.equal(f.sqlite.prepare('SELECT total_changes() n').get().n, before);
+  }
+  await f.store.run('INSERT INTO users(user_id,next_due) VALUES(100,0)');
+  assert.equal(await f.store.accountIdleTick(local('08:00')), false);
+});
+
+test('delivery health starts at the pending index and excludes blocked and future jobs', async t => {
+  const f = await personalFixture(['0005_partial_queue_indexes.sql']);
+  t.after(() => f.close());
+  const now = local('09:00');
+  const first = f.store.first.bind(f.store);
+  f.store.first = async (sql,...args) => {
+    if (sql.includes('FROM jobs')) {
+      const plan = (await f.store.all('EXPLAIN QUERY PLAN '+sql,...args)).map(r => r.detail).join(' ');
+      assert.match(plan, /jobs_ready.*SEARCH u USING INTEGER PRIMARY KEY/u);
+      assert.doesNotMatch(plan, /SCAN u\b/u);
+    }
+    return first(sql,...args);
+  };
+  assert.equal((await deliveryHealth(f.store,now)).pendingJobs,0);
+  await f.store.run('INSERT INTO users(user_id,blocked) VALUES(1,1),(2,0)');
+  for (const id of [1,2]) await f.store.enqueue(await f.store.user(id),'card','old',{due:+now-id*1000});
+  const user = await f.store.user(2);
+  await f.store.batch(Array.from({ length: 100 }, (_,i) => f.store.jobStatement(user,'card',String(i),{due:+now+1})));
+  const health = await deliveryHealth(f.store,now);
+  assert.deepEqual([health.pendingJobs,health.jobLagSeconds],[1,2]);
+});
+
+for (const day of ['2026-11-13','2026-11-17']) test('midnight and overdue full cards survive an outage through '+day, async t => {
+  const f = await fixture(t);
+  await f.store.run("UPDATE cards SET mode='full' WHERE date=?",f.s.date);
+  await f.store.run("INSERT INTO cards(user_id,group_id,date,parts) VALUES(100,?,'2025-01-01','invalid'),(100,'OTHER',?,'invalid')", f.s.canonicalGroup,day);
+  await enqueueDue(f.store,+local('00:00',day));
+  const jobs = await f.store.all("SELECT date FROM jobs WHERE kind='card' AND status='pending'");
+  assert.ok(jobs.some(j => j.date===f.s.date));
+  assert.ok(jobs.every(j => [f.s.date,f.tomorrow.date].includes(j.date)));
 });
