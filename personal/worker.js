@@ -32,6 +32,29 @@ const CRON_PUMP_MS = 50000;
 const FINISH_SETTLE_MS = 29000;
 const DELIVERY_WAVE_USERS = 44;
 const STALE_INBOX_MS = 30 * 60000, BUSY_SKIP_LIMIT = 30;
+const uploadConflict = reason => json({ ok: false, reason }, 409);
+function priorUpload(row, cutoff) {
+  if (row.status === "done") return json({ complete: true });
+  if (row.status === "pending" || (row.status === "uploading" && row.received_at > cutoff))
+    return uploadConflict("upload_busy");
+  if (row.status === "uploading" || row.status === "conflict") return uploadConflict("upload_uncertain");
+  return json({ ok: false }, 409);
+}
+async function uploadUser(store, input, group) {
+  const user = await store.user(input.userId, { privacy: input.requirePrivacy });
+  if (!user?.user_id || user.blocked || user.group_id !== group
+    || (input.requirePrivacy && (!user.privacy_id || user.privacy_deleting))) return null;
+  return user;
+}
+async function inboxConflict(store, env, update) {
+  if (update.action !== "hw:media") return json({ ok: false }, 409);
+  if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, update.userId, env.ADMIN_USER_ID))
+    return json({ ok: false }, 403);
+  const state = await readHomework(store, update.userId);
+  const item = state.items.find(entry => String(entry.id) === String(update.id));
+  if (!item || !await uploadUser(store, update, item.group)) return json({ ok: false }, 403);
+  return uploadConflict("upload_uncertain");
+}
 // The update enters the queue only when the budget reservation before it in
 // the same batch changed its row: a refused tap is never visible to Cron.
 const admitAfterReserve = ([sql, ...args]) => [sql + " AND changes()=1", ...args];
@@ -364,12 +387,17 @@ export default {
             }
             return file ? json({ id: file.id, type: file.t, name: file.n }) : json({ ok: false }, 404);
           }
-          if (paused || !Number.isSafeInteger(input.update_id) || input.update_id >= 0) return json({ ok: false }, 409);
-          const user = await store.user(userId);
-          if (!user || user.blocked || item.group !== user.group_id) return json({ ok: false }, 403);
-          const prior = await store.first("SELECT status FROM inbox WHERE update_id=? AND user_id=?", input.update_id, userId);
-          if (prior) return prior.status === "done" ? json({ complete: true }) : json({ ok: false }, 409);
-          if (!canAttach(state, item, input.type)) return json({ ok: false }, 409);
+          if (!Number.isSafeInteger(input.update_id) || input.update_id >= 0 || !["p", "d"].includes(input.type))
+            return json({ ok: false }, 400);
+          const user = await uploadUser(store, input, item.group);
+          if (!user) return json({ ok: false }, 403);
+          const cutoff = now.getTime() - 120000;
+          const current = () => store.first("SELECT status,received_at FROM inbox WHERE update_id=? AND user_id=?", input.update_id, userId);
+          const prior = await current();
+          if (prior?.status === "done") return json({ complete: true });
+          if (paused) return uploadConflict("uploads_paused");
+          if (prior) return priorUpload(prior, cutoff);
+          if (!canAttach(state, item, input.type)) return uploadConflict("attachment_limit");
           const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
           if (budget.mode === "stopped") return json({ ok: false }, 503);
           const reservationId = crypto.randomUUID();
@@ -377,9 +405,18 @@ export default {
             + "SELECT ?,?,'uploading',?,?,? WHERE (SELECT rows FROM security_storage_counts WHERE name='inbox')<100000 "
             + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>?)"
             + (input.requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0)" : ""),
-            input.update_id, userId, JSON.stringify({ id: Number(item.id), reservationId }), now.getTime(), now.getTime(), userId, now.getTime()-120000,
+            input.update_id, userId, JSON.stringify({ id: Number(item.id), reservationId }), now.getTime(), now.getTime(), userId, cutoff,
             ...(input.requirePrivacy ? [userId] : []));
-          if (!reservation.meta.changes) return json({ ok: false }, 409);
+          if (!reservation.meta.changes) {
+            // A concurrent request may have finished while we were reserving.
+            if (!await uploadUser(store, input, item.group)) return json({ ok: false }, 403);
+            const raced = await current();
+            if (raced) return priorUpload(raced, cutoff);
+            const slot = await store.first("SELECT (SELECT rows FROM security_storage_counts WHERE name='inbox') AS queued,"
+              + "EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>?) AS busy", userId, cutoff);
+            if (slot.queued != null && slot.queued < 100000 && slot.busy) return uploadConflict("upload_busy");
+            return json({ ok: false }, 409);
+          }
           const caption = item.media?.length ? "" : homeworkMediaCaption(item, user);
           return json({ caption, reservationId });
         }
@@ -399,7 +436,7 @@ export default {
         const prior = await store.first("SELECT status FROM inbox WHERE update_id=? AND user_id=?", update.update_id, update.userId);
         if (prior?.status === "done") return json({ ok: true });
         if (prior?.status === "rejected") return json({ ok: false }, 422);
-        if (prior?.status === "conflict") return json({ ok: false }, 409);
+        if (prior?.status === "conflict") return await inboxConflict(store, env, update);
       }
       if (!app && update?.action === "hw:media") {
         if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, update.userId, env.ADMIN_USER_ID))
@@ -492,7 +529,9 @@ export default {
             if (result.delivery) context.waitUntil(deliverInteractive(env, update.userId).catch(() => {}));
             row = await status();
           }
-          return row?.status === "done" ? json({ ok: true }) : json({ ok: false }, row?.status === "rejected" ? 422 : 409);
+          if (row?.status === "done") return json({ ok: true });
+          if (row?.status === "rejected") return json({ ok: false }, 422);
+          return await inboxConflict(store, env, update);
         }
         const admitted = budget.results?.length ? admittedUpdate(budget.results[0]) : await enqueuePersonalUpdate(store, update);
         if (!admitted) {

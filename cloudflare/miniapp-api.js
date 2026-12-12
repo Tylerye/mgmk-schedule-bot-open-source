@@ -74,6 +74,12 @@ export async function miniAppApi(request, env, route) {
     const response = await env.PERSONAL.fetch("https://personal.internal/" + path, { method: "POST",
       headers: { authorization: "Bearer " + env.PERSONAL_SHARED_SECRET, "content-type": "application/json" },
       body: JSON.stringify({ ...data, userId: id }) });
+    if (route === "media" && response.status === 409 && (path === "miniapp/upload" || path === "inbox")) {
+      const reason = (await response.json().catch(() => null))?.reason;
+      if (["upload_busy", "uploads_paused", "attachment_limit", "upload_uncertain"].includes(reason))
+        return Response.json({ ok: false, reason }, { status: 409, headers: jsonHeaders });
+      return fail(409);
+    }
     if (!response.ok) throw new InputError([400,403,404,409,413,422,429].includes(response.status) ? response.status : 503, "personal");
     return response;
   };
@@ -131,7 +137,9 @@ export async function miniAppApi(request, env, route) {
       const type = uploadType({ ...file, size: input.estimated === null ? 1 : Math.max(1,input.estimated-2) });
       const update_id = await appUpdateId(id, input.requestId);
       if (!type || !itemIdValid(itemId) || !update_id || !uploadMatchesType(file,input.sample)) return fail(400);
-      const admission = await (await personal("miniapp/upload", { itemId, type, update_id, requirePrivacy: privacy })).json();
+      const reservation = await personal("miniapp/upload", { itemId, type, update_id, requirePrivacy: privacy });
+      if (!reservation.ok) return reservation;
+      const admission = await reservation.json();
       if (admission.complete) return bootstrap(1);
       const photo = type === "p";
       const upload = input.body(String(id), photo ? "photo" : "document", admission.caption, (photo ? 10 : 20) * MiB);
@@ -151,7 +159,8 @@ export async function miniAppApi(request, env, route) {
       }
       const result = message && collectHomeworkMedia(message);
       if (!result || result.media.t !== type) return fail(502);
-      await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media, requirePrivacy: privacy });
+      const saved = await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media, requirePrivacy: privacy });
+      if (!saved.ok) return saved;
       return bootstrap(1);
     } finally { void input.cancel(); }
   }

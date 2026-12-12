@@ -6,34 +6,91 @@ import { runInNewContext } from "node:vm";
 const source = await readFile(new URL("../miniapp/app/media.js", import.meta.url), "utf8");
 const part = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
 
-// sendFile from the Mini App with a fake clock: pauses only move the clock.
+const app = await readFile(new URL("../miniapp/app/app.js", import.meta.url), "utf8");
+const model = await readFile(new URL("../miniapp/app/model.js", import.meta.url), "utf8");
+const busy = { reason: "upload_busy" };
+// Exercise the real api and queue with a fake clock and fetch.
 function harness(replies) {
   let clock = 0, ids = 0;
   const calls = [], waits = [], timeouts = [];
   const context = {
-    FormData, File,
+    FormData, File, Response, AbortSignal: { timeout: ms => ms }, authorization: () => "test",
+    state: { data: {}, lang: "ru" }, photosOf: () => [], findTask: () => null,
+    render() {}, settled() {}, accept() {}, haptic() {},
     Date: { now: () => clock },
     setTimeout: (callback, ms) => { waits.push(ms); clock += ms; callback(); },
     requestId: () => "id-" + ++ids,
-    api: async (route, body, { form, timeout }) => {
+    fetch: async (url, { body: form, signal: timeout }) => {
       calls.push(form.get("requestId"));
       timeouts.push(timeout);
       const reply = replies.shift();
-      if (typeof reply === "number") { clock += 1000; throw Object.assign(new Error("api"), { status: reply }); }
+      if (typeof reply === "number") { clock += 1000; return new Response(null, { status: reply }); }
       if (reply === "network") { clock += timeout; throw new TypeError("Failed to fetch"); }
-      return reply;
+      if (reply === "invalid") return new Response("{", { status: 409 });
+      if (reply?.status === "ready") return Response.json(reply);
+      clock += 1000;
+      return Response.json(reply ?? {}, { status: 409 });
     },
   };
-  const sendFile = runInNewContext(part("const pause =", "// Files go one by one") + "\nsendFile", context);
+  const code = [
+    model.slice(model.indexOf("const languages ="), model.indexOf("export const state =")),
+    "const words = () => languages[state.lang];",
+    app.slice(app.indexOf("export async function api("), app.indexOf("export function accept(")),
+    app.slice(app.indexOf("export function fail("), app.indexOf("// One request at a time")),
+    part("const pause =", "// Photo viewer:"),
+    "({ sendFile, uploadAll })",
+  ].join("\n").replaceAll("export ", "");
+  const { sendFile, uploadAll } = runInNewContext(code, context);
   const file = new File(["x"], "photo.jpg", { type: "image/jpeg" });
   let waiting = 0;
-  return { run: () => sendFile({ id: 7 }, file, () => { waiting++; }), calls, waits, timeouts, waiting: () => waiting };
+  const album = async () => {
+    await uploadAll({ id: 7 }, Array(3).fill({ file, kind: "d" }));
+    return context.state.flash;
+  };
+  return { album, run: () => sendFile({ id: 7 }, file, () => { waiting++; }), calls, waits, timeouts, waiting: () => waiting };
 }
+
+for (const [reason, message] of [
+  ["uploads_paused", /Загрузка вложений сейчас на паузе/u],
+  ["attachment_limit", /Больше вложений добавить нельзя/u],
+  ["upload_uncertain", /Обнови ДЗ и проверь вложения перед повтором/u],
+]) {
+  test(reason + " stops immediately and explains a partial upload", async () => {
+    const single = harness([{ reason }]);
+    await assert.rejects(single.run(), error => error.status === 409 && error.reason === reason);
+    assert.deepEqual(single.waits, []);
+    const partial = harness([{ status: "ready" }, { reason }]);
+    const flash = await partial.album();
+    assert.deepEqual(partial.calls, ["id-1", "id-2"]);
+    assert.match(flash, /Подтверждено 1 из 3/u);
+    assert.match(flash, message);
+  });
+}
+
+test("old, malformed or unknown 409 responses never retry", async () => {
+  for (const reply of [409, "invalid", { reason: "other" }, { reason: ["upload_busy"] }]) {
+    const attempt = harness([reply]);
+    await assert.rejects(attempt.run(), error => error.status === 409);
+    assert.deepEqual(attempt.calls, ["id-1"]);
+  }
+});
+
+test("only upload_busy retries a 409 and 503 still retries independently", async () => {
+  for (const reply of [busy, 503]) {
+    const attempt = harness([reply, { status: "ready" }]);
+    assert.equal((await attempt.run()).status, "ready");
+    assert.deepEqual(attempt.calls, ["id-1", "id-1"]);
+    assert.deepEqual(attempt.waits, [3000]);
+  }
+  const attempt = harness([busy, 409]);
+  await assert.rejects(attempt.run(), error => error.status === 409);
+  assert.deepEqual(attempt.calls, ["id-1", "id-1"]);
+});
 
 test("a lost upload reply is retried with the same requestId, so the server does not add the photo twice", async () => {
   const done = { status: "ready" };
-  const lost = harness(["network", 409, done]);
-  assert.equal(await lost.run(), done);
+  const lost = harness(["network", busy, done]);
+  assert.deepEqual(await lost.run(), done);
   assert.deepEqual(lost.calls, ["id-1", "id-1", "id-1"]);
   assert.equal(lost.waiting(), 2);
 
@@ -44,8 +101,8 @@ test("a lost upload reply is retried with the same requestId, so the server does
 
 test("a slot held past two minutes keeps the same requestId; permanent errors stop at once", async () => {
   const done = { status: "ready" };
-  const stuck = harness(["network", 409, 409, 409, 409, done]);
-  assert.equal(await stuck.run(), done);
+  const stuck = harness(["network", busy, busy, busy, busy, done]);
+  assert.deepEqual(await stuck.run(), done);
   assert.deepEqual(stuck.calls, Array(6).fill("id-1"));
 
   const slow = harness(["network", "network", "network"]);

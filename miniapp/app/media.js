@@ -263,7 +263,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 // A weak network can lose the reply after the server took the file. The same
 // requestId lets the server return the saved result. A previous upload can
 // finish even after its slot expires, so keep that same ID until the deadline.
-const lostReply = status => status === undefined || status === 409 || status === 429 || status === 503;
+const retryUpload = error => error?.status === undefined || error.status === 429 || error.status === 503
+  || (error.status === 409 && error.reason === "upload_busy");
 async function sendFile(item, file, waiting) {
   const deadline = Date.now() + 200000;
   const id = requestId();
@@ -276,7 +277,7 @@ async function sendFile(item, file, waiting) {
     catch (error) {
       const status = error?.status;
       const delay = status === 429 ? 30000 : [3000, 8000, 15000, 30000][Math.min(attempt, 3)];
-      if (!lostReply(status) || Date.now() + delay >= deadline) throw error;
+      if (!retryUpload(error) || Date.now() + delay >= deadline) throw error;
       waiting();
       await pause(delay);
       if (Date.now() >= deadline) throw error;
@@ -328,11 +329,13 @@ export async function uploadAll(item, entries) {
     haptic("success");
     if (skipped) state.flash = queue.length ? words().cut(queue.length) : words().limit;
   } catch (error) {
-    fail(error, { conflict: words().uploadBusy });
-    const status = error?.status;
-    if (lostReply(status) || status === 502) {
-      state.flash = sent ? words().uploadPartial(sent, queue.length) : words().uploadBusy;
-    }
+    const text = words();
+    const conflict = error?.reason === "uploads_paused" ? text.uploadPaused
+      : error?.reason === "attachment_limit" ? text.limit
+      : error?.reason === "upload_uncertain" ? text.uploadUncertain : text.failed;
+    fail(error, { conflict });
+    if (retryUpload(error) || error?.status === 502) state.flash = text.uploadUncertain;
+    if (sent) state.flash = text.uploadPartial(sent, queue.length) + state.flash;
   } finally {
     state.pending = null;
     render();

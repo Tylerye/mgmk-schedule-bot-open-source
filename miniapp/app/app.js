@@ -44,7 +44,12 @@ export async function api(route, body, { form, blob, timeout = form ? 90000 : bl
     const response = await fetch("./api/" + route + (route === "bootstrap" ? "?v=1&lang=" + state.lang : ""), { method: "POST", cache: "no-store",
       headers: form ? { authorization: authorization() } : { authorization: authorization(), "content-type": "application/json" },
       body: form ?? JSON.stringify(body ?? {}), signal: controller?.signal ?? AbortSignal.timeout(timeout) });
-    if (!response.ok) throw Object.assign(new Error("api"), { status: response.status });
+    if (!response.ok) {
+      const error = Object.assign(new Error("api"), { status: response.status });
+      if (route === "media" && response.status === 409)
+        error.reason = (await response.json().catch(() => null))?.reason;
+      throw error;
+    }
     return await (blob ? response.blob() : response.json());
   } finally { if (controller) clearTimeout(timer); }
 }

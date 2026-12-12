@@ -294,15 +294,16 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.equal((await ok(await action("hw:set", { id: 11, text: paragraphs }))).homework.find(task => task.id === 11).text, paragraphs);
   assert.equal((await action("hw:set", { id: 11, text: paragraphs + "я" })).status, 400);
   assert.equal((await action("hw:add", { subject: "unknown", date: null, text: "bad" })).status, 422);
-  const form = key => {
+  const form = (key, document) => {
     const data = new FormData();
     data.set("requestId", key);
     data.set("itemId", "11");
-    data.set("file", new File([new Uint8Array([255,216,255,217])], "test.jpg", { type: "image/jpeg" }));
+    data.set("file", document ? new File(["%PDF-1.4"], "test.pdf", { type: "application/pdf" })
+      : new File([new Uint8Array([255,216,255,217])], "test.jpg", { type: "image/jpeg" }));
     return data;
   };
-  const upload = async (key = "request_photo") => {
-    const encoded = new Response(form(key));
+  const upload = async (key = "request_photo", document = false) => {
+    const encoded = new Response(form(key, document));
     return main.fetch("http://local/app/api/media", { method: "POST",
       headers: { authorization: signed(), "content-type": encoded.headers.get("content-type") }, body: await encoded.arrayBuffer() });
   };
@@ -370,9 +371,13 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   await reset();
   await ok(await chat("hw:dropmedia:11:0"));
   const homeworkAfterChat = await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value");
-  assert.equal((await action(dropFirst, {}, "request_stale_attachment")).status, 409);
-  assert.equal((await action(dropFirst, {}, "request_stale_attachment")).status, 409);
-  assert.equal((await api("file-link", { itemId: 11, index: 0, key: firstPhoto.key })).status, 409);
+  const conflict = async response => {
+    assert.equal(response.status, 409);
+    return response.json();
+  };
+  for (let attempt = 0; attempt < 2; attempt++)
+    assert.deepEqual(await conflict(await action(dropFirst, {}, "request_stale_attachment")), { ok: false });
+  assert.deepEqual(await conflict(await api("file-link", { itemId: 11, index: 0, key: firstPhoto.key })), { ok: false });
   assert.equal(await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value"), homeworkAfterChat);
   assert.deepEqual((await ok(await api("bootstrap?v=1", {}))).homework[0].media, remaining);
   assert.deepEqual((await ok(await action("hw:dropmedia:11:0:" + document.key))).homework[0].media, []);
@@ -380,6 +385,49 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.equal((await action(dropFirst)).status, 422);
   seed.media = [];
   await reset();
+  const stopped = traffic.length;
+  const media = (t, count) => Array.from({ length: count }, (_, i) => ({ t, id: "file_" + i }));
+  await personal.fetch("http://local/test/delivery?enabled=false");
+  const paused = await conflict(await upload("request_paused"));
+  await db.prepare("UPDATE users SET blocked=1 WHERE user_id=100").run();
+  const denied = await upload("request_denied");
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { ok: false });
+  await db.prepare("UPDATE users SET blocked=0 WHERE user_id=100").run();
+  await personal.fetch("http://local/test/delivery?enabled=true");
+  await reset({ items: [{ ...seed, media: media("p", 15) }] });
+  const photos = await conflict(await upload("request_photos"));
+  await reset({ items: [{ ...seed, media: media("d", 5) }] });
+  const files = await conflict(await upload("request_files", true));
+  await reset({ items: [seed, ...Array.from({ length: 10 }, (_, id) => ({ ...seed, id: 20 + id, media: media("p", 10) }))] });
+  const total = await conflict(await upload("request_total"));
+  await reset();
+  const counter = "UPDATE security_storage_counts SET rows=? WHERE name='inbox'";
+  const count = await db.prepare("SELECT rows FROM security_storage_counts WHERE name='inbox'").first("rows");
+  await db.prepare(counter).bind(100000).run();
+  assert.deepEqual(await conflict(await upload("request_queue")), { ok: false });
+  await db.prepare(counter).bind(count).run();
+  // Simulate another request committing the same ID between SELECT and INSERT.
+  const raced = await appUpdateId(owner, "request_already_done");
+  await db.prepare("CREATE TRIGGER already_done AFTER UPDATE OF requests ON budgets BEGIN "
+    + `INSERT OR IGNORE INTO inbox(update_id,user_id,status,payload,received_at) VALUES(${raced},100,'done','{}',${now}); END`).run();
+  await ok(await upload("request_already_done"));
+  await db.prepare("DROP TRIGGER already_done").run();
+  const saved = await appUpdateId(owner, "request_conflict");
+  await db.prepare("INSERT INTO inbox(update_id,user_id,status,payload,received_at) VALUES(?,100,'conflict','{}',?)").bind(saved, now).run();
+  const savedConflict = await conflict(await upload("request_conflict"));
+  const afterTelegram = await conflict(await chat("hw:media", { source: "miniapp", update_id: saved, id: 11,
+    media: { t: "p", id: "fixture_conflict", u: "fixture_unique" } }));
+  await db.prepare("UPDATE inbox SET status='pending' WHERE update_id=?").bind(saved).run();
+  const pending = await conflict(await upload("request_conflict"));
+  await db.prepare("DELETE FROM inbox WHERE update_id=?").bind(saved).run();
+  assert.equal(traffic.length, stopped);
+  // The slot disappears after Telegram accepts the photo but before /inbox saves it.
+  await db.prepare("CREATE TRIGGER lost_slot AFTER INSERT ON inbox WHEN NEW.status='uploading' BEGIN "
+    + "DELETE FROM inbox WHERE update_id=NEW.update_id; END").run();
+  assert.deepEqual(await conflict(await upload("request_lost_slot")), { ok: false, reason: "upload_uncertain" });
+  await db.prepare("DROP TRIGGER lost_slot").run();
+  assert.deepEqual(traffic.slice(stopped), ["sendPhoto"]);
   uploadMode.value = "rejected";
   const rejectStart = await writes();
   assert.equal((await upload("request_rejected")).status, 502);
@@ -391,11 +439,21 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   const ambiguousWrites = await writes() - ambiguousStart;
   assert.equal(await db.prepare("SELECT count(*) n FROM inbox WHERE status='uploading'").first("n"), 1);
   const beforeRetry = traffic.length;
-  assert.equal((await upload("request_rejected")).status, 409);
+  const busy = await conflict(await upload("request_rejected"));
+  const competing = await conflict(await upload("request_competing"));
   assert.equal(traffic.length, beforeRetry);
   const lateUpload = await appUpdateId(owner, "request_rejected");
-  await db.prepare("UPDATE inbox SET received_at=0 WHERE update_id=?").bind(lateUpload).run();
-  assert.equal((await upload("request_rejected")).status, 409);
+  await db.prepare("UPDATE inbox SET received_at=? WHERE update_id=?").bind(now - 120000, lateUpload).run();
+  const expired = await conflict(await upload("request_rejected"));
+  const limit = { ok: false, reason: "attachment_limit" };
+  const occupied = { ok: false, reason: "upload_busy" };
+  const uncertain = { ok: false, reason: "upload_uncertain" };
+  assert.deepEqual({ paused, photos, files, total, savedConflict, afterTelegram, pending, busy, competing, expired }, {
+    paused: { ok: false, reason: "uploads_paused" }, photos: limit, files: limit, total: limit,
+    savedConflict: uncertain, afterTelegram: uncertain, pending: occupied, busy: occupied, competing: occupied, expired: uncertain,
+  });
+  assert.equal((await personal.fetch("http://local/miniapp/upload", { method: "POST",
+    headers: { authorization: "Bearer " + shared }, body: JSON.stringify({ userId: owner, itemId: 11, type: "p", update_id: 0 }) })).status, 400);
   await ok(await chat("hw:media", { source: "miniapp", update_id: lateUpload, id: 11,
     media: { t: "p", id: "fixture_late_photo", u: "fixture_late_unique" } }));
   assert.equal((await ok(await upload("request_rejected"))).homework[0].media.length, 1);
@@ -431,7 +489,7 @@ async function instrumented(entry) {
       static now() { return ${now}; }
     };
     const count = { sql: 0, reads: 0, writes: 0 };
-    let mode = "owner", limited = false, ideasMode;
+    let mode = "owner", limited = false, ideasMode, delivery;
     function countResult(result) {
       count.sql++; count.reads += result.meta.rows_read ?? 0; count.writes += result.meta.rows_written ?? 0;
       return result;
@@ -454,13 +512,14 @@ async function instrumented(entry) {
     export default { fetch(request, env, ctx) {
       const path = new URL(request.url).pathname;
       if (path === "/test/meters") return Response.json(count);
+      if (path === "/test/delivery") { delivery = new URL(request.url).searchParams.get("enabled"); return new Response(); }
       if (path === "/test/mode") { mode = new URL(request.url).searchParams.get("mode"); return new Response(); }
       if (path === "/test/ideas-mode") { ideasMode = new URL(request.url).searchParams.get("mode"); return new Response(); }
       if (path === "/test/limit") { limited = true; return new Response(); }
       // Measure through durable job creation. Delivery has its own workerd suite.
       const self = { fetch: (url, options) => new URL(url).pathname.startsWith("/delivery/")
         ? Response.json({ pending: false }) : env.SELF.fetch(url, options) };
-      return worker.fetch(request, { ...env, SELF: self, DB: wrap(env.DB), PERSONAL_MINIAPP: mode, PERSONAL_IDEAS: ideasMode ?? env.PERSONAL_IDEAS,
+      return worker.fetch(request, { ...env, PERSONAL_DELIVERY_ENABLED: delivery, SELF: self, DB: wrap(env.DB), PERSONAL_MINIAPP: mode, PERSONAL_IDEAS: ideasMode ?? env.PERSONAL_IDEAS,
         MINIAPP_USER: { limit: async ({key}) => ({ success: !limited && Boolean(key) }) } }, ctx);
     } };
   `;
