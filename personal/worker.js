@@ -46,14 +46,14 @@ async function uploadUser(store, input, group) {
     || (input.requirePrivacy && (!user.privacy_id || user.privacy_deleting))) return null;
   return user;
 }
-async function inboxConflict(store, env, update) {
+async function inboxConflict(store, env, update, status) {
   if (update.action !== "hw:media") return json({ ok: false }, 409);
   if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, update.userId, env.ADMIN_USER_ID))
     return json({ ok: false }, 403);
   const state = await readHomework(store, update.userId);
   const item = state.items.find(entry => String(entry.id) === String(update.id));
   if (!item || !await uploadUser(store, update, item.group)) return json({ ok: false }, 403);
-  return uploadConflict("upload_uncertain");
+  return uploadConflict(status === "pending" ? "upload_busy" : "upload_uncertain");
 }
 // The update enters the queue only when the budget reservation before it in
 // the same batch changed its row: a refused tap is never visible to Cron.
@@ -436,7 +436,7 @@ export default {
         const prior = await store.first("SELECT status FROM inbox WHERE update_id=? AND user_id=?", update.update_id, update.userId);
         if (prior?.status === "done") return json({ ok: true });
         if (prior?.status === "rejected") return json({ ok: false }, 422);
-        if (prior?.status === "conflict") return await inboxConflict(store, env, update);
+        if (prior?.status === "conflict") return await inboxConflict(store, env, update, prior.status);
       }
       if (!app && update?.action === "hw:media") {
         if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, update.userId, env.ADMIN_USER_ID))
@@ -531,7 +531,7 @@ export default {
           }
           if (row?.status === "done") return json({ ok: true });
           if (row?.status === "rejected") return json({ ok: false }, 422);
-          return await inboxConflict(store, env, update);
+          return await inboxConflict(store, env, update, row?.status);
         }
         const admitted = budget.results?.length ? admittedUpdate(budget.results[0]) : await enqueuePersonalUpdate(store, update);
         if (!admitted) {

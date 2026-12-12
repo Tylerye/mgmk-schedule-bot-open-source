@@ -428,6 +428,21 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.deepEqual(await conflict(await upload("request_lost_slot")), { ok: false, reason: "upload_uncertain" });
   await db.prepare("DROP TRIGGER lost_slot").run();
   assert.deepEqual(traffic.slice(stopped), ["sendPhoto"]);
+  // Telegram accepted the photo, but the user's lock defers the save to Cron.
+  const lockedKey = "request_locked_photo";
+  const lockedId = await appUpdateId(owner, lockedKey);
+  const lockedStatus = () => db.prepare("SELECT status FROM inbox WHERE update_id=?").bind(lockedId).first("status");
+  const sentBeforeLock = traffic.length;
+  await db.prepare("INSERT OR REPLACE INTO locks(user_id,token,expires_at) VALUES(100,'held',?)").bind(now + 60000).run();
+  const deferred = await conflict(await upload(lockedKey));
+  assert.equal(await lockedStatus(), "pending");
+  assert.deepEqual(deferred, { ok: false, reason: "upload_busy" });
+  await db.prepare("UPDATE locks SET expires_at=0 WHERE user_id=100 AND token='held'").run();
+  await ok(await personal.fetch("http://local/tick/inbox", { method: "POST", headers: { authorization: "Bearer " + shared } }));
+  assert.equal(await lockedStatus(), "done");
+  assert.equal((await ok(await upload(lockedKey))).homework[0].media.length, 1);
+  assert.deepEqual(traffic.slice(sentBeforeLock), ["sendPhoto"]);
+  await reset();
   uploadMode.value = "rejected";
   const rejectStart = await writes();
   assert.equal((await upload("request_rejected")).status, 502);
