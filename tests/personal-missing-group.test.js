@@ -85,3 +85,15 @@ test('weekly expectation uses the actual day and limits notice allocations to th
   assert.equal((await store.first('SELECT COUNT(DISTINCT revision) n FROM jobs')).n, 28);
   assert.equal(await store.first('SELECT 1 FROM jobs WHERE user_id=300'), null);
 });
+
+test('reparsing an unchanged roster does not notify newly eligible users about omissions', async t => {
+  const { store, close } = await personalFixture();
+  t.after(close);
+  await publish(store, 'a', '2026-11-30', ['22МД'], 1, '');
+  await publish(store, 'b', timetable, ['12ТМ'], 2);
+  await store.run("INSERT INTO users(user_id,group_id) VALUES(100,'22МД'),(101,'12ТМ')");
+  await publish(store, 'c', timetable, ['12ТМ'], 3);
+  assert.equal(await store.first("SELECT 1 FROM jobs"), null);
+  await publish(store, 'd', timetable, ['13ТМ'], 4);
+  assert.ok(await store.first("SELECT 1 FROM jobs WHERE user_id=100"));
+});

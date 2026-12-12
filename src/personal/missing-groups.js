@@ -32,8 +32,15 @@ export function missingFanoutStatement(dataset, now) {
   const day = new Date(now).toISOString().slice(0, 10);
   return [publication + 'INSERT OR IGNORE INTO fanout(dataset_id,group_id) SELECT p.dataset_id,p.queue_group FROM publication p '
     + 'WHERE NOT EXISTS(SELECT 1 FROM active_versions a WHERE a.date=p.date AND a.generation>=?) '
+    // A reparse with the same roster must not start a new omission campaign.
+    // Preserve unfinished work if a newer generation supersedes its cursor.
+    + "AND NOT EXISTS(SELECT 1 FROM active_versions a JOIN datasets old ON old.id=a.dataset_id "
+    + "WHERE a.date=p.date AND old.expected_count=? "
+    + "AND NOT EXISTS(SELECT 1 FROM snapshots s WHERE s.dataset_id=p.dataset_id AND NOT EXISTS("
+    + "SELECT 1 FROM snapshots prev WHERE prev.dataset_id=a.dataset_id AND prev.group_id=s.group_id)) "
+    + "AND NOT EXISTS(SELECT 1 FROM fanout f WHERE f.dataset_id=a.dataset_id AND f.status='pending' AND f.group_id GLOB '!missing:*')) "
     + `AND EXISTS(${audience}) AND ${dailyRows}-${releaseCost}-${noticeCost}>=${publicationRows + recipientRows}`,
-    dataset.id, dataset.date, dayKey(dataset.date), day, missingFanoutPrefix + day, dataset.generation];
+    dataset.id, dataset.date, dayKey(dataset.date), day, missingFanoutPrefix + day, dataset.generation, dataset.expected_count];
 }
 
 export async function enqueueMissingFanout(store, event, due) {
