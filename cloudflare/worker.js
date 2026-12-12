@@ -696,6 +696,8 @@ export default {
             personal.dueUsers = health.dueUsers ?? null;
             personal.dueLagSeconds = health.dueLagSeconds ?? null;
             personal.jobLagSeconds = health.jobLagSeconds ?? null;
+            personal.pendingJobs = health.pendingJobs ?? null;
+            personal.storage = health.storage ?? null;
           }
         } catch { /* Readiness fails without exposing credentials or service errors. */ }
       }

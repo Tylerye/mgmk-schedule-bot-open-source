@@ -4,8 +4,17 @@ const authDate = Number(new URLSearchParams(initData).get("auth_date")) * 1000;
 export const validAge = () => Number.isFinite(authDate) && Date.now() >= authDate - 300000 && Date.now() <= authDate + 86400000;
 
 let ownerTiming = false;
+const launchTimes = {};
+export function launchSummary() {
+  if (!ownerTiming || !launchTimes.render) return "";
+  const sdk = performance.getEntriesByName?.("mgmk-sdk-ready")?.[0]?.startTime;
+  const ms = value => value == null ? "–" : Math.round(value);
+  return "0 → SDK " + ms(sdk) + " · bootstrap " + ms(launchTimes.request) + "–" + ms(launchTimes.bootstrap)
+    + (state.lang === "en" ? " · frame " : " · кадр ") + ms(launchTimes.render) + (state.lang === "en" ? " ms" : " мс");
+}
 export function timing(stage, start, end = performance.now()) {
   if (!ownerTiming) return;
+  if (["request", "bootstrap", "render"].includes(stage)) launchTimes[stage] ??= end;
   try {
     performance.mark("mgmk:" + stage, { startTime: end });
     if (end !== start) console.debug("mgmk", stage, Math.round(end - start), "ms");

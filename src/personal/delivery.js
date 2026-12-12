@@ -713,18 +713,18 @@ export async function enqueueDue(store, now = Date.now(), userId = null, branded
 }
 export async function deliveryHealth(store, now = new Date()) {
   const due = await store.first("SELECT COUNT(*) count,MIN(next_due) oldest FROM users WHERE paused=0 AND blocked=0 AND next_due<=?", now.getTime());
-  const jobs = await store.first("SELECT COUNT(*) count,MIN(due) oldest FROM jobs WHERE status='pending' AND due<=? AND user_id IN (SELECT user_id FROM users WHERE blocked=0)", now.getTime());
+  const jobs = await store.first("SELECT COUNT(*) count,MIN(j.due) oldest FROM jobs j INDEXED BY jobs_ready CROSS JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.blocked=0", now.getTime());
   const lag = value => value == null ? 0 : Math.max(0, Math.floor((now.getTime()-value)/1000));
   const dueLagSeconds = lag(due.oldest), jobLagSeconds = lag(jobs.oldest);
   const late = Math.max(dueLagSeconds, jobLagSeconds) > (backgroundPolicy(now).staleAfterMs / 1000);
   return { dueUsers: due.count, dueLagSeconds, pendingJobs: jobs.count, jobLagSeconds, late };
 }
-export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false } = {}) {
+export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false, sourceError } = {}) {
   delivery ??= await deliveryHealth(store, now);
   const queue = await store.first("SELECT COUNT(*) count,MIN(due) oldest FROM jobs WHERE status='pending'");
   const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))");
   const failed = await store.first("SELECT COUNT(*) count FROM jobs WHERE status='failed'");
-  const source = await store.setting("source-error", null);
+  const source = sourceError ?? await store.setting("source-error", null);
   const today = dateInTimezone(now, "Europe/Minsk");
   const dates = showUpdateRating ? await store.all(
     "SELECT a.date,(SELECT group_concat(group_id, ', ') FROM snapshots WHERE dataset_id=a.dataset_id "

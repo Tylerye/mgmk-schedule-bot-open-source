@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, mkdtemp, rm } from "node:fs/promises";
 import test from "node:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildMiniApp } from "../scripts/build-miniapp.js";
 import { runInNewContext } from "node:vm";
 import { transform } from "esbuild";
 
@@ -11,16 +14,16 @@ test("launch starts one signed bootstrap before screens, never for policy or exp
   const html = await readFile(new URL("index.html", app), "utf8");
   assert.match(html, /telegram-web-app\.js[\s\S]*type="module" src="\.\/start\.js"[\s\S]*type="module" src="\.\/app\.js"/u);
   const script = (await readFile(new URL("start.js", app), "utf8")).replace(/^import .*$/gmu, "").replaceAll("export ", "");
-  const launch = (search, initData) => {
+  const launch = (search, initData, owner = false) => {
     const calls = [];
-    const take = runInNewContext(script + "\ntakeLaunch", {
+    const take = runInNewContext(script + "\n({takeLaunch, launchSummary, timing})", {
       state: { lang: "ru" }, initData, location: { search }, URLSearchParams, performance, AbortSignal,
       async fetch(url, options) {
         calls.push([url, options.headers.authorization]);
-        return Response.json({ status: "ready" });
+        return Response.json({ status: "ready" }, { headers: { "X-Owner-Timing": owner ? "1" : "0" } });
       },
     });
-    return { calls, take };
+    return { calls, take: take.takeLaunch, ...take };
   };
   const fresh = "auth_date=" + Math.floor(Date.now()/1000);
   for (const skip of [launch("?policy=1", fresh), launch("", ""), launch("", "auth_date=1")]) {
@@ -31,6 +34,12 @@ test("launch starts one signed bootstrap before screens, never for policy or exp
   assert.deepEqual(open.calls, [["./api/bootstrap?v=1&lang=ru", "tma " + fresh]]);
   assert.equal((await open.take()).status, "ready");
   assert.equal(open.take(), null);
+  open.timing("render", 0);
+  assert.equal(open.launchSummary(), "");
+  const admin = launch("", fresh, true);
+  await admin.take();
+  admin.timing("render", 0);
+  assert.match(admin.launchSummary(), /SDK .*bootstrap .*кадр .*мс/u);
 });
 
 function bootFixture(alreadyStarted = false) {
@@ -44,7 +53,7 @@ function bootFixture(alreadyStarted = false) {
     window, navigator: { language: "ru", userAgent: "Chrome/87.0" },
     document: {
       documentElement: { getAttribute: () => alreadyStarted ? "1" : null },
-      getElementById: () => status,
+      getElementById: id => id === "status" ? status : null,
       createElement: () => ({}),
     },
     setTimeout(callback, delay) { timers.push({ callback, delay }); },
@@ -164,4 +173,29 @@ test("first-party UI avoids newer WebView APIs and moves the glider with --i", a
     at: 0, glider: { style: { setProperty: (name, value) => properties.set(name, value) } },
   });
   assert.equal(properties.get("--i"), 2);
+});
+
+test("the HTML and all static dependencies use one immutable version, including lazy imports", async t => {
+  const out = await mkdtemp(join(tmpdir(), "schedule-static-"));
+  t.after(() => rm(out, { recursive: true, force: true }));
+  await buildMiniApp(out);
+  const html = await readFile(join(out, "app/index.html"), "utf8");
+  const prefix = html.match(/static\/[a-f0-9]{20}\//u)?.[0];
+  assert.ok(prefix);
+  const base = "https://example.invalid/app/";
+  const check = async url => {
+    assert.ok(url.href.startsWith(base + prefix), url.href);
+    await readFile(join(out, "app", url.href.slice(base.length)));
+  };
+  for (const [, path] of html.matchAll(/(?:src|href)="(\.\/[^"]+)"/gu)) await check(new URL(path, base));
+  const root = join(out, "app", prefix);
+  for (const file of await readdir(root, { recursive: true })) {
+    if (!/\.(?:css|js)$/u.test(file)) continue;
+    const source = await readFile(join(root, file), "utf8");
+    for (const [, path] of source.matchAll(/(?:from |import\(|url\(|new URL\()["']?(\.\.?\/[^"' )]+\.(?:m?js|woff2))/gu))
+      await check(new URL(path, base + prefix + file.replaceAll("\\", "/")));
+  }
+  const headers = await readFile(join(out, "_headers"), "utf8");
+  assert.match(headers, /\/app\/\r?\n +Cache-Control: no-cache/u);
+  assert.match(headers, /\/app\/static\/\*\r?\n +Cache-Control: public, max-age=31536000, immutable/u);
 });
