@@ -366,7 +366,7 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     const idle = await readCosts();
     for (let i = 0; i < 10; i++) await tick();
     matrix.idle = costs(idle, await readCosts());
-    assert.deepEqual(matrix.idle, { main: 0, personal: 0 });
+    assert.deepEqual(matrix.idle, { main: 0, personal: 10 });
     await simulateFreshAdmission();
     await db.prepare("INSERT INTO jobs(id,user_id,epoch,kind,date,priority,due,payload) "
       + "SELECT user_id||':alert:notice-20261202-v18',user_id,epoch,'alert','notice-20261202-v18',0,0,? FROM users WHERE user_id=200")

@@ -118,10 +118,3 @@ Teacher and group live maintenance run fresh read-only deadline probes before cl
 
 Dataset activation creates fanout cursors only for groups with active subscribers. Every group snapshot remains available. A new/resumed subscription obtains current snapshots through its own durable onboarding jobs; a group that becomes empty after activation is still skipped by fanout recovery.
 Personal migration `0004_job_retention_index.sql` can be applied independently after 0003. It builds an index for eligible completed callbacks and commands and then removes the previous completion index. Existing Workers and the optimized Worker can run with either index. When upgrading an existing personal D1, check its schema and apply only the outstanding migration to that database.
-
-### Статика Mini App
-
-При обновлении существующей конфигурации Main перенесите поля `build` и `assets`
-из `wrangler.example.jsonc`. Wrangler запускает `node scripts/prepare-assets.js`
-перед сборкой. Меняйте исходники в `miniapp/`. Путь к статике включает хеш
-всего набора файлов, а HTML перепроверяется при каждом открытии.

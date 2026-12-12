@@ -3,10 +3,6 @@
 // Nothing is sent anywhere; the WebView version is shown to the user only.
 (function () {
   var shown = false;
-  var sdk = document.getElementById("telegram-sdk");
-  if (sdk) sdk.addEventListener("load", function () {
-    try { performance.mark("mgmk-sdk-ready"); } catch (e) { /* Optional timing. */ }
-  });
   function started() { return document.documentElement.getAttribute("data-started") === "1"; }
   function show(slow) {
     if (shown || started()) return;

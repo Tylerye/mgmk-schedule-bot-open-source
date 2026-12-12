@@ -6,7 +6,7 @@ import { buildScheduleWidget } from "./widget.js";
 import { lessonDetailsChanges } from "./lesson-summary.js";
 import { escapeHtml } from "../schedule/format.js";
 import { ownerAlertDailyLimit } from "./parser-alert.js";
-import { addDays, dateInTimezone } from "../dates.js";
+import { dateInTimezone } from "../dates.js";
 import { backgroundPolicy } from '../background-policy.js';
 import { matchesCardScreen, readScreenState, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
@@ -267,26 +267,16 @@ const pinCards = cards => cards.map(c => ({ date: c.date, messageId: c.parts[0]?
 const currentPin = user => ({ messageId: user.pin_message_id, date: user.pin_date });
 const needsLegacyPinTheme = (user, card, branded) => branded && user.auto_pin && !user.paused && user.pin_message_id
   && card.date === user.pin_date && card.parts[0]?.id === user.pin_message_id && card.parts[0].themeAccepted === undefined;
-const pendingPin = user => ["SELECT id, json_extract(payload,'$.manual') AS manual FROM jobs WHERE id=? AND status='pending' AND epoch=?",
-  `${user.user_id}:pin:`, user.epoch];
-async function loadCards(store, user, now, excludeDate = "", checkPin = false) {
-  // Retain yesterday across midnight. An overdue deadline can predate a
-  // multi-day outage, including a final render at the following midnight.
-  const anchor = user.next_due > 0 && user.next_due < +now ? new Date(user.next_due) : now;
-  const from = addDays(dateInTimezone(anchor, "Europe/Minsk"), -1);
-  const window = ["SELECT c.*,s.payload AS active_payload FROM cards c LEFT JOIN active_versions a ON a.date=c.date "
+async function loadCards(store, user, excludeDate = "") {
+  const rows = await store.all("SELECT c.*,s.payload AS active_payload FROM cards c LEFT JOIN active_versions a ON a.date=c.date "
     + "LEFT JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=c.group_id "
-    + "WHERE c.user_id=? AND c.group_id=? AND c.date>=? AND c.date<>? ORDER BY c.date", user.user_id, user.group_id, from, excludeDate];
-  // Both reads are under this user's lease. Only prefetch a pending pin
-  // when the new card itself is a candidate. The full set decides below.
-  const batch = checkPin ? await store.batch([window, pendingPin(user)]) : null;
-  const rows = batch ? batch[0].results : await store.all(...window);
+    + "WHERE c.user_id=? AND c.group_id=? AND c.date<>? ORDER BY c.date", user.user_id, user.group_id, excludeDate);
   const schedules = [];
   const cards = rows.map(({ active_payload, ...card }) => {
     if (active_payload) schedules.push(JSON.parse(active_payload));
     return { ...card, parts: JSON.parse(card.parts), schedule: card.schedule_payload ? JSON.parse(card.schedule_payload) : null };
   });
-  return { cards, schedules, pending: batch ? batch[1].results[0] ?? null : undefined };
+  return { cards, schedules };
 }
 function nextDue(user, schedules, cards, now) {
   const deadlines = schedules.filter(s => cards.some(c => c.date === s.date))
@@ -298,10 +288,11 @@ function nextDue(user, schedules, cards, now) {
 function dueStatement(user, value) {
   return ["UPDATE users SET next_due=? WHERE user_id=? AND next_due IS NOT ?", value, user.user_id, value];
 }
-async function pinStatement(store, user, cards, now, manual = false, pending) {
+async function pinStatement(store, user, cards, now, manual = false) {
   if (!user.auto_pin || user.paused || !choosePersonalPin(pinCards(cards), currentPin(user), now)) return [];
   // A pending check reads current cards; replacing it would only bump revisions.
-  if (pending === undefined) pending = await store.first(...pendingPin(user));
+  const pending = await store.first("SELECT id, json_extract(payload,'$.manual') AS manual FROM jobs WHERE id=? AND status='pending' AND epoch=?",
+    `${user.user_id}:pin:`, user.epoch);
   if (pending) {
     if (!manual || pending.manual) return [];
     // Keep the same revision and retry deadline, including a Telegram cooldown.
@@ -461,8 +452,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       if (await applyOutcome(store, job, result)) await finishJob(store, job);
     } else if (job.kind === "pin") {
       if (user.paused || user.auto_pin === false || user.auto_pin === 0) { await finishJob(store, job, "cancelled"); return; }
-      const cards = await store.all("SELECT date,parts,mode,schedule_payload FROM cards WHERE user_id=? AND group_id=? AND date>=? ORDER BY date",
-        id, user.group_id, dateInTimezone(now, "Europe/Minsk"));
+      const cards = await store.all("SELECT date,parts,mode,schedule_payload FROM cards WHERE user_id=? AND group_id=? ORDER BY date", id, user.group_id);
       const decoded = cards.map(c => ({ ...c, parts: JSON.parse(c.parts), schedule: c.schedule_payload ? JSON.parse(c.schedule_payload) : null }));
       const desired = choosePersonalPin(pinCards(decoded), currentPin(user), now, payload.verify === true);
       if (!desired) { await finishJob(store, job); return; }
@@ -606,17 +596,15 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
           payload: { texts: noticeParts(`${t(user).changed} · ${job.date}`, changes), scheduleHash: schedule.hash, date: job.date } }));
       }
       if (!user.paused && !payload.history && !payload.existingOnly) {
-        const updated = { ...card, date: job.date, parts, schedule };
-        const checkPin = user.auto_pin && choosePersonalPin(pinCards([updated]), currentPin(user), now);
-        const { cards, schedules, pending } = await loadCards(store, user, now, job.date, checkPin);
+        const { cards, schedules } = await loadCards(store, user, job.date);
         if (card.schedule_hash !== schedule.hash) {
           for (const date of await affectedHomeworkCards(store, user, now, schedule.date, card.schedule, cards)) {
             if (!await store.first("SELECT 1 FROM jobs WHERE id=? AND status='pending' AND epoch=?", `${id}:card:${date}`, user.epoch))
               statements.push(store.jobStatement(user, "card", date, { priority: 3, due: now.getTime(), payload: { existingOnly: true } }));
           }
         }
-        cards.push(updated);
-        statements.push(...await pinStatement(store, user, cards, now, payload.manual === true, pending));
+        cards.push({ ...card, date: job.date, parts, schedule });
+        statements.push(...await pinStatement(store, user, cards, now, payload.manual === true));
         schedules.push(schedule);
         const next = nextDue(user, schedules, cards, now);
         if (user.next_due !== next) statements.push(dueStatement(user, next));
@@ -677,7 +665,7 @@ async function editDueCard(store, user, candidate, next, date, { client, clock, 
 }
 
 async function enqueueDueLocked(store, fresh, date, brandedMenu, direct) {
-  const now = date.getTime(), { schedules, cards } = await loadCards(store, fresh, date);
+  const now = date.getTime(), { schedules, cards } = await loadCards(store, fresh);
   const through = schedules.at(-1)?.date;
   const homework = through ? await readCardHomework(store, fresh, date, through) : null;
   const statements = [];
@@ -725,18 +713,18 @@ export async function enqueueDue(store, now = Date.now(), userId = null, branded
 }
 export async function deliveryHealth(store, now = new Date()) {
   const due = await store.first("SELECT COUNT(*) count,MIN(next_due) oldest FROM users WHERE paused=0 AND blocked=0 AND next_due<=?", now.getTime());
-  const jobs = await store.first("SELECT COUNT(*) count,MIN(j.due) oldest FROM jobs j INDEXED BY jobs_ready CROSS JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.blocked=0", now.getTime());
+  const jobs = await store.first("SELECT COUNT(*) count,MIN(due) oldest FROM jobs WHERE status='pending' AND due<=? AND user_id IN (SELECT user_id FROM users WHERE blocked=0)", now.getTime());
   const lag = value => value == null ? 0 : Math.max(0, Math.floor((now.getTime()-value)/1000));
   const dueLagSeconds = lag(due.oldest), jobLagSeconds = lag(jobs.oldest);
   const late = Math.max(dueLagSeconds, jobLagSeconds) > (backgroundPolicy(now).staleAfterMs / 1000);
   return { dueUsers: due.count, dueLagSeconds, pendingJobs: jobs.count, jobLagSeconds, late };
 }
-export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false, sourceError } = {}) {
+export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false } = {}) {
   delivery ??= await deliveryHealth(store, now);
   const queue = await store.first("SELECT COUNT(*) count,MIN(due) oldest FROM jobs WHERE status='pending'");
   const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))");
   const failed = await store.first("SELECT COUNT(*) count FROM jobs WHERE status='failed'");
-  const source = sourceError ?? await store.setting("source-error", null);
+  const source = await store.setting("source-error", null);
   const today = dateInTimezone(now, "Europe/Minsk");
   const dates = showUpdateRating ? await store.all(
     "SELECT a.date,(SELECT group_concat(group_id, ', ') FROM snapshots WHERE dataset_id=a.dataset_id "

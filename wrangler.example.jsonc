@@ -2,8 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "your-schedule-bot",
   "main": "cloudflare/worker.js",
-  "build": { "command": "node scripts/prepare-assets.js" },
-  "assets": { "directory": "./.wrangler/miniapp", "html_handling": "force-trailing-slash", "not_found_handling": "none" },
+  "assets": { "directory": "./miniapp", "html_handling": "force-trailing-slash", "not_found_handling": "none" },
   "compatibility_date": "2026-09-14",
   "compatibility_flags": [
     "nodejs_compat",

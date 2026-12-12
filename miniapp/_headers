@@ -2,9 +2,3 @@
   Content-Security-Policy: default-src 'self'; script-src 'self' https://telegram.org; connect-src 'self'; img-src 'self' data: blob:; frame-ancestors https://web.telegram.org https://*.telegram.org; base-uri 'none'; form-action 'none'; object-src 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
-/app/
-  Cache-Control: no-cache
-/app/index.html
-  Cache-Control: no-cache
-/app/static/*
-  Cache-Control: public, max-age=31536000, immutable

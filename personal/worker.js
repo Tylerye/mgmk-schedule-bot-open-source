@@ -556,17 +556,13 @@ export default {
         return json({ ok: true, ...work, recover: Boolean(work.recover) });
       }
       if (path === "/health") {
-        const counts = await store.first("SELECT (SELECT COUNT(*) FROM catalog) groups,(SELECT COUNT(*) FROM active_versions) days,"
-          + "(SELECT COUNT(*) FROM users) users,(SELECT json_group_object(name,rows) FROM security_storage_counts "
-          + "WHERE name IN ('jobs','inbox','operations','snapshots','datasets','fanout')) storage");
-        counts.storage = JSON.parse(counts.storage);
-        const sourceError = Boolean(await store.setting("source-error"));
+        const counts = await store.first("SELECT (SELECT COUNT(*) FROM catalog) groups,(SELECT COUNT(*) FROM active_versions) days,(SELECT COUNT(*) FROM users) users");
         const deliveryStopped = budget.rows_written + 200 >= store.quota.written - 100 || budget.rows_read + 2000 >= 948000 || budget.requests + 2 >= 27900;
         const delivery = await deliveryHealth(store, now);
         const backgroundPaused = budget.mode !== 'normal';
         return json({ ok: !paused, paused, deliveryStopped, backgroundPaused,
           degraded: backgroundPaused || delivery.late, ...delivery,
-          background: backgroundPolicy(now), quota: store.quota, sourceError, ...counts, budget, diagnostics: await diagnosticText(store, now, delivery, { sourceError }) });
+          background: backgroundPolicy(now), quota: store.quota, sourceError: Boolean(await store.setting("source-error")), ...counts, budget, diagnostics: await diagnosticText(store, now, delivery) });
       }
       if (path === "/inbox") {
         if (app) {
