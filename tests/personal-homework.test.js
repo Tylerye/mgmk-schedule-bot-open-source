@@ -566,8 +566,8 @@ test("legacy after-list opens page one and subject captions use the dictionary w
     ]);
   }
   assert.deepEqual(statements, []);
-  assert.match((await screen("hw:show:1")).text, /<b>Организация производства<\/b>/u);
-  assert.match((await screen("hw:day:" + date)).text, /<b>Организация производства<\/b>/u);
+  assert.match((await screen("hw:show:1")).text, /Организация производства:<\/b>/u);
+  assert.match((await screen("hw:day:" + date)).text, /Организация производства:<\/b>/u);
   const detail = await screen("hw:show:1");
   const move = detail.keyboard.inline_keyboard.flat().find(b => b.callback_data === "personal:hw:move:1");
   const moveDate = (await screen("hw:move:1")).keyboard.inline_keyboard[0][0];

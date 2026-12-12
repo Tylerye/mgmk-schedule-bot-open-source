@@ -80,3 +80,19 @@ test("support keeps payment details without the channel", () => {
   assert.ok(buttons.some(b => b.callback_data === "personal:donate"));
   assert.ok(!buttons.some(b => b.url));
 });
+
+test("day uses the same lesson heading without attachments", async () => {
+  const view = await show("hw:day:" + date, { items: [{ ...item, media: [] }] });
+  assert.ok(view.text.includes("<b>2-й урок · Математика:</b>"));
+  assert.ok(!view.text.includes(themeIcon("attachment", true)));
+});
+
+test("assignment and legacy date confirmation omit zero counters", async () => {
+  const draft = { ...item, until: +now + 60000 };
+  for (const action of ["hw:show:1", "hw:date:1:" + date]) {
+    const view = await show(action, { items: [item], draft });
+    assert.ok(view.text.includes("<b>Математика:</b>"));
+    assert.ok(view.text.includes(themeIcon("attachment", true) + " (1 фото)"));
+    assert.doesNotMatch(view.text, /Файлы:|Фото:/u);
+  }
+});

@@ -286,7 +286,9 @@ export async function processPersonalInbox(store, row, now = new Date(), {
           jobs.push(job(user,'unpin',String(user.pin_message_id),{priority:0,payload:{messageId:user.pin_message_id,manual:true}}));
           user.pin_message_id=null;
           user.pin_date=null;
-        } else if(user.auto_pin) { jobs.push(["UPDATE jobs SET status='superseded' WHERE user_id=? AND kind='unpin' AND status='pending' AND json_extract(payload,'$.groupChange') IS NOT 1",user.user_id]); jobs.push(job(user,'pin','',{priority:1,payload:{manual:true}})); }
+        } else if (user.auto_pin) {
+          jobs.push(job(user, "pin", "", { priority: 1, payload: { manual: true } }));
+        }
       }
       if (key === "paused") {
         user.epoch++; user.next_due = null;

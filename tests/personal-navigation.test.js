@@ -85,3 +85,51 @@ test('opening the menu from a timetable sends a separate message and leaves the 
  assert.equal((await f.store.user(100)).pin_message_id, 88);
  assert.deepEqual((await f.store.card({user_id:100,group_id:schedule.canonicalGroup},schedule.date)).parts.map(p=>p.id),[88,89]);
 });
+
+test('a second removal of a re-pinned card needs a fresh receipt, retries of the same job do not', async t => {
+  const f = await personalFixture(); t.after(() => f.close());
+  const { store } = f;
+  await store.run("INSERT INTO users(user_id,pin_message_id) VALUES(100,99)");
+  const calls = [], client = { async call(method, body) { calls.push([method, body.message_id]); return true; } };
+  const remove = async ms => {
+    await store.enqueue(await store.user(100), "unpin", "88", { due: ms, payload: { messageId: 88 } });
+    await deliverUser(store, client, 100, { now: new Date(ms) });
+  };
+  await remove(10000);
+  await store.run("UPDATE jobs SET status='pending' WHERE id='100:unpin:88'");
+  await deliverUser(store, client, 100, { now: new Date(12000) });
+  assert.equal(calls.length, 1);
+  await remove(14000);
+  assert.deepEqual(calls, [["unpinChatMessage", 88], ["unpinChatMessage", 88]]);
+});
+
+for (const [label, mode, epoch, paused, current, expected] of [
+  ["epoch change", "normal", 2, 0, 99, [88]],
+  ["saving mode", "saving", 1, 0, 99, [88]],
+  ["paused after rotation", "normal", 2, 1, 99, [88]],
+  ["current pin", "normal", 1, 0, 88, []],
+  ["hard stop", "stopped", 1, 0, 99, []],
+]) test("unpin protects the active message and finishes cleanup after " + label, async t => {
+  const f = await personalFixture(); t.after(() => f.close());
+  const { store } = f;
+  await store.run("INSERT INTO users(user_id,pin_message_id) VALUES(100,?)", current);
+  await store.enqueue(await store.user(100), "unpin", "88", { due: 0, payload: { messageId: 88 } });
+  await store.run("UPDATE users SET epoch=?,paused=? WHERE user_id=100", epoch, paused);
+  const removed = [];
+  await deliverUser(store, { async call(method, body) { removed.push(body.message_id); return true; } },
+    100, { now: new Date(12000), mode });
+  assert.deepEqual(removed, expected);
+  assert.equal((await store.first("SELECT status FROM jobs WHERE id='100:unpin:88'")).status,
+    mode === "stopped" ? "pending" : current === 88 ? "cancelled" : "done");
+});
+
+test("enabling auto-pin again keeps outstanding cleanup for other cards", async t => {
+  const f = await personalFixture(); t.after(() => f.close());
+  const { store } = f;
+  await store.run("INSERT INTO users(user_id) VALUES(100)");
+  await store.setSetting("auto-pin:100", false);
+  await store.enqueue(await store.user(100), "unpin", "88", { due: 0, payload: { messageId: 88 } });
+  await enqueuePersonalUpdate(store, { update_id: 1, userId: 100, action: "toggle:auto_pin", messageId: 77, acknowledged: true });
+  await processPersonalInbox(store, await store.first("SELECT * FROM inbox WHERE update_id=1"));
+  assert.equal((await store.first("SELECT status FROM jobs WHERE id='100:unpin:88'")).status, "pending");
+});

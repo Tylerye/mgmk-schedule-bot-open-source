@@ -10,7 +10,7 @@ export function personalQuota(env = {}) {
   return { written, background, source };
 }
 
-export const manualJobsOnly = mode => mode === 'normal' ? '' : " AND kind<>'commands' AND json_extract(payload,'$.manual')=1";
+export const manualJobsOnly = mode => mode === 'normal' ? '' : " AND (kind='unpin' OR (kind<>'commands' AND json_extract(payload,'$.manual')=1))";
 
 export const commandsWhenIdle = job => " AND (" + job + ".kind<>'commands' OR ("
   + "NOT EXISTS(SELECT 1 FROM inbox i WHERE i.user_id=" + job + ".user_id AND i.status='pending') "

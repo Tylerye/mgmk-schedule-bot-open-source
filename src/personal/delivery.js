@@ -350,10 +350,15 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     }
     if (miniAppPoll) Object.assign(payload, miniAppNotice(user.language, undefined, { reminder: miniAppReminder }));
     const homeworkNotice = job.kind === "alert" && payload.manual === true && [homeworkCampaign, homeworkThemeJob].includes(job.date);
-    const oldGroupUnpin = job.kind === "unpin" && payload.groupChange === true;
-    if ((user.paused && job.kind === "alert") || (oldGroupUnpin && user.pin_message_id === payload.messageId)
-      || (job.epoch !== user.epoch && !oldGroupUnpin && !["rating-response", "owner_alert"].includes(job.kind) && !homeworkNotice && !(job.kind === "alert" && [miniAppCampaign, "rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !payload.manual)) { await finishJob(store, job, "cancelled"); return; }
-    if (mode === "stopped" || (mode !== "normal" && !payload.manual)) return;
+    // Cleanup belongs to a message, even after a group, language or pause change.
+    // Re-check the active pin under the user's delivery lock before every attempt.
+    const unpin = job.kind === "unpin";
+    const manual = payload.manual || unpin;
+    const unsafeUnpin = unpin && (!Number.isSafeInteger(payload.messageId) || payload.messageId <= 0
+      || String(payload.messageId) !== job.date || user.pin_message_id === payload.messageId);
+    if ((user.paused && job.kind === "alert") || unsafeUnpin
+      || (job.epoch !== user.epoch && !unpin && !["rating-response", "owner_alert"].includes(job.kind) && !homeworkNotice && !(job.kind === "alert" && [miniAppCampaign, "rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !manual)) { await finishJob(store, job, "cancelled"); return; }
+    if (mode === "stopped" || (mode !== "normal" && !manual)) return;
     const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply' || job.kind === 'rating-response' || job.date === surveyFormatJob, strictTheme: homeworkNotice, checkCardTheme, clock });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,
       disable_notification: silent, ...(keyboard ? { reply_markup: keyboard } : {}) });
@@ -501,7 +506,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         await complete([...(standalone && !unchanged ? [store.settingStatement(screenKey, screenHash)] : []), progress]);
       }
     } else if (job.kind === "unpin") {
-      const result = await op(`unpin:${user.epoch}:${payload.messageId}`, "unpinChatMessage", { chat_id: id, message_id: payload.messageId });
+      // A card can be pinned again in the same epoch. Only retries share a receipt.
+      const result = await op(`unpin:${job.epoch}:${job.revision}:${payload.messageId}`, "unpinChatMessage", { chat_id: id, message_id: payload.messageId });
       if (await applyOutcome(store, job, result)) await finishJob(store, job);
     } else if (job.kind === "pin") {
       if (user.paused || user.auto_pin === false || user.auto_pin === 0) { await finishJob(store, job, "cancelled"); return; }
@@ -548,7 +554,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
           : ["UPDATE users SET pin_message_id=?,pin_date=?,next_due=? WHERE user_id=?", desired.messageId, desired.date, next, id];
         const statements = [pin];
         if (user.pin_message_id && user.pin_message_id !== desired.messageId) statements.push(store.jobStatement(user, "unpin", String(user.pin_message_id), { priority: payload.manual ? 1 : 2, due: now.getTime(), payload: {
-          messageId: user.pin_message_id, ...(payload.manual ? { manual: true } : {}),
+          messageId: user.pin_message_id, manual: true,
         } }));
         statements.push(doneJob(job));
         await store.batch(statements);

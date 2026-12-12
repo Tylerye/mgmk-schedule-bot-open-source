@@ -7,7 +7,7 @@ import { lessonHeading, themeIcon } from "../chat-theme.js";
 import { button, personalDateLabel, screenText, t } from "./view.js";
 import { homeworkTextLimit } from "./update.js";
 import { canAttach } from "./miniapp-actions.js";
-import { homeworkAttachmentKey, homeworkMediaLimits, mediaCounts, mediaLabel, mediaRequests, mediaSummary } from "./homework-media.js";
+import { homeworkAttachmentKey, homeworkMediaLimits, mediaCounts, mediaLabel, mediaRequests } from "./homework-media.js";
 
 const zone = "Europe/Minsk";
 const limit = 100;
@@ -201,18 +201,17 @@ export function orderedHomework(items, schedule, group, date, includeUnnumbered 
     .sort((a, b) => (a.number ?? 99) - (b.number ?? 99) || a.item.id - b.item.id);
 }
 
-export function homeworkBlock({ item, number }, en, preview = false, attachmentIcon = "") {
+function attachmentLine(media, en, icon) {
+  const label = mediaLabel(mediaCounts(media), en);
+  return label && icon + " (" + label + ")";
+}
+
+export function homeworkBlock({ item, number }, en, preview = false, attachmentIcon = themeIcon("attachment", false)) {
   const text = preview ? (item.text ?? "").replace(/[^\S\r\n]+/gu, " ") : item.text;
   const excerpt = preview && text.length > 160 ? short(text, 160) + "…" : text;
   const subject = escapeHtml(subjectDisplay(item.subject).label);
-  if (attachmentIcon) {
-    const title = number ? lessonHeading({ number }, en, subject + ":") : "<b>" + subject + ":</b>";
-    const media = mediaLabel(mediaCounts(item.media), en);
-    return [title, excerpt && escapeHtml(excerpt), media && attachmentIcon + " (" + media + ")"].filter(Boolean).join("\n");
-  }
-  const title = number ? lessonHeading({ number }, en) + " · " : "";
-  return [title + "<b>" + subject + (preview && text ? ":" : "") + "</b>",
-    excerpt && escapeHtml(excerpt), mediaSummary(item.media, en, true)].filter(Boolean).join("\n");
+  const title = number ? lessonHeading({ number }, en, subject + ":") : "<b>" + subject + ":</b>";
+  return [title, excerpt && escapeHtml(excerpt), attachmentLine(item.media, en, attachmentIcon)].filter(Boolean).join("\n");
 }
 
 function homeworkHeading(en, branded) {
@@ -221,6 +220,7 @@ function homeworkHeading(en, branded) {
 
 export async function homeworkScreen(store, user, update, now, branded, statements, savedState, refreshDates, mediaEnabled = false) {
   const en = user.language === "en", tr = (ru, english) => en ? english : ru;
+  const attachment = themeIcon("attachment", branded);
   const itemButton = (label, action, options = {}) => button(label, action, { branded, ...options });
   const back = itemButton(t(user).back, "hw", { icon: "back" });
   const main = itemButton(t(user).main, "menu");
@@ -301,8 +301,8 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     if (app) return { silent: true };
     const target = current ?? await resolve(item);
     const due = tr("Срок — ", "Due — ") + targetLabel(target);
-    return screen([notice, "<b>" + escapeHtml(subjectDisplay(item.subject).label) + "</b>", item.text && escapeHtml(item.text),
-      mediaSummary(item.media, en), due, item.done && tr("Выполнено", "Done")].filter(Boolean).join("\n\n"), [
+    return screen([notice, "<b>" + escapeHtml(subjectDisplay(item.subject).label) + ":</b>", item.text && escapeHtml(item.text),
+      attachmentLine(item.media, en, attachment), due, item.done && tr("Выполнено", "Done")].filter(Boolean).join("\n\n"), [
       ...(mediaEnabled && item.media?.length ? [[itemButton(tr("Показать вложения", "Show attachments"), "hw:showmedia:" + item.id,
         { icon: "homework" })]] : []),
       [itemButton(tr(item.done ? "Вернуть в список" : "Выполнено", item.done ? "Reopen" : "Mark done"),
@@ -344,7 +344,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     for (const task of tasks) {
       const size = (task.item.text?.length ?? 0) + subjectDisplay(task.item.subject).label.length + 90;
       if (length + size > 3500) { pages.push([]); length = 0; }
-      pages.at(-1).push(homeworkBlock(task, en, false, task.item.media?.length ? themeIcon("attachment", branded) : ""));
+      pages.at(-1).push(homeworkBlock(task, en, false, attachment));
       length += size;
     }
     const page = Math.min(Number(value ?? 0), pages.length - 1);
@@ -443,9 +443,8 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const limitNotice = draft.mediaTrimmed && tr("Взяли первые 15 фото и 5 файлов в пределах доступного места", "Kept up to 15 photos and 5 files within the available space");
     const question = draft.editMode === "media" ? tr("Сохранить вложения?", "Save attachments?")
       : draft.edit !== undefined ? tr("Сохранить новый текст?", "Save the new text?") : tr("К какому уроку?", "Which class is it due for?");
-    const media = mediaLabel(mediaCounts(draft.media), en);
     const preview = ["<b>" + escapeHtml(subjectDisplay(draft.subject).label) + ":</b>", content && escapeHtml(content),
-      media && themeIcon("attachment", branded) + " (" + media + ")", limitNotice].filter(Boolean).join("\n");
+      attachmentLine(draft.media, en, attachment), limitNotice].filter(Boolean).join("\n");
     return { text: preview + "\n\n" + question, keyboard: { inline_keyboard: [...rows, [previous]] } };
   }
   if (action === "date" || action === "save") {
@@ -472,8 +471,8 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const selected = dates.find(day => day.date === value);
     if (!selected) return screen(tr("Дата поменялась\nВыбери урок из нового расписания", "The date has changed\nPick a class from the updated timetable"),
       dateRows(dates, date => "hw:save:" + arg + ":" + date));
-    if (action === "date") return screen(["<b>" + escapeHtml(subjectDisplay(draft.subject).label) + "</b> · " + dateLabel(value),
-      content && escapeHtml(content), mediaSummary(media, en)].filter(Boolean).join("\n\n"), [
+    if (action === "date") return screen(["<b>" + escapeHtml(subjectDisplay(draft.subject).label) + ":</b>",
+      content && escapeHtml(content), attachmentLine(media, en, attachment), dateLabel(value)].filter(Boolean).join("\n\n"), [
       [itemButton(tr("Сохранить", "Save"), "hw:save:" + arg + ":" + value, { icon: "completed" })],
     ]);
     const saved = { id: draft.id, group: draft.group, subject: draft.subject, key, ...dueFields(selected, dates),
