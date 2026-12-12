@@ -612,11 +612,11 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   console.log("Reminder window D1 repeat", { reads: end.reads - repeat.reads, writes: end.writes - repeat.writes });
   assert.equal(end.writes, sent);
   assert.equal(traffic.filter(method => method === "sendMessage").length, 1);
-  assert.match(uploadMode.reminder.text, /Напоминание о ДЗ на понедельник.*07\.12[\s\S]*Математика[\s\S]*A &lt; B &amp; C/u);
+  assert.match(uploadMode.reminder.text, /ДЗ на понедельник.*07\.12[\s\S]*Математика[\s\S]*A &lt; B &amp; C/u);
   assert.equal(uploadMode.reminder.disable_notification, false);
   assert.equal(uploadMode.reminder.reply_markup.inline_keyboard[0][0].web_app.url, appUrl + "?homework=" + tomorrow);
   console.log("Reminder D1 writes", { enable: enabled - disabled, disable: disabled - initial, send: sent - start });
-  assert.ok(sent - start > 0 && sent - start <= 16);
+  assert.ok(sent - start > 0 && sent - start <= 11);
   for (const time of ["19:30", "20:00"]) {
     await setTime(time);
     await tick();

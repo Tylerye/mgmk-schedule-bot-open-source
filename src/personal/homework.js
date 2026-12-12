@@ -7,7 +7,7 @@ import { lessonHeading } from "../chat-theme.js";
 import { button, personalDateLabel, screenText, t } from "./view.js";
 import { homeworkTextLimit } from "./update.js";
 import { canAttach } from "./miniapp-actions.js";
-import { homeworkAttachmentKey, homeworkMediaLimits, mediaCounts, mediaRequests, mediaSummary } from "./homework-media.js";
+import { homeworkAttachmentKey, homeworkMediaLimits, mediaCounts, mediaLabel, mediaRequests, mediaSummary } from "./homework-media.js";
 
 const zone = "Europe/Minsk";
 const limit = 100;
@@ -196,11 +196,17 @@ export function orderedHomework(items, schedule, group, date, includeUnnumbered 
     .sort((a, b) => (a.number ?? 99) - (b.number ?? 99) || a.item.id - b.item.id);
 }
 
-export function homeworkBlock({ item, number }, en, preview = false) {
+export function homeworkBlock({ item, number }, en, preview = false, attachmentIcon = "") {
   const text = preview ? (item.text ?? "").replace(/[^\S\r\n]+/gu, " ") : item.text;
   const excerpt = preview && text.length > 160 ? short(text, 160) + "…" : text;
+  const subject = escapeHtml(subjectDisplay(item.subject).label);
+  if (attachmentIcon) {
+    const title = number ? lessonHeading({ number }, en, subject + ":") : "<b>" + subject + ":</b>";
+    const media = mediaLabel(mediaCounts(item.media), en);
+    return [title, excerpt && escapeHtml(excerpt), media && attachmentIcon + " (" + media + ")"].filter(Boolean).join("\n");
+  }
   const title = number ? lessonHeading({ number }, en) + " · " : "";
-  return [title + "<b>" + escapeHtml(subjectDisplay(item.subject).label) + (preview && text ? ":" : "") + "</b>",
+  return [title + "<b>" + subject + (preview && text ? ":" : "") + "</b>",
     excerpt && escapeHtml(excerpt), mediaSummary(item.media, en, true)].filter(Boolean).join("\n");
 }
 

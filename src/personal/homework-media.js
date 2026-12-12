@@ -58,9 +58,13 @@ export function mediaSummary(media, en, badge = false) {
   const { photos, files } = mediaCounts(media);
   if (!photos && !files) return "";
   if (!badge) return en ? `Photos: ${photos} · Files: ${files}` : `Фото: ${photos} · Файлы: ${files}`;
+  return "📎 " + mediaLabel({ photos, files }, en);
+}
+
+export function mediaLabel({ photos, files }, en) {
   const plural = files % 100 >= 11 && files % 100 <= 14 ? "файлов"
     : ({ 1: "файл", 2: "файла", 3: "файла", 4: "файла" })[files % 10] ?? "файлов";
-  return "📎 " + [photos && (en ? `${photos} photo${photos === 1 ? "" : "s"}` : `${photos} фото`),
+  return [photos && (en ? `${photos} photo${photos === 1 ? "" : "s"}` : `${photos} фото`),
     files && (en ? `${files} file${files === 1 ? "" : "s"}` : `${files} ${plural}`)].filter(Boolean).join(", ");
 }
 

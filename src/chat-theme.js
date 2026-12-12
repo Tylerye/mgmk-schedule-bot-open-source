@@ -25,6 +25,7 @@ const themeEmoji = {
   sound: "5195066426901183518",
   changes: "5195143336880550013",
   paused: "5194911670639570898",
+  attachment: "5197244563730772418", // The pack uses a pushpin for attached items.
   auto_pin: "5197244563730772418",
   back: "5195318936618449178",
 };
@@ -37,7 +38,7 @@ const fallback = {
   today: "📅", tomorrow: "🗓", next: "⏭", schedule: "📚", settings: "⚙️",
   help: "💡", support: "💛", feedback: "💬", privacy: "ℹ️", updates: "✨",
   menu: "🏠", table: "📋", view: "🕘", group: "👥", language: "🌐",
-  sound: "🔊", changes: "🔔", paused: "⏸", auto_pin: "📌", back: "↩️",
+  sound: "🔊", changes: "🔔", paused: "⏸", attachment: "📎", auto_pin: "📌", back: "↩️",
 };
 
 export function themeIcon(key, branded) {
@@ -48,9 +49,9 @@ export function themeIcon(key, branded) {
 
 export const heading = (key, title, branded) => themeIcon(key, branded) + " <b>" + title + "</b>";
 
-export function lessonHeading({ number, start, end }, english = false) {
+export function lessonHeading({ number, start, end }, english = false, escapedSubject = "") {
   const label = english ? number + " lesson" : number + "-й урок";
-  return "<b>" + label + "</b>" + (start && end ? " · " + start + "–" + end : "");
+  return "<b>" + label + (escapedSubject ? " · " + escapedSubject : "") + "</b>" + (start && end ? " · " + start + "–" + end : "");
 }
 
 export function themedButton(text, target, key, { branded = false, style, plain = false } = {}) {

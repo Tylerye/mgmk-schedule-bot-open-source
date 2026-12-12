@@ -5,7 +5,7 @@ import { personalFixture } from "./helpers/personal-fixture.js";
 import * as reminders from "../src/personal/homework-reminder.js";
 
 const now = new Date("2026-12-14T16:00:09Z");
-const env = { PERSONAL_HOMEWORK_REMINDERS: "owner", ADMIN_USER_ID: "100", PERSONAL_MINIAPP: "all",
+const env = { PERSONAL_BRANDED_MENU: "true", PERSONAL_HOMEWORK_REMINDERS: "owner", ADMIN_USER_ID: "100", PERSONAL_MINIAPP: "all",
   MINIAPP_URL: "https://example.invalid/app/" };
 const task = { id: 1, date: "2026-12-15", group: "1A", subject: "Физика", text: "§ 2" };
 
@@ -69,6 +69,65 @@ test("default on, owner pilot, Minsk time, no PDF, silent setting and repeated C
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.disable_notification, true);
   assert.match(calls[0].body.text, /ко вторнику[\s\S]*Физика[\s\S]*§ 2/u);
+});
+
+test("reminder follows the published lesson order, resolves aliases, escapes homework and labels attachments", async t => {
+  const { store, send, calls } = await setup(t, [
+    { ...task, subject: "Математика", media: Array(5).fill({ t: "d" }) },
+    { ...task, id: 2, subject: "Производственное обучение", text: "A < B & C\nстрока 2", media: Array(3).fill({ t: "p" }) },
+  ]);
+  const lessons = [[3, "Математика"], [2, "ПРОИЗВ.ОБУЧ"], [1, "ПРОИЗВ.ОБУЧ"]]
+    .map(([number, subject]) => ({ number, variants: [{ subject }] }));
+  store.weekSchedules = async group => {
+    assert.equal(group, task.group);
+    return { schedules: [{ date: task.date, lessons }], publishedDates: [task.date] };
+  };
+  await send();
+  const { text, parse_mode } = calls[0].body;
+  assert.equal(parse_mode, "HTML");
+  assert.match(text, /^<tg-emoji emoji-id="\d+">[^<]+<\/tg-emoji> <b>ДЗ ко вторнику · 15\.12<\/b>\n\n/u);
+  assert.match(text, /\n\n<b>1-й урок · Производственное обучение:<\/b>\nA &lt; B &amp; C\nстрока 2\n<tg-emoji emoji-id="\d+">[^<]+<\/tg-emoji> \(3 фото\)\n\n<b>3-й урок · Математика:<\/b>\n§ 2\n<tg-emoji emoji-id="\d+">[^<]+<\/tg-emoji> \(5 файлов\)$/u);
+});
+
+test("reminder appends unnumbered work after the weekly plan and links to the due date", async t => {
+  const { store, send, calls } = await setup(t, [task, { ...task, id: 2, subject: "Математика" }]);
+  store.weekSchedules = async () => ({ schedules: [], publishedDates: [], plan: {
+    effectiveFrom: "2026-12-01", days: { tuesday: { lessons: [[3, "Математика", ""]], hours: [] } },
+  } });
+  await send();
+  const body = calls[0].body;
+  assert.match(body.text, /<b>3-й урок · Математика:<\/b>\n§ 2\n\n<b>Физика:<\/b>\n§ 2$/u);
+  const [[button]] = body.reply_markup.inline_keyboard;
+  assert.equal(button.text, "Открыть ДЗ");
+  assert.equal(button.style, "primary");
+  assert.match(button.icon_custom_emoji_id, /^\d+$/u);
+  assert.equal(button.web_app.url, env.MINIAPP_URL + "?homework=" + task.date);
+});
+
+test("definitive emoji rejection keeps readable homework and the blue web app button", async t => {
+  const { client, send, calls } = await setup(t, [{ ...task, text: "", media: Array(3).fill({ t: "p" }) }]);
+  client.call = async (method, body) => {
+    if (body.text.includes("<tg-emoji") || body.reply_markup.inline_keyboard[0][0].icon_custom_emoji_id)
+      throw Object.assign(new Error("format"), { apiRejected: true, errorCode: 400, description: "invalid custom emoji" });
+    calls.push(body);
+    return { message_id: 8 };
+  };
+  await send();
+  await send();
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].text, /<b>ДЗ ко вторнику · 15\.12<\/b>\n\n<b>Физика:<\/b>\n(?:📎 )?\(3 фото\)$/u);
+  const [[button]] = calls[0].reply_markup.inline_keyboard;
+  assert.match(button.text, /Открыть ДЗ$/u);
+  assert.equal(button.style, "primary");
+  assert.equal(button.web_app.url, env.MINIAPP_URL + "?homework=" + task.date);
+});
+
+test("unbranded reminder uses standard emoji with a readable file count", async t => {
+  const { store, client, calls } = await setup(t, [{ ...task, media: [{ t: "d" }] }]);
+  await reminders.sendReminder(store, client, { ...env, PERSONAL_BRANDED_MENU: "false" }, 100, now);
+  const { text, reply_markup } = calls[0].body;
+  assert.equal(text, "📝 <b>ДЗ ко вторнику · 15.12</b>\n\n<b>Физика:</b>\n§ 2\n📎 (1 файл)");
+  assert.equal(reply_markup.inline_keyboard[0][0].icon_custom_emoji_id, undefined);
 });
 
 test("background budget, deletion and occupied user lease prevent delivery", async t => {

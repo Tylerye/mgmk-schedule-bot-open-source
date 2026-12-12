@@ -1,3 +1,4 @@
+import { themeIcon, themedButton } from "../chat-theme.js";
 import { addDays } from "../dates.js";
 import { earliestHomework, homeworkBlock, homeworkTimetable, normalizeHomework, orderedHomework, projectHomework } from "./homework.js";
 import { plannedDay } from "./week.js";
@@ -42,22 +43,25 @@ export async function reminderCandidates(store, env, now) {
 
 const weekdays = ["на воскресенье","на понедельник","ко вторнику","на среду","на четверг","на пятницу","на субботу"];
 const english = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
-function message(tasks, user, date, url) {
+export function reminderMessage(tasks, user, date, url, branded) {
   const en = user.language === "en", day = new Date(date).getUTCDay();
-  let text = "<b>" + (en ? "Homework for " + english[day] : "Напоминание о ДЗ " + weekdays[day])
+  const attachment = themeIcon("attachment", branded);
+  let text = themeIcon("homework", branded) + " <b>" + (en ? "Homework for " + english[day] : "ДЗ " + weekdays[day])
     + " · " + date.slice(8) + "." + date.slice(5,7) + "</b>";
   for (const task of tasks) {
-    const block = homeworkBlock(task, en);
+    const block = homeworkBlock(task, en, false, attachment);
     if (text.length + block.length > 3950) {
-      const excerpt = homeworkBlock(task, en, true);
+      const excerpt = homeworkBlock(task, en, true, attachment);
       if (text.length + excerpt.length <= 3950) text += "\n\n" + excerpt;
       text += en ? "\n\nOpen the app for all assignments" : "\n\nВсе задания целиком — в приложении";
       break;
     }
     text += "\n\n" + block;
   }
+  const button = themedButton(en ? "Open homework" : "Открыть ДЗ", { web_app: { url: url + "?homework=" + date } },
+    "homework", { branded, style: "primary" });
   return { chat_id: user.user_id, text, parse_mode: "HTML", disable_notification: !user.sound, disable_web_page_preview: true,
-    reply_markup: { inline_keyboard: [[{ text: en ? "Open homework" : "Открыть ДЗ", web_app: { url: url + "?homework=" + date } }]] } };
+    reply_markup: { inline_keyboard: [[button]] } };
 }
 
 export async function sendReminder(store, client, env, id, now, clock = () => now.getTime()) {
@@ -83,7 +87,7 @@ export async function sendReminder(store, client, env, id, now, clock = () => no
     let retry = false;
     const locked = await store.lock(id, clock(), async () => {
       if (!reminderTime(env, new Date(clock()))) return;
-      const body = message(tasks, user, date, miniAppMenuUrl(env, id));
+      const body = reminderMessage(tasks, user, date, miniAppMenuUrl(env, id), env.PERSONAL_BRANDED_MENU === "true");
       const outcome = await telegramOperation(store, client, user, key(date), "sendMessage", body, clock(), { clock });
       retry = Boolean(outcome.retryAt);
     }, { admit });
