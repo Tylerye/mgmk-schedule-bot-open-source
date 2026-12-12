@@ -200,6 +200,17 @@ async function handleWebhook(request, env, config, logger, context) {
   // This marker is internal routing metadata, never accepted from the network.
   delete update._attention;
   const actor = update.callback_query?.from ?? update.message?.from;
+  // A hide tap can only target the bot's own marked media in this private chat.
+  // Never take a deletion target from client-provided callback data.
+  if (update.callback_query?.data === "hide:homework") {
+    const message = update.callback_query.message;
+    const marked = message?.reply_markup?.inline_keyboard?.some(row => row.some(b => b.callback_data === "hide:homework"));
+    if (marked && message.chat?.type === "private" && message.chat.id === actor?.id && !actor.is_bot
+      && message.from?.is_bot && message.from.id === Number(env.BOT_TOKEN?.split(":", 1)[0])
+      && (message.photo?.length || message.document) && Number.isSafeInteger(message.message_id) && message.message_id > 0)
+      return json({ method: "deleteMessage", chat_id: actor.id, message_id: message.message_id });
+    return json({ ok: true });
+  }
   const privateMessage = !update.callback_query && update.message?.chat?.type === "private" && update.message.chat.id === actor?.id;
   const attachment = privateMessage && collectHomeworkMedia(update.message);
   if (attachment && !homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, actor.id, config.adminUserId))

@@ -234,12 +234,12 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     const prompt = calls.at(-1).body;
     assert.equal(prompt.reply_markup.force_reply, undefined);
     assert.ok(prompt.reply_markup.inline_keyboard.flat().some(button => button.text === "Отмена"));
-    assert.match(prompt.text, /^Запиши ДЗ · Практика/u);
+    assert.match(prompt.text, /^<b>Запиши ДЗ · Практика/u);
     const submitted = await relayPersonalUpdate({
       BOT_TOKEN: "42:fixture", PERSONAL_ENABLED: "true", ADMIN_USER_ID: "100", PERSONAL_SHARED_SECRET: "local-test",
       PERSONAL: { fetch: (url, options) => mf.dispatchFetch("http://localhost/inbox", options) },
     }, { update_id: 14, message: { message_id: 701, chat: { type: "private", id: 100 }, from: { id: 100 },
-      text: "§ 8 https://example.org", reply_to_message: { message_id: 700, from: { id: 42, is_bot: true }, text: prompt.text } } });
+      text: "§ 8 https://example.org", reply_to_message: { message_id: 700, from: { id: 42, is_bot: true }, text: prompt.text.replace(/<\/?b>/gu, "") } } });
     assert.deepEqual(await submitted.json(), { ok: true, queued: true });
     for (let i = 0; i < 25 && calls.length < 18; i++) await new Promise(resolve => setTimeout(resolve, 100));
     assert.match(calls.at(-1).body.text, /К какому уроку/u);

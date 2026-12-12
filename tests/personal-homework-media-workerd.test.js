@@ -8,7 +8,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { addDays, dateInTimezone } from "../src/dates.js";
 import { sampleSchedule } from "./helpers/personal-fixture.js";
 import { collectPersonalUpdate, validHomeworkUpdate } from "../src/personal/update.js";
-import { homeworkMediaAllowed, mediaRequests } from "../src/personal/homework-media.js";
+import { homeworkMediaAllowed, mediaLabel, mediaRequests } from "../src/personal/homework-media.js";
 import { homeworkMediaRequests, normalizeHomework } from "../src/personal/homework.js";
 
 const owner = 100;
@@ -119,7 +119,7 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
   let rejectMedia = false, transientSend = false, ambiguousSend = false;
   const [mainOptions, personalOptions] = await Promise.all([bundled("cloudflare/worker.js", "main"), bundled("personal/worker.js", "personal")]);
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
-    { ...mainOptions, bindings: { ADMIN_USER_ID: String(owner), PERSONAL_PUBLIC: "true", PERSONAL_ENABLED: "true",
+    { ...mainOptions, bindings: { BOT_TOKEN: "42:fake", ADMIN_USER_ID: String(owner), PERSONAL_PUBLIC: "true", PERSONAL_ENABLED: "true",
       PERSONAL_SHARED_SECRET: "test-personal", TELEGRAM_WEBHOOK_SECRET: "test-hook", LOG_LEVEL: "error" },
     serviceBindings: { PERSONAL: "personal" } },
     { ...personalOptions, bindings: { ADMIN_USER_ID: String(owner), PERSONAL_PUBLIC: "true", PERSONAL_SHARED_SECRET: "test-personal",
@@ -173,6 +173,21 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
       assert.equal(response.status, 200, await response.clone().text());
       assert.equal((await response.json()).limited, undefined);
     };
+    const hide = async changes => {
+      const data = "hide:homework";
+      const response = await main.fetch("http://local/telegram/webhook", { method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": "test-hook", "content-type": "application/json" },
+        body: JSON.stringify({ update_id: ++id, callback_query: { id: "tap", from: { id: owner }, data,
+          message: { message_id: 44, from: { id: 42, is_bot: true }, chat: { id: owner, type: "private" },
+            photo: [{}], reply_markup: { inline_keyboard: [[{ callback_data: data }]] }, ...changes } } }) });
+      return response.json();
+    };
+    const beforeHide = await readCosts();
+    assert.deepEqual(await hide({}), { method: "deleteMessage", chat_id: owner, message_id: 44 });
+    for (const changes of [{ from: { id: 43, is_bot: true } }, { reply_markup: null }, { photo: [] },
+      { chat: { id: 200, type: "private" } }, { chat: { id: owner, type: "group" } }])
+      assert.deepEqual(await hide(changes), { ok: true });
+    assert.deepEqual(await readCosts(), beforeHide);
     const message = (fields, userId = owner) => request({ update_id: ++id, message: { message_id: id,
       chat: { id: userId, type: "private" }, from: { id: userId }, ...fields } });
     const tap = (action, editId = 99) => request({ update_id: ++id, callback_query: {
@@ -212,7 +227,7 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
       assert.equal(calls.length - opening, photos && files ? 2 : 1);
       const confirmation = calls.at(-1);
       if (photos > 1) assert.match(confirmation.body.text, /Album caption/u);
-      if (!isText) assert.match(confirmation.body.text, new RegExp(`Фото: ${photos} · Файлы: ${files}`, "u"));
+      if (!isText) assert.ok(confirmation.body.text.includes("(" + mediaLabel({ photos, files }, false) + ")"));
       const button = confirmation.body.reply_markup.inline_keyboard.flat().find(key => key.callback_data.startsWith("personal:hw:save:"));
       assert.ok(button);
       await gate();
@@ -242,6 +257,17 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     // One new user index entry per incoming update makes erasure an index lookup.
     assert.ok(matrix.settings.personal <= 78, JSON.stringify(matrix.settings));
     await gate();
+    const measure = async (action, label) => {
+      await gate();
+      const before = await readCosts(), count = calls.length;
+      await tap(action);
+      await settled(count + 1, label);
+      const after = await readCosts();
+      console.log(label, after.map((v,i) => [v.reads-before[i].reads,v.writes-before[i].writes]));
+    };
+    await measure("hw:edit:" + big.id, "edit");
+    await measure("hw:cancel:" + (await state()).draft.promptUpdate, "cancel");
+    await gate();
     const beforeMove = await readCosts(), moveCalls = calls.length;
     await tap("hw:move:" + big.id);
     await settled(moveCalls + 1, "open homework move dates");
@@ -264,7 +290,9 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     const sentCaptions = captions(calls.slice(beforeCalls).map(call => [call.method, call.body]));
     assert.match(sentCaptions[0], / · [а-я]{2}, \d{2}\.\d{2}$/u);
     assert.deepEqual(sentCaptions.slice(1), Array(19).fill(undefined));
-    matrix.view = costs(beforeView, await readCosts());
+    const afterView = await readCosts();
+    console.log("view", afterView.map((v,i) => [v.reads-beforeView[i].reads,v.writes-beforeView[i].writes]));
+    matrix.view = costs(beforeView, afterView);
     statementCosts.view = breakdown(beforeView, await readCosts());
     assert.ok(matrix.view.main <= 3 && matrix.view.personal <= 33, JSON.stringify(matrix.view));
     await gate();

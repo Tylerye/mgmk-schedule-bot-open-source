@@ -72,7 +72,7 @@ test("private homework follows its dated lesson, stays scoped to the owner, and 
   const text = '§ 12 и <пример> https://example.org';
   const answer = (message_id, content, id = 100) => ({ message: {
     message_id: 800, from: { id }, chat: { type: "private", id }, text: content,
-    reply_to_message: { message_id, from: { id: 42, is_bot: true }, text: prompt.body.text },
+    reply_to_message: { message_id, from: { id: 42, is_bot: true }, text: prompt.body.text.replace(/<\/?b>/gu, "") },
   } });
   assert.equal(collectPersonalUpdate({ update_id: 89, ...answer(promptId, text) }, 41), null);
   assert.match((await update(answer(promptId + 1, "old prompt"), 100)).body.text, /устарел/u);
@@ -100,7 +100,7 @@ test("private homework follows its dated lesson, stays scoped to the owner, and 
     { id: 10001, group: "8СА", subject: "Белорусская литература", key: "legacy", date: tomorrow.date, text: "Прочитать рассказ", done: false },
     { id: 10002, group: "8СА", subject: "Физика", key: "legacy", date: later.date, text: "Другая дата", done: false },
   ] });
-  assert.match((await tap("tomorrow")).body.text, /\n\n\n📝 <b><u>Домашнее задание<\/u><\/b>\n\n[\s\S]*1-й урок[\s\S]*:<\/b>\nПрочитать рассказ\n\n[\s\S]*8-й урок[\s\S]*:<\/b>\n§ 12/u);
+  assert.match((await tap("tomorrow")).body.text, /\n\n<blockquote expandable>📝 <b><u>Домашнее задание<\/u><\/b>\n\n[\s\S]*1-й урок[\s\S]*:<\/b>\nПрочитать рассказ\n\n[\s\S]*8-й урок[\s\S]*:<\/b>\n§ 12/u);
   const day = await tap("hw:day:" + tomorrow.date);
   assert.match(day.body.text, /1-й урок[\s\S]*Прочитать рассказ\n\n[\s\S]*8-й урок[\s\S]*§ 12 и &lt;пример&gt;/u);
   assert.doesNotMatch(day.body.text, /Другая дата|Мое ДЗ/u);
@@ -118,17 +118,19 @@ test("private homework follows its dated lesson, stays scoped to the owner, and 
   await tap("menu");
   assert.equal((await readHomework(f.store, 100)).draft, null);
   const stale = answer(abandonedId, "personal message");
-  stale.message.reply_to_message.text = abandoned.body.text;
+  stale.message.reply_to_message.text = abandoned.body.text.replace(/<\/?b>/gu, "");
   assert.equal(await enqueuePersonalUpdate(f.store, collectPersonalUpdate({ update_id: 996, ...stale }, 42), ms), false);
   const edit = await tap("hw:edit:" + saved.items[0].id);
   assert.equal(edit.body.reply_markup.force_reply, undefined);
-  assert.match(edit.body.text, /^Замени текст ДЗ/u);
-  const editId = 700 + calls.length;
+  assert.match(edit.body.text, /^<b>Замени текст ДЗ/u);
+  assert.equal(edit.method, "editMessageText");
+  const editId = edit.body.message_id;
+  assert.equal(editId, 77);
   const legacy = answer(editId, "6-6-6");
   legacy.message.reply_to_message.text = "Замени текст ДЗ · ФИЗИКА\n\nОтветь на это сообщение. Можно добавить ссылку";
   assert.equal(collectPersonalUpdate({ update_id: 1000, ...legacy }, 42), null);
   const editAnswer = answer(editId, "Новый текст");
-  editAnswer.message.reply_to_message.text = edit.body.text;
+  editAnswer.message.reply_to_message.text = edit.body.text.replace(/<\/?b>/gu, "");
   assert.match((await update(editAnswer, 100)).body.text, /Сохранить новый текст/u);
 });
 
@@ -269,7 +271,7 @@ test("a weekly forecast stores the selected occurrence and recalculates it from 
   const list = await show("hw");
   assert.doesNotMatch(list.text, /Второе занятие/u);
   assert.equal(list.keyboard.inline_keyboard[0][0].text, "1. Математика · 02.12");
-  assert.equal((await show("hw:move:1")).keyboard.inline_keyboard[0][0].text, "Математика · Ср, 25.11 · по плану");
+  assert.equal((await show("hw:move:1")).keyboard.inline_keyboard[0][0].text, "Ср, 25.11 · по плану");
   await installSchedules(f.store, [await sampleSchedule("8Са", "2026-11-24")]);
   await installSchedules(f.store, [await sampleSchedule("8Са", "2026-11-25")], { id: "b".repeat(64) });
   assert.doesNotMatch((await show("hw:day:2026-11-24")).text, /Второе занятие/u);
@@ -571,7 +573,7 @@ test("legacy after-list opens page one and subject captions use the dictionary w
   const moveDate = (await screen("hw:move:1")).keyboard.inline_keyboard[0][0];
   assert.ok(move.icon_custom_emoji_id);
   assert.equal(move.icon_custom_emoji_id, moveDate.icon_custom_emoji_id);
-  assert.match(moveDate.text, /^Орг\. производства/u);
+  assert.equal(moveDate.text, "Вт, 01.12");
   assert.equal(item.subject, original);
   for (const [raw, label] of [["МАРКЕТИНГ", "Маркетинг"], ["ЛОГИСТИКА", "Логистика"], ["САПР", "САПР"],
     ["ПДД", "ПДД"], ["ЧС", "ЧС"], ["CAD", "CAD"], ["ДВС", "ДВС"]]) {

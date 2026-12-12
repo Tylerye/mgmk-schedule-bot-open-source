@@ -470,7 +470,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         supersedeNavigation[0] += " AND id<>?";
         supersedeNavigation.push(screenId);
       }
-      for (const [index, payload] of replies.entries()) jobs.push(job(user, "reply", payload.editId ? "screen" : `${row.update_id}:${index}`, {
+      for (const [index, payload] of replies.entries()) jobs.push(job(user, "reply", payload.editId && !action.startsWith("hw:edit:") ? "screen" : `${row.update_id}:${index}`, {
         priority: -2, replacePending: Boolean(payload.editId), ...(retryAt && { due: retryAt }),
         payload: { ...payload, ...(replace && { editId: null }), ...(textOnly && { richHtml: null }),
           manual: true, ...(navigation != null && { navigation }),

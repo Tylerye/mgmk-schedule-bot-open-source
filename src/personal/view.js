@@ -22,7 +22,7 @@ export const words = {
     full: "Показать все пары", compact: "Скрывать прошедшие", past: "Прошедшие пары", remaining: "Оставшиеся пары", ended: "На сегодня все", lesson: "урок", room: "Кабинет",
     break: "Перемена", large_break: "Большая перемена", lunch: "Обед", curator_hour: "Кураторский час", information_hour: "Информационный час",
     supportText: "<b>Поддержать автора</b>\n\nВсе функции бесплатны\nПоддержка автора добровольная",
-    channel: "ТГК автора", donate: "Реквизиты", later: "Позже", details: "<b>Реквизитов пока нет</b>", closed: "<b>Привет! Это расписание МГМК</b>\n\nКакой день посмотрим?",
+    donate: "Реквизиты", later: "Позже", details: "<b>Реквизитов пока нет</b>", closed: "<b>Привет! Это расписание МГМК</b>\n\nКакой день посмотрим?",
     helpText: "<b>Как пользоваться</b>\n\n«Сегодня» и «Завтра» открывают пары на день\nЕсли расписания еще нет, нажми «Ближайший день»\n\n«На неделю» показывает учебные дни с понедельника по субботу\n\nВ «Мое ДЗ» нажми «Записать ДЗ», выбери предмет, отправь задание и выбери дату\n\nЗакреп и уведомления можно изменить в настройках",
     settingsText: "<b>Настройки</b>\n\nСмотри на значок рядом с подписью\n🟢 вкл · 🔴 выкл\n\n<blockquote expandable><b>Что тут можно поменять</b>\nЗакреп — расписание будет сверху чата\nЗвук — новое расписание придет со звуком\nЗамены — бот предупредит, если пара поменяется\nАвтообновления — выключи, если пока не нужны новые карточки\nКнопками дни можно смотреть всегда\nДЗ после урока — оставлять задание, отмечать выполненным или удалять</blockquote>",
     changed: "Изменения в расписании", added: "добавлен", removed: "отменен", on: "вкл", off: "выкл", saving: "Автообновления пока на паузе\nРасписание можно открыть кнопками",
@@ -38,7 +38,7 @@ export const words = {
     full: "Show all classes", compact: "Hide finished classes", past: "Finished classes", remaining: "Remaining classes", ended: "All done for today", lesson: "lesson", room: "Room",
     break: "Break", large_break: "Long break", lunch: "Lunch", curator_hour: "Tutor period", information_hour: "Information period",
     supportText: "<b>Want to support the bot?</b>\n\nAll features are free\nSupporting the author is optional",
-    channel: "Author's channel", donate: "Payment details", later: "Later", details: "<b>Payment details aren’t available yet</b>", closed: "<b>Hey! This is the МГМК timetable</b>\n\nWhich day do you want to see?",
+    donate: "Payment details", later: "Later", details: "<b>Payment details aren’t available yet</b>", closed: "<b>Hey! This is the МГМК timetable</b>\n\nWhich day do you want to see?",
     helpText: "<b>How to use the bot</b>\n\nTap Today or Tomorrow for your classes. If the timetable is missing, tap Next school day\n\nThis week shows Monday through Saturday\n\nIn My homework, tap Add homework, choose a subject, send the task and pick a date\n\nOpen Settings to change pins and alerts",
     changed: "Timetable changes", added: "added", removed: "cancelled", on: "on", off: "off", saving: "Auto-updates are on hold for now\nYou can still open the timetable",
     part: "part", emptyPart: "The timetable now fits in the earlier messages", pinned: "Pinned timetable", pilot: "This screen is open to testers for now" },
@@ -91,7 +91,6 @@ export const informationKeyboard = (user, branded) => ({ inline_keyboard: [
 ] });
 export const supportKeyboard = (user, branded) => ({ inline_keyboard: [
   [button(t(user).donate, "donate", { branded })],
-  [{ text: t(user).channel, url: "https://example.com" }],
   ...backToMenu(user, branded).inline_keyboard,
 ] });
 export function supportDetailsText(user, binding) {
