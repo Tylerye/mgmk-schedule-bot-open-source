@@ -1,6 +1,6 @@
 import { bearerMatches, sameSecret } from "../src/secret-compare.js";
 import { admitInteractive } from "./ingress-admission.js";
-import { collectHomeworkMedia, homeworkMediaAllowed } from "../src/personal/homework-media.js";
+import { collectHomeworkMedia } from "../src/personal/homework-media.js";
 import { credentialOrigin } from "../src/credential-origin.js";
 import { maintenanceHeaders, verifyMaintenance } from "./maintenance-auth.js";
 import bells from "../config/bells.json" with { type: "json" };
@@ -19,7 +19,7 @@ import { collectTeacherUpdate, enqueueTeacherUpdate, teacherMaintenance, storeTe
 import { discoverTeacherFiles } from "../src/source/teacher-drive.js";
 import { pilotAllowed, relayPersonalUpdate, relayPersonalSource } from "./personal-relay.js";
 import { miniAppApi } from "./miniapp-api.js";
-import { deleteMainAccount, privacyEnabled, telegramPrivacy } from "./account-privacy.js";
+import { deleteMainAccount, telegramPrivacy } from "./account-privacy.js";
 import { retainMainInbox } from "./inbox-retention.js";
 
 import { backgroundPolicy } from '../src/background-policy.js';
@@ -200,6 +200,12 @@ async function handleWebhook(request, env, config, logger, context) {
   // This marker is internal routing metadata, never accepted from the network.
   delete update._attention;
   const actor = update.callback_query?.from ?? update.message?.from;
+  const tap = update.callback_query;
+  if (tap?.message?.chat?.type === "private" && tap.message.chat.id === actor?.id && !actor?.is_bot
+    && typeof tap.id === "string" && /^personal:(?:rating:(?:(?:update-20261123:)?[1-5]|later)|miniapp:(?:yes|no))$/u.test(tap.data)) {
+    return json({ method: "answerCallbackQuery", callback_query_id: tap.id,
+      text: actor.language_code?.startsWith("en") ? "This survey has closed" : "Опрос завершен" });
+  }
   // A hide tap can only target the bot's own marked media in this private chat.
   // Never take a deletion target from client-provided callback data.
   if (update.callback_query?.data === "hide:homework") {
@@ -213,10 +219,8 @@ async function handleWebhook(request, env, config, logger, context) {
   }
   const privateMessage = !update.callback_query && update.message?.chat?.type === "private" && update.message.chat.id === actor?.id;
   const attachment = privateMessage && collectHomeworkMedia(update.message);
-  if (attachment && !homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, actor.id, config.adminUserId))
-    return json({ ok: true, ignored: true });
   const callbackChat = update.callback_query?.message?.chat;
-  const privacy = privacyEnabled(env) && env.PERSONAL_ENABLED === "true";
+  const privacy = env.PERSONAL_ENABLED === "true";
   const personalCallback = privacy && callbackChat?.type === "private" && callbackChat.id === actor?.id && !actor?.is_bot
     && typeof update.callback_query.data === "string" && update.callback_query.data.startsWith("personal:");
   // The admission batch also reads teacher enrollment for the privacy gate.
@@ -224,7 +228,7 @@ async function handleWebhook(request, env, config, logger, context) {
   if (Number.isSafeInteger(actor?.id) && actor.id>0 && !update.message?.new_chat_members && !update.message?.left_chat_member
     && !await admitInteractive(env, actor.id, Date.now(), { album: attachment?.mediaGroup, teacher })) return json({ ok: true, limited: true });
   const account = privacy ? await telegramPrivacy(env, update, { teacher: teacher?.enrolled,
-    deferCallbacks: personalCallback && Boolean(env.PERSONAL && env.PERSONAL_SHARED_SECRET) && pilotAllowed(env, actor.id) }) : {};
+    deferCallbacks: personalCallback && Boolean(env.PERSONAL && env.PERSONAL_SHARED_SECRET) && pilotAllowed(actor.id) }) : {};
   if (account.stop) return account.stop;
   update = account.update ?? update;
   const respond = result => result?.ok && account.notice ? account.notice : result;
@@ -734,7 +738,7 @@ export default {
   async scheduled(controller, env, context) {
     if (controller.cron === "* * * * *") {
       const tick = new Date(controller.scheduledTime ?? Date.now());
-      if (privacyEnabled(env) && tick.getUTCHours() % 4 === 0 && tick.getUTCMinutes() === 16)
+      if (env.PERSONAL_ENABLED === "true" && tick.getUTCHours() % 4 === 0 && tick.getUTCMinutes() === 16)
         context.waitUntil(retainMainInbox(env.DB, tick.getTime()).catch(() =>
           console.warn(JSON.stringify({ event: "main_inbox_retention_deferred" }))));
       context.waitUntil(dispatchMaintenance(env, tick));

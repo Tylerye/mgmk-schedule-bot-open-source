@@ -9,8 +9,6 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node --env-file=.env src/index.js",
-    "dry-run": "node src/index.js --dry-run --once",
     "test": "node --test \"tests/*.test.js\"",
     "check:privacy": "node scripts/check-repository-privacy.js --public",
     "inspect:pdf": "node scripts/inspect-pdf.js",

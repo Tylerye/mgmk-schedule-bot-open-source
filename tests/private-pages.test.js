@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import { AttentionStore, authorizedAnnouncer, collectAttentionUpdate } from "../src/attention.js";
-import { sqliteAdapter } from "../src/attention-local.js";
+import { sqliteAdapter } from "./helpers/sqlite-adapter.js";
 import { announcementLink, openPrivatePages, processPrivatePage } from "../src/private-pages.js";
 
 const now = Date.now(), chatId = "-100900000003", config = { curatorUserId:"900000002", adminUserId: "42" };

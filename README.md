@@ -54,7 +54,7 @@ Production-бот раз в минуту проверяет публичный �
 - `/all` и `!важно текст` — объявления владельца и куратора с подтверждением
   и упоминаниями известных участников; `/all_test` упоминает только вызывающего;
 - восстановление публикаций, pin и live-view после restart или outage;
-- неблокирующая проверка `can_pin_messages`: без права бот продолжает polling,
+- неблокирующая проверка `can_pin_messages`: без права бот продолжает
   публикацию и live-view, а после выдачи права сам начнёт закреплять;
 - persistent state в Cloudflare D1, SHA-256, timeout/retry/backoff;
 - сериализованные source/reconcile циклы без overlap;
@@ -69,7 +69,7 @@ Production-бот раз в минуту проверяет публичный �
 
 ## Конфигурация
 
-Нужен Node.js 22.13+. Скопируйте `.env.example` в `.env`. Обязательны только:
+Нужен Node.js 22.13+. Для своего Worker настройте:
 
 - `BOT_TOKEN` — токен из BotFather;
 - `ADMIN_USER_ID` — числовой Telegram ID администратора.
@@ -80,34 +80,15 @@ Production-бот раз в минуту проверяет публичный �
 GROUP_NAME=8Са
 DISPLAY_GROUP_NAME=8-Сба
 TIMEZONE=Europe/Minsk
-SCHEDULE_POLL_SECONDS=60
 PIN_SWITCH_TIME=16:00
-STATE_PATH=./data/state.json
-HEALTH_PORT=8080
-HEALTH_HOST=127.0.0.1
 ```
 
 `.env` и `data/` игнорируются Git. Токен нельзя передавать аргументом командной
 строки, сохранять в README, test snapshots или логах.
 
-## LOCAL DEVELOPMENT
+## Проверки
 
-```powershell
-npm ci
-npm test
-npm run dry-run
-```
-
-Dry-run читает реальный источник и парсит PDF, но не вызывает Telegram API.
-Локальный polling (для отдельного тестового бота или согласованного cutover):
-
-```powershell
-npm start
-```
-
-Если у токена уже настроен webhook, локальный процесс завершится до
-публикации сообщений. Работающий production обслуживается Cloudflare;
-для обычной локальной проверки используйте `npm run dry-run`.
+`npm ci` и `npm test` выполняются без рабочего токена.
 
 Wrangler закреплён точной версией в `package-lock.json`; патчи `sharp` и
 `undici` для локального Miniflare заданы в `overrides`. CI проверяет Node 22/24,
@@ -148,8 +129,7 @@ Telegram сохраняет меню самостоятельно; оно не �
 обновляет webhook (без сброса pending updates), меню и однократно размещает кнопку
 регистрации. Очередь объявлений независима от schedule state lock. Неоднозначная
 отправка сохраняется как `uncertain` и не повторяется; только явный 429 повторяется
-после `retry_after`. Локальный процесс использует тот же обработчик и отдельную
-SQLite `${STATE_PATH}.attention.sqlite` (Node >=22.13), не изменяя JSON расписания.
+после `retry_after`.
 После миграции `0005_acknowledgements.sql` только новые объявления получают
 «✅ Ознакомился», персональную «📋 Сводку», ручное «🔔 Напомнить» и «Закрыть».
 Аудитория фиксируется при отправке; знаменатель включает только успешно
@@ -183,7 +163,7 @@ SQLite `${STATE_PATH}.attention.sqlite` (Node >=22.13), не изменяя JSON
 метаданные участников. Список видят только владелец и куратор персонально;
 при недоступности приватного API публичной замены нет. Миграция —
 `0006_recruitments.sql`, восстановление и объединение счётчика — через ту же
-независимую очередь Worker/локального бота. Отправка `uncertain` не повторяется.
+независимую очередь Worker. Отправка `uncertain` не повторяется.
 `/day` выбирает строго завтрашнюю календарную дату по `Europe/Minsk`:
 если её расписание не опубликовано, другой день не подставляется.
 Для 8-Сба обедом называется только первый предусмотренный сеткой перерыв
@@ -234,7 +214,7 @@ normalized schedule hash.
 становится новым pin. Закрепление выполняется с Telegram-уведомлением.
 
 Право проверяется через `getChatMember`. Отсутствие `can_pin_messages` и отказ
-`pinChatMessage` записываются как warning, не прерывают polling и не вызывают
+`pinChatMessage` записываются как warning, не прерывают обработку и не вызывают
 повторную публикацию. Проверка повторяется автоматически раз в пять минут.
 
 Закреплённое сообщение пересчитывается раз в минуту. В compact mode события с
@@ -259,8 +239,7 @@ normalized schedule hash.
 отправки без контекста нет.
 
 Миграция `0007_event_reminders.sql` хранит только ссылки, числовые ID, время и
-состояния, без переписки. Worker использует минутный Cron, локальная версия —
-независимую минутную проверку. Отправка не гарантируется секунда в секунду.
+состояния, без переписки. Worker использует минутный Cron. Отправка не гарантируется секунда в секунду.
 После сбоя допустима задержка до 15 минут включительно; старые записи становятся
 `missed`. Атомарная резервация защищает от конкурирующих проверок и отмены.
 Явный `429` и подтверждённый JSON-отказ Telegram `5xx` повторяются в пределах
@@ -269,18 +248,6 @@ normalized schedule hash.
 подтверждения; восстановление никогда не повторяет неизвестную отправку.
 Логи: `event_reminder_sent`, `event_reminder_missed`,
 `event_reminder_send_stopped`, `event_reminder_abandoned_send_uncertain`.
-
-## Health и логи
-
-`GET http://127.0.0.1:8080/healthz` показывает без секретов: startup,
-доступность Telegram, последние source poll/change/parser success, наличие
-настроенной группы, текущую pinned date, `canPinMessages` и следующий цикл. `/status` даёт
-сокращённый вариант администратору в группе.
-
-Ключевые события логов: `source_poll_started`, `source_unchanged`,
-`new_source_detected`, `schedule_parsed`, `schedule_changed`,
-`telegram_schedule_posted`, `telegram_schedule_edited`, `pin_rotated`,
-`live_message_updated`, `callback_view_changed`, `retry`, `error`.
 
 ## PRODUCTION
 

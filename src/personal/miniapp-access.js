@@ -7,8 +7,10 @@ export function miniAppAllowed(mode, id, ownerId) {
     && (mode === "all" || (mode === "owner" && String(id) === String(ownerId)));
 }
 
+export const appEnabled = env => env.PERSONAL_MINIAPP === "all";
+
 export function miniAppMenuUrl(env, id) {
-  if (!miniAppAllowed(env.PERSONAL_MINIAPP, id, env.ADMIN_USER_ID)) return null;
+  if (!appEnabled(env) || !Number.isSafeInteger(id) || id <= 0) return null;
   try {
     const url = new URL(env.MINIAPP_URL);
     if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash && url.pathname === "/app/")

@@ -127,14 +127,6 @@ export class PersonalStore {
       + "JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=?", JSON.stringify(dates), group);
     return rows.map(row => JSON.parse(row.payload));
   }
-  campaignReceipt(userId, campaign, messageId = null) {
-    // The status index scans unrelated successful sends for a bound GLOB.
-    // Both bounds use the primary key. ':' immediately precedes ';' in ASCII.
-    const prefix = `${userId}:alert:${campaign}`;
-    return this.first("SELECT id,result FROM operations WHERE id>=? AND id<? AND method='sendMessage' AND +status='succeeded'"
-      + (messageId === null ? "" : " AND json_extract(result,'$.message_id')=?") + " ORDER BY rowid LIMIT 1",
-    prefix + ":", prefix + ";", ...(messageId === null ? [] : [messageId]));
-  }
   previewStatement(group, date) {
     // Arrow buttons need only the neighboring published dates for this group.
     const active = " FROM active_versions a CROSS JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=? ";

@@ -1,6 +1,5 @@
 import { timeInTimezone } from "../src/dates.js";
 import { validHomeworkUpdate } from "../src/personal/update.js";
-import { miniAppNotice } from "../src/personal/miniapp-poll.js";
 import { releasePage } from "../src/personal/releases.js";
 import aliases from "../config/subject-aliases.json" with { type: "json" };
 import assert from "node:assert/strict";
@@ -513,8 +512,7 @@ test("every personal keyboard callback crosses the Main collector and Personal v
       verify(keyboard);
     }
     [groupsKeyboard(catalog, user, 0, true), groupsKeyboard(catalog, user, 1, true),
-      ...["keep", "done", "delete"].map(mode => settingsKeyboard(user, true, mode)),
-      miniAppNotice(language).keyboard].forEach(verify);
+      ...["keep", "done", "delete"].map(mode => settingsKeyboard(user, true, mode))].forEach(verify);
     const many = Array.from({ length: 8 }, (_, i) => ({ ...item, id: i + 1, text: "x".repeat(900) }));
     for (const [action, items, currentDraft] of [
       ["hw", [], null], ["hw:list:1", many, draft], ["hw:after:list", [item], draft],

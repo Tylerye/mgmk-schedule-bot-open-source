@@ -3,8 +3,6 @@ import { privacyVersion } from "../src/personal/privacy.js";
 import { withStateLock } from "./d1-store.js";
 import { legalWords } from "../miniapp/app/legal.js";
 
-export const privacyEnabled = env => env.PERSONAL_PRIVACY_V28 === "true";
-
 export async function accountRequest(env, action, input) {
   if (!env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return null;
   const result = await env.PERSONAL.fetch("https://personal.internal/privacy/" + action, {

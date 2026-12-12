@@ -27,7 +27,7 @@ function eligible(env, date, id, details = false) {
     + " AND json_extract(h.value,'$.remind') IS NOT 0"
     + " AND EXISTS(SELECT 1 FROM json_each(h.value,'$.items') i WHERE i.value->>'group'=u.group_id"
     + " AND coalesce(i.value->>'done',0)=0 AND coalesce(i.value->>'$.relative.from',i.value->>'date') BETWEEN ? AND ?)"
-    + (env.PERSONAL_PRIVACY_V28 === "true" ? " AND NOT EXISTS(SELECT 1 FROM privacy_accounts a WHERE a.user_id=u.user_id AND a.deleting=1)" : "")
+    + " AND NOT EXISTS(SELECT 1 FROM privacy_accounts a WHERE a.user_id=u.user_id AND a.deleting=1)"
     + " AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=u.user_id AND status='pending')"
     + " AND NOT EXISTS(SELECT 1 FROM operations WHERE id=u.user_id||':'||?)",
   ...(id ? ["homework:" + id] : []), lower, date, key(date)];

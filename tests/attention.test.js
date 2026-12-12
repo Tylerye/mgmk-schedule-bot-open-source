@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import { AttentionStore, collectAttentionUpdate, processAttentionUpdate, recoverAttention, mentionChunks, authorizedAnnouncer } from "../src/attention.js";
 const CURATOR_USER_ID="900000002";
-import { sqliteAdapter } from "../src/attention-local.js";
+import { sqliteAdapter } from "./helpers/sqlite-adapter.js";
 
 const config = { curatorUserId: "900000002", adminUserId: "42" };
 const chat = { id: -1001, type: "supergroup" };

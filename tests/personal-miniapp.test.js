@@ -68,9 +68,8 @@ test("Telegram initData authenticates the signed identity and enforces length an
 test("v2.8 gates a first entry and deletes the authenticated account across both Workers", async () => {
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
-  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
-    PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook",
-    PERSONAL_PRIVACY_V28: "true", WORKER_PUBLIC_ORIGIN: "https://example.invalid", DRIVE_FOLDER_ID: "fixture_schedule_folder" };
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook",
+    WORKER_PUBLIC_ORIGIN: "https://example.invalid", DRIVE_FOLDER_ID: "fixture_schedule_folder" };
   const telegram = [];
   const outboundService = async request => {
     assert.equal(new URL(request.url).hostname, "api.telegram.org");
@@ -96,6 +95,11 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
       headers: { "x-telegram-bot-api-secret-token": "privacy-test-hook" }, body: JSON.stringify(body) });
     const chat = id => ({ id, type: "private" });
     const data = (id, text) => ({ message_id: 7, chat: chat(id), from: { id }, text });
+    for (const action of ["rating:5", "rating:update-20261123:1", "rating:later", "miniapp:no"]) {
+      const answer = await webhook({ update_id: 987, callback_query: { id: "tap", from: { id: owner },
+        data: "personal:" + action, message: { chat: chat(owner), message_id: 8 } } });
+      assert.deepEqual(await answer.json(), { method: "answerCallbackQuery", callback_query_id: "tap", text: "Опрос завершен" });
+    }
     const old = 200, other = 300;
     await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?, 'OLD'),(?, 'OTHER')").bind(old, other).run();
     const result = await app("bootstrap?v=1");
@@ -164,11 +168,11 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
 });
 
 test("owner gets the first blue web_app button and the rest of the menu is plain", async () => {
-  const config = { PERSONAL_MINIAPP: "owner", ADMIN_USER_ID: String(owner), MINIAPP_URL: appUrl };
+  const config = { PERSONAL_MINIAPP: "all", ADMIN_USER_ID: String(owner), MINIAPP_URL: appUrl };
   for (const language of ["ru", "en"]) {
     for (const branded of [false, true]) {
       const user = { user_id: 200, language, group_id: "FIXTURE" };
-      assert.equal(JSON.stringify(menu(user, false, branded, miniAppMenuUrl(config, user.user_id))),
+      assert.equal(JSON.stringify(menu(user, false, branded, miniAppMenuUrl({ ...config, PERSONAL_MINIAPP: "off" }, user.user_id))),
         JSON.stringify(menu(user, false, branded)));
     }
   }
@@ -341,7 +345,7 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.equal(await file.text(), "mock bytes");
   assert.deepEqual(traffic, ["sendPhoto", "getFile", "test.jpg"]);
   const after = await meters(personal);
-  assert.equal(after.sql - prior.sql, 1);
+  assert.equal(after.sql - prior.sql, 3);
   assert.equal(after.writes - prior.writes, 0);
 
   const linkStart = await meters(personal);
@@ -360,7 +364,7 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.equal(downloaded.headers.get("cache-control"), "private, no-store");
   assert.equal(await downloaded.text(), "mock bytes");
   const linkEnd = await meters(personal);
-  assert.equal(linkEnd.sql - linkStart.sql, 2);
+  assert.equal(linkEnd.sql - linkStart.sql, 6);
   assert.equal(linkEnd.writes - linkStart.writes, 0);
   console.log("Mini App file-link and GET D1:", JSON.stringify({
     sql: linkEnd.sql - linkStart.sql, reads: linkEnd.reads - linkStart.reads, writes: linkEnd.writes - linkStart.writes,
@@ -411,7 +415,7 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   const patch = await ok(compact);
   const endCompact = await meters(personal);
   assert.equal(patch.status, "media");
-  assert.match(compact.headers.get("server-timing"), /^auth;dur=[\d.]+, main;dur=[\d.]+, upload;dur=[\d.]+, telegram;dur=[\d.]+, inbox;dur=[\d.]+, response;dur=[\d.]+$/u);
+  assert.match(compact.headers.get("server-timing"), /^auth;dur=[\d.]+, main;dur=[\d.]+, privacy;dur=[\d.]+, upload;dur=[\d.]+, telegram;dur=[\d.]+, inbox;dur=[\d.]+, response;dur=[\d.]+$/u);
   const full = await ok(await api("bootstrap?v=1", {}));
   assert.deepEqual(patch, { ok: true, status: "media", item: { id: 11, media: full.homework[0].media } });
   assert.deepEqual(await ok(await upload("request_compact", false, true)), patch);
@@ -456,7 +460,7 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.equal((await album.arrayBuffer()).byteLength, 80);
   const afterThumbs = await meters(personal);
   assert.equal(afterThumbs.writes, beforeThumbs.writes);
-  assert.ok(afterThumbs.reads - beforeThumbs.reads <= 4);
+  assert.equal(afterThumbs.reads - beforeThumbs.reads, 5); // entry and attachment access include privacy checks
   uploadMode.value = "huge";
   assert.deepEqual([...new Uint8Array(await (await thumbs([keys[0]])).arrayBuffer())], [0,0,0,0]);
   uploadMode.value = "success";
@@ -654,7 +658,7 @@ async function instrumented(entry) {
       static now() { return instant; }
     };
     const count = { sql: 0, reads: 0, writes: 0 };
-    let mode = "owner", limited = false, ideasMode, delivery;
+    let mode = "all", limited = false, ideasMode, delivery;
     function countResult(result) {
       count.sql++; count.reads += result.meta.rows_read ?? 0; count.writes += result.meta.rows_written ?? 0;
       return result;
@@ -697,8 +701,7 @@ async function instrumented(entry) {
 test("workerd Mini App isolates accounts and writes daily usage only on the first student open", async () => {
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
-  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
-    PERSONAL_SHARED_SECRET: shared, MINIAPP_FILE_SIGNING_SECRET: fileKey, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_MEDIA: "all", PERSONAL_HOMEWORK_REMINDERS: "owner" };
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, MINIAPP_FILE_SIGNING_SECRET: fileKey, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_REMINDERS: "owner" };
   const traffic = [], uploadMode = { value: "success" };
   async function telegram(request) {
     const method = new URL(request.url).pathname.split("/").at(-1);
@@ -739,6 +742,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     }
     const group = "8СА", date = "2026-12-07";
     await db.prepare("INSERT INTO users(user_id,group_id,blocked,language) VALUES (100,?,0,'ru'),(200,'EMPTY',0,'en'),(300,?,1,'ru'),(400,NULL,0,'ru')").bind(group, group).run();
+    await db.prepare("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) SELECT user_id,2,? FROM users").bind(Date.now()).run();
     const schedule = await sampleSchedule(group, date);
     const saturday = await sampleSchedule(group, "2026-12-05");
     const pdfUrl = "https://example.invalid/schedule.pdf";
@@ -773,7 +777,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
       const response = await call();
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("cache-control"), "no-store");
-      assert.match(response.headers.get("server-timing"), /^auth;dur=[\d.]+, main;dur=[\d.]+, response;dur=[\d.]+$/u);
+      assert.match(response.headers.get("server-timing"), /^auth;dur=[\d.]+, main;dur=[\d.]+, privacy;dur=[\d.]+, response;dur=[\d.]+$/u);
       const body = await response.text(), data = JSON.parse(body);
       assert.equal(data.group.id, group);
       assert.equal(data.week.from, date);
@@ -794,7 +798,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     const mainCost = await meters(main), personalCost = await meters(personal);
     assert.deepEqual(mainCost, { sql: 0, reads: 0, writes: 0 });
     assert.equal(personalCost.writes, 0);
-    assert.equal(personalCost.sql, 30);
+    assert.equal(personalCost.sql, 50);
     assert.ok(personalCost.reads <= 2000, JSON.stringify(personalCost));
     console.log("Mini App D1, ten opens:", JSON.stringify({ main: mainCost, personal: personalCost }));
     for (let i = 0; i !== 10; i++) {
@@ -808,16 +812,11 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     const v1Cost = (after, before) => Object.fromEntries(Object.keys(before).map(key => [key, after[key] - before[key]]));
     const v1Main = v1Cost(await meters(main), mainCost), v1Personal = v1Cost(await meters(personal), personalCost);
     assert.deepEqual(v1Main, { sql: 0, reads: 0, writes: 0 });
-    assert.equal(v1Personal.sql, 30);
+    assert.equal(v1Personal.sql, 50);
     assert.equal(v1Personal.writes, 0);
     console.log("Mini App v1 D1, ten opens:", JSON.stringify({ main: v1Main, personal: v1Personal }));
     assert.equal(await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value"), JSON.stringify(state));
     assert.equal((await personalCall(owner, "wrong")).status, 403);
-    assert.equal((await personalCall(200)).status, 403);
-    assert.equal((await call(200)).status, 403);
-    await main.fetch("http://local/test/mode?mode=all");
-    assert.equal((await call(200)).status, 403);
-    await personal.fetch("http://local/test/mode?mode=all");
     const syncStart = await meters(personal);
     const synced = await main.fetch("http://local/app/api/bootstrap?v=1&sync=media", {
       method: "POST", headers: { authorization: signed(200) },
@@ -840,7 +839,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     console.log("Mini App student bootstrap D1:", JSON.stringify({ main: studentMain, personal: studentPersonal, repeat }));
     assert.equal(empty.lang, "en");
     assert.ok(empty.week.days.every(day => day.source === "none" && !day.events.length));
-    for (const [id, status] of [[300, "blocked"], [400, "no-group"], [500, "no-user"]]) {
+    for (const [id, status] of [[300, "blocked"], [400, "no-group"], [500, "consent"]]) {
       assert.equal((await (await call(id)).json()).status, status);
     }
     await storeHomework({ items: Array.from({ length: 100 }, () => ({ ...item, text: "я".repeat(1000) })) });
@@ -881,8 +880,7 @@ test("Mini App access is owner-only or open to every signed account", async () =
 test("workerd idea wall is owner-only behind its flag and keeps one vote per account", async () => {
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
-  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_PUBLIC: "true",
-    PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_IDEAS: "owner" };
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_IDEAS: "owner" };
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...base, name: "main", script: mainScript, bindings, d1Databases: { DB: "legacy" }, serviceBindings: { PERSONAL: "personal" } },
     { ...base, name: "personal", script: personalScript, bindings, d1Databases: { DB: "personal" }, serviceBindings: { SELF: "personal", LEGACY: "main" } },
@@ -898,6 +896,7 @@ test("workerd idea wall is owner-only behind its flag and keeps one vote per acc
     }
     const student = 200;
     await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?,'OWNER'),(?,'OLD')").bind(owner, student).run();
+    await db.prepare("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) SELECT user_id,2,? FROM users").bind(Date.now()).run();
     const app = (path, body = {}, id = owner) => main.fetch("http://local/app/api/" + path, { method: "POST",
       headers: { authorization: signed(id) }, body: JSON.stringify(body) });
     assert.equal((await app("bootstrap?v=1").then(r => r.json())).ideas, true);

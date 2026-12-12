@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { sqliteAdapter } from '../src/attention-local.js';
+import { sqliteAdapter } from './helpers/sqlite-adapter.js';
 import { withStateLock } from '../cloudflare/d1-store.js';
 import { personalFixture } from './helpers/personal-fixture.js';
 import { enqueuePersonalUpdate, processPersonalInbox } from '../src/personal/inbox.js';
@@ -78,7 +78,7 @@ test('workerd repeat tap has no delivery invocation and fresh preferences still 
   const script=(await build({entryPoints:['personal/worker.js'],bundle:true,write:false,format:'esm',platform:'neutral',external:['node:crypto']})).outputFiles[0].text;
   const lanes=[],calls=[];
   const mf=new Miniflare(convertV4MiniflareOptions({name:'repeat-screen',modules:true,script,compatibilityDate:'2026-09-14',compatibilityFlags:['nodejs_compat'],d1Databases:{DB:'repeat-screen'},
-    bindings:{PERSONAL_SHARED_SECRET:'local',ADMIN_USER_ID:'100',BOT_TOKEN:'fake',PERSONAL_PUBLIC:'true'},
+    bindings:{PERSONAL_SHARED_SECRET:'local',ADMIN_USER_ID:'100',BOT_TOKEN:'fake',},
     serviceBindings:{SELF:async(req,runtime)=>{lanes.push(new URL(req.url).pathname);return(await runtime.getWorker('repeat-screen')).fetch(req);}},
     outboundService:async req=>{assert.equal(new URL(req.url).hostname,'api.telegram.org');calls.push(await req.json());return Response.json({ok:true,result:true});}}));
   try{

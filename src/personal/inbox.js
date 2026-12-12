@@ -1,4 +1,3 @@
-import { miniAppCampaign, miniAppNotice, miniAppReminderCampaign } from "./miniapp-poll.js";
 import { weekPage, weekRange } from "./week.js";
 import { publishedDayButtons } from "./timetable-table.js";
 import { releasePage } from "./releases.js";
@@ -31,12 +30,6 @@ import { t, menu, button, backToMenu, screenText, supportKeyboard, settingsKeybo
 
 export { collectPersonalUpdate } from "./update.js";
 
-function titledUpdate(user, branded) {
-  return screenText("updates", user.language === "en"
-    ? "<b>Thanks for rating the update</b>\n\nSend /start to open the new menu"
-    : "<b>Спасибо за оценку обновления</b>\n\nНажмите /start, чтобы открыть новое меню", branded);
-}
-
 export function enqueueStatement(update, now = Date.now()) {
   const awaitingText = update.action === "hw:text" || (update.action === "hw:plain" && !groupSearch(update.homeworkText));
   const expiry = update.action === "hw:text" ? "$.draft.until" : "$.draft.plainUntil";
@@ -64,7 +57,7 @@ export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
 }
 
 export async function processPersonalInbox(store, row, now = new Date(), {
-  ownerId, widgetEnabled = false, brandedMenu = false, homeworkMedia = false, miniAppUrl = null, syncCommands = false, inlineClient, onInbox,
+  ownerId, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, syncCommands = false, inlineClient, onInbox,
 } = {}) {
   const update = JSON.parse(row.payload);
   const navigation = isScheduleTap(update) ? row.update_id : null;
@@ -123,35 +116,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         return;
       }
     }
-    const rating = /^rating:(?:(update-20261123):)?([1-5]|later)$/u.exec(update.action);
-    const poll = /^miniapp:(yes|no)$/u.exec(update.action);
-    if (poll || rating && !(rating[1] && rating[2] === "later")) {
-      const [, campaign, choice] = poll ? [null, miniAppCampaign, poll[1]] : rating;
-      const key = poll ? miniAppCampaign : campaign ? "rating-update-20261123-v1" : "rating-20261120-v1";
-      const voteKey = key + ":" + row.user_id;
-      const receipt = update.messageId != null && await store.setting(voteKey) === null
-        && await store.campaignReceipt(row.user_id, key, update.messageId);
-      const statements = [];
-      if (receipt) {
-        const later = choice === "later";
-        const en = user.language === "en";
-        const low = Number(choice) <= 2;
-        const text = poll ? miniAppNotice(user.language, choice, {
-          reminder: receipt.id.startsWith(`${row.user_id}:alert:${miniAppReminderCampaign}:`),
-        }).text : campaign
-          ? titledUpdate(user, brandedMenu)
-          : en
-          ? (low ? "💛 Thanks for being honest\n\nMessage the author with suggestions" : choice === "3" ? "🙌 Thanks for rating the bot" : "💛 Thanks for the support\n\nGlad the bot helps")
-          : (low ? "💛 Спасибо за честную оценку\n\nЕсли есть идея, напиши автору" : choice === "3" ? "🙌 Спасибо за оценку" : "💛 Спасибо за поддержку\n\nЗдорово, что бот помогает");
-        statements.push(["INSERT INTO settings(key,value) VALUES(?,?)", voteKey, JSON.stringify(poll || later ? choice : Number(choice))]);
-        statements.push(job(user, "rating-response", String(update.messageId), { priority: -2, payload: {
-          manual: true, messageId: update.messageId, remove: later, text,
-          keyboard: { inline_keyboard: !campaign && low ? [informationKeyboard(user, brandedMenu).inline_keyboard[0]] : [] },
-        } }));
-      }
-      await finish(statements);
-      return;
-    }
+    if (/^(rating|miniapp):/u.test(update.action)) return finish([]);
     const original = { ...user };
     const today = selectedDate([], "today", now);
     if (inline && user.group_id) {
@@ -214,7 +179,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       jobs.push(store.settingStatement("homework:" + user.user_id, { ...state, remind: action === "remind:on" }));
     } else if (action === "hw" || action.startsWith("hw:")) {
       const refreshDates = new Set();
-      const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates, homeworkMedia);
+      const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates);
       if (app && view.invalid) { await reject(); return; }
       if (app && view.conflict) { await reject("conflict"); return; }
       if (refreshDates.size) await refreshExistingCards([...refreshDates]);

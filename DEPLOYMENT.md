@@ -2,14 +2,11 @@
 
 Архитектура: Cloudflare Worker принимает Telegram webhook и запускает минутные
 задачи, D1 хранит состояние, GitHub Actions обрабатывает изменившиеся PDF.
-Локальный Node runtime — отдельный polling fallback. Не запускайте его с тем же
-токеном одновременно с рабочим webhook.
 
 ## Конфигурация и секреты
 
 1. Установите Node >=22.13.0 и выполните `npm ci`.
-2. Для локального запуска скопируйте `.env.example` в `.env`, задайте свои
-   BOT_TOKEN и ADMIN_USER_ID. Файл `.env` не должен попадать в Git.
+2. Храните локальные значения вне Git. Образец переменных в .env.example.
 3. Для Cloudflare скопируйте `wrangler.example.jsonc` в `wrangler.jsonc`.
    Укажите своё имя Worker, ADMIN_USER_ID, источник Drive, GitHub repository/ref
    и ID собственной D1. Настоящий `wrangler.jsonc` игнорируется Git.
@@ -34,8 +31,7 @@ npx --no-install wrangler deploy --dry-run
 ```
 
 Для нового экземпляра отдельно создайте свою D1, примените `migrations/`,
-добавьте secrets и разверните Worker. Подключайте webhook только после остановки
-polling. Проверяйте `/healthz`, минутные задачи, доставку webhook и parser Actions.
+добавьте secrets и разверните Worker. Проверяйте `/healthz`, минутные задачи, доставку webhook и parser Actions.
 Не выполняйте первичный state import или `/setup` повторно на работающем экземпляре
 ради диагностики. Секрет webhook передавайте штатным secret header Telegram.
 
@@ -61,8 +57,7 @@ npx wrangler deploy
 Не выполняйте этот порядок повторно для уже работающего чужого бота.
 
 Личные расписания включаются отдельно по [PERSONAL.md](PERSONAL.md): отдельная
-D1, второй Worker, общий PERSONAL_SHARED_SECRET и service bindings. Первый
-запуск оставляйте закрытым; PERSONAL_PUBLIC=true открывает регистрацию всем.
+D1, второй Worker, общий PERSONAL_SHARED_SECRET и service bindings. При включении PERSONAL_ENABLED регистрация доступна всем. Для отключения приложения задайте PERSONAL_MINIAPP=off в обоих Worker.
 
 Для подписи ссылок на вложения можно задать секрет `MINIAPP_FILE_SIGNING_SECRET`
 в Main. Если он не задан, используется `PERSONAL_SHARED_SECRET`.

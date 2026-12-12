@@ -33,9 +33,12 @@ test('a quiet minute dispatches only the lightweight student source probe', asyn
   const code=(await build({entryPoints:['cloudflare/worker.js'],bundle:true,write:false,format:'esm',platform:'node',external:['node:crypto']})).outputFiles[0].text;
   const main=(await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)).default;
   const env={DB:{prepare(){assert.fail('no database access');}},SELF:{fetch(){assert.fail('no HTTP lane');}}};
-  const ctx={waitUntil(){assert.fail('no background work');}};
+  const privacy=[], tasks=[];
+  const ctx={waitUntil(p){tasks.push(p);}};
   const controller={cron:'* * * * *',scheduledTime:at('20:01').getTime()};
-  await worker.scheduled(controller,env,ctx);
+  await worker.scheduled(controller,{...env,SELF:{fetch(url){privacy.push(new URL(url).pathname);return Response.json({});}}},ctx);
+  await Promise.all(tasks);
+  assert.deepEqual(privacy,['/tick/privacy']);
   const original = globalThis.fetch, calls = [], pending = [];
   try {
     globalThis.fetch = async url => {

@@ -4,7 +4,7 @@ import {maintenanceHeaders,verifyMaintenance} from '../cloudflare/maintenance-au
 import {boundedBytes} from '../src/source/bounded.js';
 import {DatabaseSync} from 'node:sqlite';
 import {readFile} from 'node:fs/promises';
-import {sqliteAdapter} from '../src/attention-local.js';
+import {sqliteAdapter} from './helpers/sqlite-adapter.js';
 import {admitInteractive} from '../cloudflare/ingress-admission.js';
 import {validGroupResult} from '../cloudflare/result-schema.js';
 const env={WORKER_PUBLIC_ORIGIN:'https://worker.audit-fixture.net',MAINTENANCE_SIGNING_SECRET:'x'.repeat(32)};

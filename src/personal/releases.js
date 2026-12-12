@@ -1,11 +1,6 @@
 import { themedButton } from "../chat-theme.js";
 import { backToMenu, button, screenText, t } from "./view.js";
 
-export const homeworkReleaseCampaign = "notice-20261202-v18";
-export const miniAppBetaCampaign = "beta-20261205-v1";
-export const miniAppBetaSoundCampaign = "beta-20261207-v2";
-export const miniAppReleaseCampaign = "miniapp-release-v2-0";
-
 // Add new releases at the top. Keep the version IDs stable for old buttons.
 const releases = [
   {

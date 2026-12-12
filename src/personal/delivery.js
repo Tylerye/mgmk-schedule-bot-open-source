@@ -1,6 +1,5 @@
-import { miniAppCampaign, miniAppNotice, miniAppReminderCampaign } from "./miniapp-poll.js";
 import { miniAppUsageText } from "./miniapp-usage.js";
-import { sendWithThemeFallback, themeIcon } from "../chat-theme.js";
+import { sendWithThemeFallback } from "../chat-theme.js";
 import { createHash } from "node:crypto";
 import { renderPersonal, t, button, subjectChanges, choosePersonalPin, nextRenderAt, nextPersonalPinAt, noticeParts, supportDetailsText, widgetGroup, screenText } from "./view.js";
 import { buildScheduleWidget } from "./widget.js";
@@ -12,24 +11,7 @@ import { backgroundPolicy } from '../background-policy.js';
 import { matchesCardScreen, readScreenState, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
 import { missingGroupText } from './missing-groups.js';
-import { miniAppBetaCampaign, miniAppBetaSoundCampaign, miniAppReleaseCampaign } from "./releases.js";
 import { PRIVATE_COMMAND_LANGUAGES, privateCommands, privateCommandsVersion } from "../bot-commands.js";
-
-const updateSurvey = "rating-update-20261123-v1";
-const surveyFormatJob = "format-" + updateSurvey;
-const homeworkCampaign = "updates-20261124-v14";
-const homeworkThemeJob = "theme-" + homeworkCampaign;
-const homeworkIcon = themeIcon("homework", true);
-const homeworkEmojiId = /^<tg-emoji emoji-id="(\d+)"/u.exec(homeworkIcon)?.[1];
-const brandHomeworkNotice = text => text.replace(/<tg-emoji emoji-id="\d+">📝<\/tg-emoji>|📝/gu, match => match === "📝" ? homeworkIcon : match);
-
-function formatUpdateSurvey(text) {
-  // The D1 console stripped newlines from the original campaign payload.
-  return text.replace(/<\/b>(?=Переделал|I’ve|Поставьте|Pick)/gu, "</b>\n\n")
-    .replace(/(?:на неделю|a weekly view)(?=Нажмите|Send)/gu, "$&\n\n")
-    .replace(/(?:новое меню|the new menu)(?=<b>)/gu, "$&\n\n")
-    .replace(/<\/b>\n\n(?=Поставьте|Pick)/gu, "</b>\n");
-}
 
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const cardEmojiIds = text => Array.from(text.matchAll(/<tg-emoji emoji-id="(\d+)">/gu), match => match[1]);
@@ -85,7 +67,7 @@ async function claimTelegramSlot(store, user, interval, now, clock, deadline = I
 // Every send has a durable intent. If a process stops between intent and
 // receipt, the attempt remains uncertain and is never resent automatically.
 export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), {
-  queuedEdit = false, strictTheme = false, checkCardTheme = false, clock, deferEditStamp, preclaimed,
+  queuedEdit = false, checkCardTheme = false, clock, deferEditStamp, preclaimed,
 } = {}) {
   const id = `${user.user_id}:${key}`;
   const sendsMessage = sendMethods.includes(method);
@@ -124,7 +106,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
   else if (!recorded) await store.batch(intent(claimedAt));
   try {
     let themeAccepted;
-    const result = body.text === undefined || strictTheme ? await client.call(method, body)
+    const result = body.text === undefined ? await client.call(method, body)
       : await sendWithThemeFallback(async (text, markup) => {
         let result;
         try {
@@ -136,11 +118,8 @@ export async function telegramOperation(store, client, user, key, method, body, 
         if (checkCardTheme) themeAccepted = confirmedCardTheme(body, text, markup, result);
         return result;
       }, body.text, body.reply_markup, { customEmojiOnly: true });
-    const themedReceipt = strictTheme && {
-      custom_emoji: Boolean(result?.entities?.some(entity => entity.type === "custom_emoji" && entity.custom_emoji_id === homeworkEmojiId)),
-    };
     const cardTheme = themeAccepted === undefined ? null : { themeAccepted };
-    const stable = sendsMessage ? { message_id: result?.message_id, ...themedReceipt, ...cardTheme } : cardTheme || themedReceipt || true;
+    const stable = sendsMessage ? { message_id: result?.message_id, ...cardTheme } : cardTheme || true;
     if (sendsMessage && !Number.isSafeInteger(stable.message_id)) throw new Error("Missing Telegram receipt");
     if (method === "sendMessage") stable.content_hash = digest([body.text, body.reply_markup ?? { inline_keyboard: [] }]);
     if (journal) await store.run("UPDATE operations SET status='succeeded',result=? WHERE id=?", JSON.stringify(stable), id);
@@ -325,7 +304,7 @@ async function pinStatement(store, user, cards, now, manual = false) {
 }
 
 export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock,
-  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, homeworkMedia = false, miniAppUrl = null, onInbox } = {}) {
+  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, onInbox } = {}) {
   const jobMode = interactive ? 'saving' : mode;
   return store.lock(id, now.getTime(), async (token, claimed, complete) => {
     const work = catchUp ? { user: await store.user(id) } : claimed;
@@ -343,18 +322,13 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const job = catchUp ? await store.pendingJob(id, now.getTime(), jobMode) : work.job;
     if (!job) return;
     const payload = JSON.parse(job.payload);
-    if (job.kind === "alert" && payload.manual && !user.paused && await store.first(
-      "SELECT 1 FROM inbox WHERE user_id=? AND status='pending' AND json_extract(payload,'$.action')='pause' LIMIT 1", id)) return;
-    const miniAppReminder = job.kind === 'alert' && job.date === miniAppReminderCampaign;
-    const miniAppPoll = miniAppReminder || (job.kind === 'alert' && job.date === miniAppCampaign);
-    if (miniAppReminder && (user.paused || await store.first(
-      "SELECT 1 FROM settings WHERE key=? UNION ALL SELECT 1 FROM inbox WHERE user_id=? AND status='pending' "
-      + "AND json_extract(payload,'$.action') IN ('miniapp:yes','miniapp:no') LIMIT 1", `${miniAppCampaign}:${id}`, id))) {
-      await finishJob(store, job, 'cancelled');
+    // Old pending rows must never fall through to generic delivery.
+    if (job.kind === "rating-response" || (job.kind === "alert" && /^(?:(?:format-)?rating-|miniapp-v17|beta-|notice-20261202-v18|miniapp-release-v2-|(?:theme-)?updates-20261124-v14|ideas-20261210-v2-1)/u.test(job.date))) {
+      await finishJob(store, job, "cancelled");
       return;
     }
-    if (miniAppPoll) Object.assign(payload, miniAppNotice(user.language, undefined, { reminder: miniAppReminder }));
-    const homeworkNotice = job.kind === "alert" && payload.manual === true && [homeworkCampaign, homeworkThemeJob].includes(job.date);
+    if (job.kind === "alert" && payload.manual && !user.paused && await store.first(
+      "SELECT 1 FROM inbox WHERE user_id=? AND status='pending' AND json_extract(payload,'$.action')='pause' LIMIT 1", id)) return;
     // Cleanup belongs to a message, even after a group, language or pause change.
     // Re-check the active pin under the user's delivery lock before every attempt.
     const unpin = job.kind === "unpin";
@@ -362,9 +336,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const unsafeUnpin = unpin && (!Number.isSafeInteger(payload.messageId) || payload.messageId <= 0
       || String(payload.messageId) !== job.date || user.pin_message_id === payload.messageId);
     if ((user.paused && job.kind === "alert") || unsafeUnpin
-      || (job.epoch !== user.epoch && !unpin && !["rating-response", "owner_alert"].includes(job.kind) && !homeworkNotice && !(job.kind === "alert" && [miniAppCampaign, "rating-20261120-v1", updateSurvey, surveyFormatJob].includes(job.date))) || (user.paused && !manual)) { await finishJob(store, job, "cancelled"); return; }
+      || (job.epoch !== user.epoch && !unpin && job.kind !== "owner_alert") || (user.paused && !manual)) { await finishJob(store, job, "cancelled"); return; }
     if (mode === "stopped" || (mode !== "normal" && !manual)) return;
-    const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply' || job.kind === 'rating-response' || job.date === surveyFormatJob, strictTheme: homeworkNotice, checkCardTheme, clock });
+    const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply', checkCardTheme, clock });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,
       disable_notification: silent, ...(keyboard ? { reply_markup: keyboard } : {}) });
     if (job.kind === "owner_alert") {
@@ -381,7 +355,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       const result = await op(job.id, "sendMessage", { chat_id: id, text: payload.text, disable_web_page_preview: true });
       if (await applyOutcome(store, job, result)) await finishJob(store, job);
     } else if (job.kind === "hwmedia") {
-      const state = homeworkMedia && await readHomework(store, id);
+      const state = await readHomework(store, id);
       const item = state && state.items.find(entry => String(entry.id) === job.date);
       if (!item?.media?.length) { await finishJob(store, job, "cancelled"); return; }
       return deliverHomeworkMedia(store, client, user, job, homeworkMediaRequests(item, user), now.getTime(), clock, complete);
@@ -399,37 +373,6 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       }
     } else if (job.kind === "callback") {
       const result = await op(`callback:${job.date}`, "answerCallbackQuery", { callback_query_id: payload.callbackId });
-      if (await applyOutcome(store, job, result)) await finishJob(store, job);
-    } else if (job.kind === "alert" && job.date === surveyFormatJob) {
-      // Voting and message edits share the user lock. Never reopen a voted survey.
-      if (await store.setting(`${updateSurvey}:${id}`) !== null) { await finishJob(store, job); return; }
-      const original = await store.first("SELECT payload FROM jobs WHERE id=?", `${id}:alert:${updateSurvey}`);
-      const receipt = await store.campaignReceipt(id, updateSurvey);
-      if (!original || !receipt) { await finishJob(store, job, "cancelled"); return; }
-      const survey = JSON.parse(original.payload);
-      const accepted = JSON.parse(receipt.result);
-      const text = formatUpdateSurvey(survey.text);
-      if (accepted.content_hash === hashScreen(text, survey.keyboard)) { await finishJob(store, job); return; }
-      const result = await op(surveyFormatJob, "editMessageText", {
-        ...sendBody(text, survey.keyboard), message_id: accepted.message_id,
-      });
-      if (result.replaceable || await applyOutcome(store, job, result)) await finishJob(store, job);
-    } else if (homeworkNotice && job.date === homeworkThemeJob) {
-      const original = await store.first("SELECT payload FROM jobs WHERE id=? AND status='done'", `${id}:alert:${homeworkCampaign}`);
-      const receipt = original && await store.campaignReceipt(id, homeworkCampaign);
-      const messageId = receipt && JSON.parse(receipt.result).message_id;
-      if (!Number.isSafeInteger(messageId)) { await finishJob(store, job, "cancelled"); return; }
-      const notice = JSON.parse(original.payload);
-      const text = brandHomeworkNotice(notice.text);
-      if (JSON.parse(receipt.result).content_hash === hashScreen(text, notice.keyboard)) { await finishJob(store, job); return; }
-      const result = await op(homeworkThemeJob + ":v2", "editMessageText", {
-        ...sendBody(text, notice.keyboard), message_id: messageId,
-      });
-      if (await applyOutcome(store, job, result)) await finishJob(store, job);
-    } else if (job.kind === "rating-response") {
-      const target = { chat_id: id, message_id: payload.messageId };
-      const result = await op("rating-response:" + job.date, payload.remove ? "deleteMessage" : "editMessageText",
-        payload.remove ? target : { ...sendBody(payload.text, payload.keyboard), ...target });
       if (await applyOutcome(store, job, result)) await finishJob(store, job);
     } else if (job.kind === "reply" && payload.widgetDate) {
       if (!widgetEnabled || user.group_id !== widgetGroup) { await finishJob(store, job, "cancelled"); return; }
@@ -473,13 +416,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       const editId = protectedMessage ? null : payload.editId;
       const rich = job.kind === "reply" ? richScreen(payload.richHtml) : null;
       const method = editId ? "editMessageText" : rich ? "sendRichMessage" : "sendMessage";
-      const betaWithSound = job.kind === "alert" && job.date === miniAppBetaSoundCampaign;
-      const betaNotice = betaWithSound || (job.kind === "alert" && job.date === miniAppBetaCampaign);
       const content = rich
         ? { chat_id: id, rich_message: rich, reply_markup: payload.keyboard, ...(editId ? {} : { disable_notification: true }) }
-        : betaNotice ? { chat_id: id, text, reply_markup: payload.keyboard, disable_web_page_preview: true, disable_notification: !betaWithSound }
-        : sendBody(text, payload.keyboard, job.kind !== "alert"
-          || (job.date !== miniAppReleaseCampaign && (miniAppReminder || !user.sound)));
+        : sendBody(text, payload.keyboard, job.kind !== "alert" || !user.sound);
       const body = { ...content, ...(editId ? { message_id: editId } : {}) };
       // Only standalone screens are cached: automatic cards and the owner's
       // teacher preview can be edited by other delivery paths.
@@ -487,11 +426,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       const standalone = cacheScreen && Boolean(editId);
       const screenHash = hashScreen(rich ?? text, payload.keyboard);
       const unchanged = standalone && saved.hash === screenHash;
-      // Keep the original operation key for any send attempted before the format fix.
-      const outgoing = job.kind === "alert" && job.date === updateSurvey ? { ...body, text: formatUpdateSurvey(body.text) }
-        : homeworkNotice && job.date === homeworkCampaign ? { ...body, text: brandHomeworkNotice(body.text) } : body;
-      const operationSuffix = miniAppPoll ? "notice" : details ? "support-details" : digest(body);
-      const result = unchanged ? { done: true } : await op(`${job.kind}:${job.date}:${job.revision}:${partIndex}:${operationSuffix}`, method, outgoing);
+      const operationSuffix = details ? "support-details" : digest(body);
+      const result = unchanged ? { done: true } : await op(`${job.kind}:${job.date}:${job.revision}:${partIndex}:${operationSuffix}`, method, body);
       if (rich && result.failed && !result.replaceable) {
         // A definitive Rich Message rejection can fall back to text at the
         // same target. An ambiguous send remains uncertain in its journal.

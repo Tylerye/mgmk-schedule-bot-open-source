@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readFile,readdir} from 'node:fs/promises';
-import {sqliteAdapter} from '../src/attention-local.js';
+import {sqliteAdapter} from './helpers/sqlite-adapter.js';
 import {patchHealth,withStateLock} from '../cloudflare/d1-store.js';
 import {teacherMaintenance,writeTeacherStatus} from '../cloudflare/teachers.js';
 import {TEACHERS} from '../src/teachers.js';
@@ -67,7 +67,7 @@ test('old private menus upgrade on activity and /app follows the configured audi
   const { store, close } = await personalFixture();
   t.after(close);
   const url = "https://example.invalid/app/";
-  const env = { ADMIN_USER_ID: "100", MINIAPP_URL: url, PERSONAL_MINIAPP: "owner" };
+  const env = { ADMIN_USER_ID: "100", MINIAPP_URL: url, PERSONAL_MINIAPP: "all" };
   await store.run("INSERT INTO users(user_id,group_id) VALUES(100,'8СА'),(200,'8СА')");
   await store.setSetting("commands-v1:200:", "ru");
   let updateId = 0;
@@ -84,6 +84,7 @@ test('old private menus upgrade on activity and /app follows the configured audi
     return calls.splice(0);
   };
   for (const [id, hasApp, first, second] of [[100, true, "07:00", "07:01"], [200, false, "07:02", "07:03"]]) {
+    env.PERSONAL_MINIAPP = hasApp ? "all" : "off";
     const [reply, ...menus] = await run(id, first);
     assert.equal(reply.body.reply_markup.inline_keyboard.flat().some(button => button.web_app?.url === url), hasApp);
     assert.deepEqual(menus.map(call => call.body.language_code), ["", "en", "ru"]);

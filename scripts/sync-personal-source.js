@@ -70,7 +70,7 @@ export async function syncPersonalSource({ config, request, forceDate = "", now 
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const config = await loadConfig({ dryRun: true });
+  const config = await loadConfig();
   const request = createWorkerRequester({ baseUrl: process.env.WORKER_BASE_URL, sharedSecret: process.env.PARSER_SHARED_SECRET });
   await syncPersonalSource({ config, request, forceDate: process.env.PERSONAL_FORCE_DATE });
 }

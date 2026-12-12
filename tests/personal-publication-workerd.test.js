@@ -104,7 +104,7 @@ test('workerd delivers a new publication without duplicate finish sends', async 
   const telegramDelay = Number(process.env.PERSONAL_MEASURE_TELEGRAM_MS ?? (realistic ? 325 : 0));
   const mf = new Miniflare(convertV4MiniflareOptions({ name: 'personal', modules: true, script,
     compatibilityDate: '2026-09-14', compatibilityFlags: ['nodejs_compat'], d1Databases: { DB: 'publication-db' },
-    bindings: { PERSONAL_SHARED_SECRET: 'local-test', ADMIN_USER_ID: '100', BOT_TOKEN: 'fake', PERSONAL_DELIVERY_ENABLED: 'true', PERSONAL_PUBLIC: 'true' },
+    bindings: { PERSONAL_SHARED_SECRET: 'local-test', ADMIN_USER_ID: '100', BOT_TOKEN: 'fake', PERSONAL_DELIVERY_ENABLED: 'true', },
     serviceBindings: { SELF: async (request, runtime) => {
       const path = new URL(request.url).pathname;
       lanes.push(path);

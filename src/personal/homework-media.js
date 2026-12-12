@@ -1,10 +1,6 @@
 export const homeworkMediaLimits = { p: 15, d: 5, total: 100 };
 export const albumDelay = 1500;
 
-export function homeworkMediaAllowed(mode, id, ownerId) {
-  return mode === "all" || (mode === "owner" && ownerId != null && String(id) === String(ownerId));
-}
-
 export const mediaKey = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,512}$/u.test(value);
 export const mediaGroupKey = value => typeof value === "string" && /^[0-9A-Za-z_-]{1,64}$/u.test(value);
 export const attachmentKeyValid = value => typeof value === "string" && /^[a-f0-9]{24}$/u.test(value);

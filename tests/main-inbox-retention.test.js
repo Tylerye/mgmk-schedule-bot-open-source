@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { mainInboxTarget, retainMainInbox } from "../cloudflare/inbox-retention.js";
 import { rowidCandidates, rowidDeletion } from "../src/rowid-retention.js";
-import { sqliteAdapter } from "../src/attention-local.js";
+import { sqliteAdapter } from "./helpers/sqlite-adapter.js";
 
 test("Main retention seeks by rowid and deletes only old, already processed payload", async () => {
   const db = new DatabaseSync(":memory:");

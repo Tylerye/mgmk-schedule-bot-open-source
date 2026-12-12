@@ -21,16 +21,10 @@ const commands = new Map([["/start", "next"], ["/app", "app"], ["/today", "today
 const teacherIcon = (key, branded) => branded ? themeIcon(key, true) + " " : "";
 const teacherHeading = (key, title, branded) => teacherIcon(key, branded) + "<b>" + title + "</b>";
 const actions = new Set(["today", "tomorrow", "next", "previous", "full", "compact", "pause", "resume", "app"]);
-// One-off owner-approved survey 12.12.2026. Enabled by TEACHER_SURVEY; each seat
-// is claimed before Telegram, so an ambiguous send is never repeated.
-export const TEACHER_SURVEY = "miniapp-teachers";
-export const teacherSurveyText = "Здравствуйте\nЯ сделал для студентов мини-приложение МГМК в Telegram: расписание, замены и домашние задания в одном окне\n"
+const teacherSurveyText = "Здравствуйте\nЯ сделал для студентов мини-приложение МГМК в Telegram: расписание, замены и домашние задания в одном окне\n"
   + "Думаю сделать такое же и для вас, с вашим расписанием и заменами\n\n<b>Было бы вам удобно такое приложение?</b>";
-export function teacherSurveyKeyboard(branded) {
-  const button = (text, choice, icon) => themedButton(text, { callback_data: "teacher:survey:" + choice }, icon, { branded, style: "primary", plain: true });
-  return { inline_keyboard: [[button("Да, интересно", "yes", "completed"), button("Нет, не нужно", "no", "paused")]] };
-}
-const surveyKey = id => `survey:${TEACHER_SURVEY}:${id}`;
+const surveyId = "miniapp-teachers";
+const surveyKey = id => `survey:${surveyId}:${id}`;
 function clientFor(env, logger) { return new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000, abortSignal: AbortSignal.timeout(25000) }); }
 
 export async function collectTeacherUpdate(database, update, config = {}) {
@@ -389,7 +383,7 @@ async function recordTeacherSurvey({ database, client, teacher, user, config, no
 
 export async function teacherSurveySummary(database) {
   const rows = (await database.prepare("SELECT key,value FROM teacher_settings WHERE key>=? AND key<?")
-    .bind(surveyKey(""), `survey:${TEACHER_SURVEY};`).all()).results;
+    .bind(surveyKey(""), `survey:${surveyId};`).all()).results;
   const votes = new Map(rows.map(row => [row.key.slice(surveyKey("").length), JSON.parse(row.value)]));
   const label = teacher => escapeHtml(teacher.name) + (votes.get(teacher.id)?.username ? " @" + escapeHtml(votes.get(teacher.id).username) : "");
   const list = items => items.length ? items.map(label).join(", ") : "—";
@@ -399,28 +393,6 @@ export async function teacherSurveySummary(database) {
     + "Против: " + list(TEACHERS.filter(t => votes.get(t.id)?.choice === "no")) + "\n"
     + "Нет ответа: " + list(TEACHERS.filter(t => !votes.has(t.id)))
     + (test.length ? "\n\nТвой тестовый голос: " + (test[0][1].choice === "yes" ? "да" : "нет") + " (не считается)" : "");
-}
-
-async function sendTeacherSurvey({ database, client, teacher, user, config, now }, survey) {
-  if (survey !== TEACHER_SURVEY) return;
-  const time = timeInTimezone(now, config.timezone);
-  if (time < "09:00" || time >= "20:00") return;
-  const key = `survey-sent:${TEACHER_SURVEY}:${teacher.id}`;
-  const claimed = await database.prepare("INSERT OR IGNORE INTO teacher_settings(key,value) VALUES(?,?)")
-    .bind(key, JSON.stringify({ status: "sending", at: now.toISOString() })).run();
-  if (!claimed.meta?.changes) return;
-  let value;
-  try {
-    const message = await showTeacherMessage(client, user.user_id, null, teacherSurveyText, teacherSurveyKeyboard(user.branded));
-    value = { status: "sent", message_id: message?.message_id ?? null };
-  } catch (error) {
-    if (error.errorCode === 429 && error.apiRejected) {
-      await database.prepare("DELETE FROM teacher_settings WHERE key=?").bind(key).run();
-      return;
-    }
-    value = { status: error.errorCode === 403 ? "blocked" : error.apiRejected ? "failed" : "uncertain", code: error.errorCode ?? null };
-  }
-  await database.prepare("UPDATE teacher_settings SET value=? WHERE key=?").bind(JSON.stringify({ ...value, at: now.toISOString() }), key).run();
 }
 
 export async function writeTeacherStatus(database, key, value, now = new Date()) {
@@ -439,7 +411,7 @@ async function teacherCheck(env, config, teacher, now, withPayload = false) {
     : (await env.DB.prepare("SELECT date,hash FROM teacher_schedules WHERE teacher_id=? AND date>=? ORDER BY date")
       .bind(sourceTeacherId(teacher.id), from).all()).results;
   const signature = createHash("sha256").update(JSON.stringify([user, schedules.map(s => [s.date,s.hash]), config.timezone, config.pinSwitchTime,
-    env.CF_VERSION_METADATA?.id, env.TEACHER_BRANDED_MENU, env.TEACHER_SURVEY, env.PERSONAL_ENABLED, env.OWNER_PREVIEW_ENABLED, env.ADMIN_USER_ID])).digest("hex");
+    env.CF_VERSION_METADATA?.id, env.TEACHER_BRANDED_MENU, env.PERSONAL_ENABLED, env.OWNER_PREVIEW_ENABLED, env.ADMIN_USER_ID])).digest("hex");
   return { user, inboxDue: inbox?.due ?? null, schedules, signature };
 }
 async function saveTeacherCheck(env, config, teacher, now, processedSchedules) {
@@ -491,7 +463,6 @@ export async function teacherMaintenance(env, config, logger, teacherId, now = n
     const appUrl = String(user.user_id) !== String(env.ADMIN_USER_ID) ? null : miniAppMenuUrl({ ...env, MINIAPP_URL: env.WORKER_PUBLIC_ORIGIN?.replace(/\/$/u, "") + "/app/" }, user.user_id);
     const context = { database: env.DB, client, teacher, user, config, now, appUrl };
     await drainTeacherInbox(context);
-    await sendTeacherSurvey(context, env.TEACHER_SURVEY);
     if (!user.notifications || user.previewManual) { await saveTeacherCheck(env,config,teacher,now); return; }
     const today = dateInTimezone(now, config.timezone);
     const schedules = await rowsFor(env.DB, teacher.id, today);

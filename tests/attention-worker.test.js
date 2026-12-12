@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
-import { sqliteAdapter } from "../src/attention-local.js";
+import { sqliteAdapter } from "./helpers/sqlite-adapter.js";
 import { D1StateStore } from "../cloudflare/d1-store.js";
 import { attentionMaintenance } from "../cloudflare/attention-runtime.js";
 

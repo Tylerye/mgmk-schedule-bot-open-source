@@ -1,17 +1,14 @@
 import { bearerMatches } from "../src/secret-compare.js";
 import { collectPersonalUpdate } from "../src/personal/update.js";
-import { homeworkMediaAllowed } from "../src/personal/homework-media.js";
 import { deletionReply } from "./account-privacy.js";
 
-export function pilotAllowed(env, id) {
-  if (env.PERSONAL_PUBLIC === "true" && Number.isSafeInteger(Number(id)) && Number(id)>0) return true;
-  return [String(env.ADMIN_USER_ID), ...String(env.PERSONAL_PILOT_IDS ?? "").split(",").map(s => s.trim())].includes(String(id));
+export function pilotAllowed(id) {
+  return Number.isSafeInteger(id) && id > 0;
 }
 export async function relayPersonalUpdate(env, update, teacherAccounts = [], { teacher, deferPrivacy = false } = {}) {
   if (env.PERSONAL_ENABLED !== "true" || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return null;
   const collected = collectPersonalUpdate(update, Number(env.BOT_TOKEN?.split(":", 1)[0]));
-  if (!collected || !pilotAllowed(env, collected.userId)) return null;
-  if (collected.action === "hw:media" && !homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, collected.userId, env.ADMIN_USER_ID)) return null;
+  if (!collected || !pilotAllowed(collected.userId)) return null;
   if (/^diagnostics(?::\d+)?$/u.test(collected.action) && String(collected.userId) !== String(env.ADMIN_USER_ID)) return null;
   const from = update.callback_query?.from ?? update.message?.from;
   // The owner's existing teacher-preview /start is routed before this relay.
@@ -23,7 +20,7 @@ export async function relayPersonalUpdate(env, update, teacherAccounts = [], { t
   }
   const response = await env.PERSONAL.fetch("https://personal.internal/inbox", {
     method: "POST", headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}`, "content-type": "application/json" }, body: JSON.stringify({ ...collected,
-      ...(env.PERSONAL_PRIVACY_V28 === "true" && { requirePrivacy: true, ...(deferPrivacy && { deferPrivacy: true }) }),
+      requirePrivacy: true, ...(deferPrivacy && { deferPrivacy: true }),
       ...(collected.callbackId ? { acknowledged: true } : {}) }),
   });
   if (!response.ok) return new Response(JSON.stringify({ ok: false, error: "personal inbox unavailable" }), { status: 503, headers: { "content-type": "application/json" } });

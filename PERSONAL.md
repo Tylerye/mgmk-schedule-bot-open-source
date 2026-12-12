@@ -1,7 +1,7 @@
 # Personal timetable pilot
 
 The personal subsystem runs in the same Telegram bot, in a separate Worker,
-D1 database and delivery queue. Access is controlled by `PERSONAL_PUBLIC` in both Worker configs. The templates default to a private pilot; setting it to `true` opens private registration to all valid Telegram user IDs. Existing teachers retain their own routing.
+D1 database and delivery queue. Once PERSONAL_ENABLED is true, registration is open to all valid private Telegram accounts. Existing teachers retain their own routing.
 
 The owner's `/start` opens the student timetable; `/teacher` opens the existing
 teacher preview. The preview becomes manual while the personal pilot is enabled
@@ -112,7 +112,7 @@ and budget mode without user lists or private conversation text.
    Set the same personal shared secret on the existing Worker. Keep it distinct
    from the existing parser and webhook secrets.
 5. Add a `PERSONAL` service binding and `PERSONAL_ENABLED=true` on the existing
-   Worker. Keep `PERSONAL_PILOT_IDS` empty to admit only the owner. Deploy only
+   Worker. Deploy only
    after tests, privacy checks and both dry-run bundles succeed.
 6. Seed current public schedules with `scripts/sync-personal-source.js` using the
    existing Actions parser credentials. Normal parser jobs then update the new

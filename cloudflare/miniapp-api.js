@@ -1,11 +1,11 @@
 import { miniAppIdentity } from "./miniapp-auth.js";
-import { miniAppAllowed, miniAppMode } from "../src/personal/miniapp-access.js";
+import { appEnabled } from "../src/personal/miniapp-access.js";
 import { appAction, appUpdateId, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { attachmentKeyValid, collectHomeworkMedia, mediaKey } from "../src/personal/homework-media.js";
 import { InputError, readJson } from "./request-json.js";
 import { openUpload } from "./miniapp-upload.js";
 import { attachmentFingerprint, attachmentIndexValid, makeFileLink, verifyFileLink } from "./miniapp-file-link.js";
-import { accountRequest, privacyEnabled } from "./account-privacy.js";
+import { accountRequest } from "./account-privacy.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 import { ideaRequest, ideasAllowed } from "../src/personal/ideas.js";
 
@@ -112,8 +112,7 @@ export async function miniAppApi(request, env, route) {
 }
 
 async function handle(request, env, route, mark = () => {}) {
-  const mode = miniAppMode(env.PERSONAL_MINIAPP);
-  if (mode === "off" || env.PERSONAL_ENABLED !== "true") return fail(404);
+  if (!appEnabled(env) || env.PERSONAL_ENABLED !== "true") return fail(404);
   if (request.method !== "POST" && !(route === "file" && request.method === "GET")) return fail(405);
   const url = new URL(request.url);
   const linked = route === "file" && request.method === "GET" && url.searchParams.has("signature");
@@ -121,10 +120,7 @@ async function handle(request, env, route, mark = () => {}) {
   const fileSecret = env.MINIAPP_FILE_SIGNING_SECRET || env.PERSONAL_SHARED_SECRET;
   const proof = linked ? await verifyFileLink(url.searchParams, fileSecret) : null;
   const id = linked ? (proof ? Number(proof.user) : null) : await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
-  const accountRoute = route === "consent" || route === "delete";
-  const privacy = privacyEnabled(env);
-  if (accountRoute && !privacy) return fail(404);
-  if (!miniAppAllowed(mode, id, env.ADMIN_USER_ID)) return fail(403);
+  if (!Number.isSafeInteger(id) || id <= 0) return fail(403);
   if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
   if (!(await env.MINIAPP_USER.limit({ key: String(id) })).success) return fail(429);
   mark("auth");
@@ -165,9 +161,8 @@ async function handle(request, env, route, mark = () => {}) {
   const opening = route === "bootstrap" && url.searchParams.get("sync") !== "media";
   const bootstrap = async v => {
     const result = await personal("miniapp/bootstrap", { v, countOpen: opening });
-    if (!privacy && !ideas) return new Response(result.body, { headers: jsonHeaders });
     const data = await result.json();
-    return Response.json({ ...data, ...(privacy && { privacy: true }), ...(ideas && data.status === "ready" && { ideas: true }) }, { headers: jsonHeaders });
+    return Response.json({ ...data, privacy: true, ...(ideas && data.status === "ready" && { ideas: true }) }, { headers: jsonHeaders });
   };
   if (route === "consent") {
     const input = await readJson(request, 128);
@@ -175,7 +170,7 @@ async function handle(request, env, route, mark = () => {}) {
     if (!(await account(false, input.version)).allowed) return fail(409);
     return bootstrap(1);
   }
-  if (privacy) {
+  {
     const result = await account(opening);
     mark("privacy");
     if (route === "bootstrap" && (result.prompt || !result.allowed)) {
@@ -211,7 +206,7 @@ async function handle(request, env, route, mark = () => {}) {
       const compact = url.searchParams.get("reply") === "media";
       const receipt = item => compact && item
         ? Response.json({ ok: true, status: "media", item }, { headers: jsonHeaders }) : bootstrap(1);
-      const reservation = await personal("miniapp/upload", { itemId, type, update_id, requirePrivacy: privacy, compact });
+      const reservation = await personal("miniapp/upload", { itemId, type, update_id, requirePrivacy: true, compact });
       mark("upload");
       if (!reservation.ok) return reservation;
       const admission = await reservation.json();
@@ -235,7 +230,7 @@ async function handle(request, env, route, mark = () => {}) {
       }
       const result = message && collectHomeworkMedia(message);
       if (!result || result.media.t !== type) return fail(502);
-      const saved = await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media, requirePrivacy: privacy, compact });
+      const saved = await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media, requirePrivacy: true, compact });
       mark("inbox");
       if (!saved.ok) return saved;
       return receipt(compact && (await saved.json()).item);
@@ -254,7 +249,7 @@ async function handle(request, env, route, mark = () => {}) {
       || files.some(ref => !Number.isInteger(ref?.index) || !attachmentIndexValid(ref.index) || !attachmentKeyValid(ref.key))
       || new Set(files.map(ref => ref.index)).size !== files.length) return fail(400);
     const refs = files.map(({ index, key }) => ({ index, key }));
-    const { ids } = await (await personal("miniapp/thumbs", { itemId, files: refs, requirePrivacy: privacy })).json();
+    const { ids } = await (await personal("miniapp/thumbs", { itemId, files: refs, requirePrivacy: true })).json();
     if (!Array.isArray(ids) || ids.length !== files.length) return fail(502);
     mark("file");
     const batch = await thumbnailBatch(env.BOT_TOKEN, ids);
@@ -264,7 +259,7 @@ async function handle(request, env, route, mark = () => {}) {
   if (route === "file" || route === "file-link") {
     const { itemId, index, key } = input;
     if (!itemIdValid(itemId) || !attachmentIndexValid(index) || (key !== undefined && !attachmentKeyValid(key))) return fail(400);
-    const file = await (await personal("miniapp/file", { itemId, index: Number(index), key, requirePrivacy: privacy })).json();
+    const file = await (await personal("miniapp/file", { itemId, index: Number(index), key, requirePrivacy: true })).json();
     mark("file");
     if (!mediaKey(file.id)) return fail(404);
     if (route === "file-link") return Response.json({
@@ -290,6 +285,6 @@ async function handle(request, env, route, mark = () => {}) {
   }
   const action = appAction(input), update_id = await appUpdateId(id, input.requestId);
   if (!action || !update_id) return fail(400);
-  await personal("inbox", { ...action, update_id, source: "miniapp", requirePrivacy: privacy });
+  await personal("inbox", { ...action, update_id, source: "miniapp", requirePrivacy: true });
   return bootstrap(1);
 }

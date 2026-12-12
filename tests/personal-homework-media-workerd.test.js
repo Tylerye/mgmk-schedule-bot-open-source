@@ -8,7 +8,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { addDays, dateInTimezone } from "../src/dates.js";
 import { sampleSchedule } from "./helpers/personal-fixture.js";
 import { collectPersonalUpdate, validHomeworkUpdate } from "../src/personal/update.js";
-import { homeworkMediaAllowed, mediaLabel, mediaRequests } from "../src/personal/homework-media.js";
+import { mediaLabel, mediaRequests } from "../src/personal/homework-media.js";
 import { homeworkMediaRequests, normalizeHomework } from "../src/personal/homework.js";
 
 const owner = 100;
@@ -37,10 +37,6 @@ test("homework attachments caption only the first item in the user's date format
 test("photo and document collection honors owner, size, captions and the video exclusion", () => {
   const update = fields => collectPersonalUpdate({ update_id: 1, message: { from: { id: owner },
     chat: { id: owner, type: "private" }, ...fields } });
-  assert.equal(homeworkMediaAllowed("off", owner, owner), false);
-  assert.equal(homeworkMediaAllowed("owner", 200, owner), false);
-  assert.equal(homeworkMediaAllowed("owner", owner, String(owner)), true);
-  assert.equal(homeworkMediaAllowed("all", 200, owner), true);
   assert.equal(update({ video: {}, caption: "caption" }), null);
   assert.equal(update({ document: { ...makeFile("d", 0), mime_type: "video/webm" } }), null);
   assert.equal(update({ voice: {}, reply_to_message: {} }), null);
@@ -62,7 +58,7 @@ test("photo and document collection honors owner, size, captions and the video e
 async function bundled(entry, name, baseline) {
   const contents = `
     import worker from './${entry}';
-    let writes = 0, reads = 0, next = 0; const byTable = {};
+    let writes = 0, reads = 0; const byTable = {};
     const wrapped = new WeakMap();
     const bound = new WeakMap();
     const measure = (r,sql) => {
@@ -91,8 +87,7 @@ async function bundled(entry, name, baseline) {
     export default { async fetch(request, env, ctx) {
       const url = new URL(request.url);
       if (url.pathname === '/test-meta') return Response.json({ writes, reads, byTable });
-      if (url.pathname === '/test-mode') { next = Number(url.searchParams.get('mode')); return new Response('ok'); }
-      return worker.fetch(request, { ...env, DB: wrap(env.DB), PERSONAL_HOMEWORK_MEDIA: ['owner','off','all'][next] }, ctx);
+      return worker.fetch(request, { ...env, DB: wrap(env.DB) }, ctx);
     }};`;
   return { name, modules: true, script: (await build({ stdin: { contents, resolveDir: process.cwd() }, bundle: true,
     write: false, format: "esm", platform: "neutral", external: ["node:crypto"],
@@ -119,10 +114,10 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
   let rejectMedia = false, transientSend = false, ambiguousSend = false;
   const [mainOptions, personalOptions] = await Promise.all([bundled("cloudflare/worker.js", "main"), bundled("personal/worker.js", "personal")]);
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
-    { ...mainOptions, bindings: { BOT_TOKEN: "42:fake", ADMIN_USER_ID: String(owner), PERSONAL_PUBLIC: "true", PERSONAL_ENABLED: "true",
+    { ...mainOptions, bindings: { BOT_TOKEN: "42:fake", ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true",
       PERSONAL_SHARED_SECRET: "test-personal", TELEGRAM_WEBHOOK_SECRET: "test-hook", LOG_LEVEL: "error" },
     serviceBindings: { PERSONAL: "personal" } },
-    { ...personalOptions, bindings: { ADMIN_USER_ID: String(owner), PERSONAL_PUBLIC: "true", PERSONAL_SHARED_SECRET: "test-personal",
+    { ...personalOptions, bindings: { ADMIN_USER_ID: String(owner), PERSONAL_SHARED_SECRET: "test-personal",
       BOT_TOKEN: "fake", PERSONAL_DELIVERY_ENABLED: "true", PERSONAL_BRANDED_MENU: "true" }, serviceBindings: { SELF: "personal" },
     outboundService: async request => {
       const method = new URL(request.url).pathname.split("/").at(-1), body = await request.json();
@@ -145,6 +140,7 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     const date = addDays(dateInTimezone(new Date(), "Europe/Minsk"), 1), schedule = await sampleSchedule(group, date);
     const subject = schedule.lessons[0].variants[0].subject;
     await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?,?),(200,?)").bind(owner, group, group).run();
+    await db.prepare("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) SELECT user_id,2,? FROM users").bind(Date.now()).run();
     for (const id of [owner, 200]) for (const code of ["", "ru", "en"])
       await db.prepare("INSERT INTO settings VALUES(?,?)").bind(`commands-v2:${id}:${code}`, JSON.stringify(`${code || "ru"}:0`)).run();
     await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES('sample',?,1,'{}',1,'ready')").bind(date).run();
@@ -338,7 +334,8 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     assert.ok(matrix.noDraft.main <= 3);
     const outsider = await readCosts();
     await message(incoming("p", 0, "outsider"), 200);
-    assert.deepEqual(costs(outsider, await readCosts()), { main: 0, personal: 0 });
+    assert.deepEqual(costs(outsider, await readCosts()), { main: 3, personal: 0 }); // normal album admission, no draft
+    assert.equal(calls.length, noDraftReplies);
 
     await draft();
     const admission = await readCosts(), admissionsStart = id, rowCount = calls.length;
@@ -379,9 +376,12 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     assert.equal(await db.prepare("SELECT status FROM jobs WHERE date='notice-20261202-v18'").first("status"), "pending");
     await gate();
     await message({ text: "/status" });
-    await settled(campaignStart + 2, "owner status starts the queued campaign without a cron tick");
-    assert.equal(calls.slice(campaignStart).filter(call => call.body.text === "V1.8 fixture announcement").length, 1);
-    assert.equal(await db.prepare("SELECT status FROM jobs WHERE date='notice-20261202-v18'").first("status"), "done");
+    const drain = await personal.fetch("http://local/delivery/200?background=1", { method: "POST",
+      headers: { authorization: "Bearer test-personal" }, body: "{}" });
+    assert.equal(drain.status, 200);
+    await settled(campaignStart + 1, "owner status");
+    assert.equal(await db.prepare("SELECT status FROM jobs WHERE date='notice-20261202-v18'").first("status"), "cancelled");
+    assert.ok(!calls.some(call => call.body.text === "V1.8 fixture announcement"));
     console.log("Homework media D1 (physical writes):", JSON.stringify(matrix));
     console.log("Homework media D1 by statement target:", JSON.stringify(statementCosts));
   } finally { await mf.dispose(); }
@@ -392,7 +392,7 @@ test("measure Main before photo support using the same no-draft input", { skip: 
   assert.match(ref, /^[a-f0-9]{7,40}$/u);
   const options = await bundled("cloudflare/worker.js", "main", ref);
   const mf = new Miniflare(convertV4MiniflareOptions({ ...options, bindings: {
-    ADMIN_USER_ID: String(owner), PERSONAL_PUBLIC: "true", PERSONAL_ENABLED: "true",
+    ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true",
     PERSONAL_SHARED_SECRET: "test-personal", TELEGRAM_WEBHOOK_SECRET: "test-hook",
   }, serviceBindings: { PERSONAL: async () => assert.fail("Stage A relayed an attachment") } }));
   try {

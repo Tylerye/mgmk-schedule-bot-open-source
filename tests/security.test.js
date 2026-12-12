@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { sqliteAdapter } from '../src/attention-local.js';
+import { sqliteAdapter } from './helpers/sqlite-adapter.js';
 import { readJson } from '../cloudflare/request-json.js';
 import { queueParserResult } from '../cloudflare/parser-results.js';
 import { createLogger } from '../src/logger.js';

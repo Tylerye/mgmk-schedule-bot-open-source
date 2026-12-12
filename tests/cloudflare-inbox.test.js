@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { build } from "esbuild";
 import { DatabaseSync } from "node:sqlite";
 import { D1StateStore, withStateLock } from "../cloudflare/d1-store.js";
-import { sqliteAdapter } from "../src/attention-local.js";
+import { sqliteAdapter } from "./helpers/sqlite-adapter.js";
 
 test("D1 lease excludes overlap, recovers expired owners and skips unchanged state writes", async () => {
   const sqlite = new DatabaseSync(":memory:");

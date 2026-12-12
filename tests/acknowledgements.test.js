@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
-import { sqliteAdapter } from "../src/attention-local.js";
+import { sqliteAdapter } from "./helpers/sqlite-adapter.js";
 import { AttentionStore, collectAttentionUpdate, processAttentionUpdate, recoverAttention } from "../src/attention.js";
 import { acknowledgementReport, recoverAcknowledgements, refreshAcknowledgement, deliverReminder } from "../src/acknowledgements.js";
 

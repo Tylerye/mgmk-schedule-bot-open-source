@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import { AttentionStore, collectAttentionUpdate, processAttentionUpdate } from "../src/attention.js";
-import { sqliteAdapter } from "../src/attention-local.js";
+import { sqliteAdapter } from "./helpers/sqlite-adapter.js";
 import { recoverRecruitments, refreshRecruitment } from "../src/recruitments.js";
 
 const now = Date.now(), chat = { id: -1001, type: "supergroup" }, config = { curatorUserId:"900000002", adminUserId: "42" };

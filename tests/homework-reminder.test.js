@@ -134,8 +134,9 @@ test("background budget, deletion and occupied user lease prevent delivery", asy
   const { sqlite, send, calls, store, client, changes } = await setup(t);
   sqlite.exec("INSERT INTO privacy_accounts(user_id,last_active_at,deleting) VALUES(100,0,1)");
   const before = changes();
-  await reminders.sendReminder(store, client, { ...env, PERSONAL_PRIVACY_V28: "true" }, 100, now);
+  await reminders.sendReminder(store, client, env, 100, now);
   assert.equal(changes(), before);
+  sqlite.exec("UPDATE privacy_accounts SET deleting=0 WHERE user_id=100");
   sqlite.exec("INSERT INTO locks(user_id,token,expires_at) VALUES(100,'busy',9999999999999)");
   assert.equal(await send(), true);
   sqlite.exec("UPDATE locks SET expires_at=0; UPDATE budgets SET rows_written=99999");

@@ -109,7 +109,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
     return Response.json({ ok: true, result: method === "sendMessage" ? { message_id: 700 } : true });
   };
   const shared = { PERSONAL_SHARED_SECRET: "bench-personal", ADMIN_USER_ID: "999", BOT_TOKEN: "123456:benchmark",
-    PERSONAL_PUBLIC: "true", PERSONAL_PRIVACY_V28: "true", PERSONAL_MINIAPP: "owner", LOG_LEVEL: "error", BENCH_D1_MS: d1Ms };
+    PERSONAL_MINIAPP: "all", LOG_LEVEL: "error", BENCH_D1_MS: d1Ms };
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"], outboundService };
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...base, name: "main", script: mainScript, d1Databases: { DB: "bench-main" }, serviceBindings: { PERSONAL: "personal" },

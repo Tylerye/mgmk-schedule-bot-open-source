@@ -154,15 +154,15 @@ test("delivery edits the same card across repeated history toggles without chang
 });
 
 test("pilot routing respects teacher reservations, group updates, owner ID and disabled flag", async () => {
-  const routed = [], env = { PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: "test", ADMIN_USER_ID: "100", PERSONAL_PILOT_IDS: "200,300", DB: { prepare() { return { bind() { return this; }, async first() { return { reserved: true }; } }; } },
+  const routed = [], env = { PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: "test", ADMIN_USER_ID: "100", DB: { prepare() { return { bind() { return this; }, async first() { return { reserved: true }; } }; } },
     PERSONAL: { async fetch(url, options) { routed.push(JSON.parse(options.body)); return new Response("{}"); } } };
-  assert.ok(pilotAllowed(env, 100)); assert.ok(!pilotAllowed(env, 999));
+  assert.ok(pilotAllowed(100)); assert.ok(pilotAllowed(999));
   assert.ok(await relayPersonalUpdate(env, message(100, "/student")));
   assert.equal(await relayPersonalUpdate({ ...env, TEACHERS_ENABLED: "true" }, message(200, "/start")), null);
-  assert.equal(await relayPersonalUpdate(env, message(999, "/start")), null);
+  assert.ok(await relayPersonalUpdate(env, message(999, "/start")));
   const group = message(100, "/student"); group.message.chat.type = "group"; assert.equal(await relayPersonalUpdate(env, group), null);
   assert.equal(await relayPersonalUpdate({ ...env, PERSONAL_ENABLED: "false" }, message(100, "/student")), null);
-  assert.equal(routed.length, 1); assert.equal(routed[0].action, "start");
+  assert.equal(routed.length, 2); assert.equal(routed[0].action, "start");
 });
 
 for (const count of [100, 300, 1500]) test(`mock load ${count}: fanout targets only the changed group; latest subscription wins`, { skip: process.env.RUN_PERSONAL_LOAD_TESTS !== "true" }, async t => {

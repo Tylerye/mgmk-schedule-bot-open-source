@@ -20,7 +20,7 @@ test('workerd keeps independent HTTP lanes and skips empty inbox waves while dra
     plugins:baseline?[{name:'baseline-worker',setup(b){b.onLoad({filter:/[\\/]personal[\\/]worker\.js$/},()=>({contents:execFileSync('git',['show',`${baseline}:personal/worker.js`],{encoding:'utf8'}),loader:'js'}));}}]:[]})).outputFiles[0].text;
   const lanes=[],telegram=[];
   const mf=new Miniflare(convertV4MiniflareOptions({name:'personal',modules:true,script,compatibilityDate:'2026-09-14',compatibilityFlags:['nodejs_compat'],
-    d1Databases:{DB:'lanes-db'}, bindings:{PERSONAL_SHARED_SECRET:'local-test',ADMIN_USER_ID:'100',BOT_TOKEN:'fake',PERSONAL_DELIVERY_ENABLED:'true',PERSONAL_PUBLIC:'true'},
+    d1Databases:{DB:'lanes-db'}, bindings:{PERSONAL_SHARED_SECRET:'local-test',ADMIN_USER_ID:'100',BOT_TOKEN:'fake',PERSONAL_DELIVERY_ENABLED:'true',},
     serviceBindings:{SELF:async(request,runtime)=>{lanes.push(new URL(request.url).pathname);return (await runtime.getWorker('personal')).fetch(request);}},
     outboundService:async request=>{
       assert.equal(new URL(request.url).hostname,'api.telegram.org');telegram.push(new URL(request.url).pathname.split('/').at(-1));
@@ -37,13 +37,13 @@ test('workerd keeps independent HTTP lanes and skips empty inbox waves while dra
     assert.equal((await mf.dispatchFetch('http://localhost/test-cron')).status,200);
     assert.deepEqual(telegram,['sendMessage','sendMessage']);
     assert.deepEqual(lanes,baseline?['/tick','/tick/inbox','/tick/delivery','/delivery/100','/tick/inbox','/tick/delivery','/delivery/100']:
-      ['/tick','/tick/delivery','/delivery/100','/tick/delivery','/delivery/100']);
+      ['/tick/privacy','/tick','/tick/delivery','/delivery/100','/tick/delivery','/delivery/100']);
     console.log(JSON.stringify({scenario:'multipart-reply-http',baseline:Boolean(baseline),httpInvocations:lanes.length,telegramCalls:telegram.length}));
     assert.equal((await db.prepare("SELECT status FROM jobs WHERE id='reply'").first()).status,'done');
     // A truly empty minute only needs the work probe.
     lanes.length=0;
     assert.equal((await mf.dispatchFetch('http://localhost/test-cron')).status,200);
-    assert.deepEqual(lanes,['/tick']);
+    assert.deepEqual(lanes,baseline ? ['/tick'] : ['/tick/privacy','/tick']);
     if(!baseline) {
       // All four independent users must drain without duplicate sends. D1
       // completion order can differ under CI load, so a rate-gate loser may

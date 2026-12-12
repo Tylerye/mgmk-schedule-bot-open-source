@@ -2,12 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFile } from 'node:fs/promises';
-import { sqliteAdapter } from '../src/attention-local.js';
+import { sqliteAdapter } from './helpers/sqlite-adapter.js';
 import { AttentionStore, collectAttentionUpdate, processAttentionUpdate} from '../src/attention.js';
 const CURATOR_USER_ID="900000002";
 import { parseReminderArgument, deliverEventReminder, recoverEventReminders } from '../src/event-reminders.js';
 import { TelegramApiError, TelegramClient } from '../src/telegram.js';
-import { runReminderLoop } from '../src/runtime.js';
 
 const now = Date.parse('2026-10-03T04:00:00Z'); // 07:00 Minsk
 const due = now + 60 * 60_000;
@@ -193,16 +192,6 @@ test('prompt transport timeout never duplicates confirmation; pending 429 prompt
   g.client.sendMessage = async () => { throw new TelegramApiError('sendMessage', 'rate limit', 429, { retry_after: 1 }); };
   await g.process(g.raw()); g.client.sendMessage = send; await g.recover(now + 1000);
   assert.equal((await g.row()).prompt_status, 'sent'); assert.equal(g.sent.length, 1);
-});
-
-test('local reminder minute loop runs without the schedule executor and respects abort', async () => {
-  const f = await fixture(); const controller = new AbortController();
-  const created = await f.process(f.raw()); assert.ok(created);
-  await f.store.run('UPDATE event_reminders SET due_at=?', Date.now() - 1000);
-  const send = f.client.sendMessage;
-  f.client.sendMessage = async (...args) => { const result = await send(...args); controller.abort(); return result; };
-  await runReminderLoop({ attentionStore: f.store, store: { state: { chatId: chat.id } }, client: f.client, logger: f.client.logger, signal: controller.signal });
-  assert.equal((await f.row()).status, 'sent');
 });
 
 test('Telegram reply requires the original and distinguishes JSON rejection from gateway ambiguity', async () => {

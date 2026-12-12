@@ -12,10 +12,9 @@ import { pilotAllowed } from "../cloudflare/personal-relay.js";
 import { commandsWhenIdle, manualJobsOnly } from '../src/personal/quota.js';
 import { backgroundPolicy } from '../src/background-policy.js';
 import { deliveryHealth } from '../src/personal/delivery.js';
-import { albumDelay, attachmentKeyValid, homeworkAttachmentKey, homeworkMediaAllowed } from "../src/personal/homework-media.js";
+import { albumDelay, attachmentKeyValid, homeworkAttachmentKey } from "../src/personal/homework-media.js";
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
-import { homeworkReleaseCampaign, miniAppBetaCampaign, miniAppReleaseCampaign } from "../src/personal/releases.js";
-import { miniAppAllowed, miniAppMenuUrl, miniAppMode } from "../src/personal/miniapp-access.js";
+import { appEnabled, miniAppMenuUrl } from "../src/personal/miniapp-access.js";
 import { appMedia, miniAppView } from "../src/personal/miniapp.js";
 import { directoryView } from "../src/personal/miniapp-directory.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
@@ -60,8 +59,7 @@ async function uploadUser(store, input, group) {
 }
 async function inboxConflict(store, env, update, status) {
   if (update.action !== "hw:media") return json({ ok: false }, 409);
-  if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, update.userId, env.ADMIN_USER_ID))
-    return json({ ok: false }, 403);
+
   const state = await readHomework(store, update.userId);
   const item = state.items.find(entry => String(entry.id) === String(update.id));
   if (!item || !await uploadUser(store, update, item.group)) return json({ ok: false }, 403);
@@ -222,7 +220,6 @@ async function deliverInteractiveRounds(env, id, loop, pause) {
 async function processInboxRow(store, env, row, now, context) {
   const acquired = await processPersonalInbox(store, row, now, {
     ownerId: env.ADMIN_USER_ID,
-    homeworkMedia: homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, row.user_id, env.ADMIN_USER_ID),
     widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true",
     miniAppUrl: miniAppMenuUrl(env, row.user_id),
     syncCommands: true,
@@ -282,11 +279,7 @@ async function processQueuedBotUpdate(store, env, context, update, now) {
   if (processed.busy && !processed.handoff) context.waitUntil(retryInteractiveInbox(env, update).catch(() => {}));
   else if (!processed.busy && !processed.stopped && processed.delivery !== false)
     context.waitUntil(deliverInteractive(env, update.userId).catch(() => {}));
-  if (update.action === "diagnostics" && String(update.userId) === String(env.ADMIN_USER_ID)
-    && await store.first("SELECT 1 FROM jobs WHERE kind='alert' AND date IN (?,?,?) AND status='pending' LIMIT 1",
-      homeworkReleaseCampaign, miniAppBetaCampaign, miniAppReleaseCampaign)) {
-    context.waitUntil(kick(env, { inbox: false, deadline: Date.now() + CRON_PUMP_MS }).catch(() => {}));
-  }
+
 }
 
 export default {
@@ -333,7 +326,7 @@ export default {
         };
         for (const id of ids) {
           if (!reminderTime(env, new Date())) break;
-          if (pilotAllowed(env, id) && await attempt(id)) retry.push(id);
+          if (pilotAllowed(id) && await attempt(id)) retry.push(id);
         }
         // Short contention with a command or a Telegram slot. Never retry an
         // ambiguous send. The recipient endpoint also checks the wall clock.
@@ -345,11 +338,11 @@ export default {
       }
       if (/^\/tick\/homework\/\d+$/u.test(path)) {
         const id = Number(path.split("/").at(-1));
-        const retry = pilotAllowed(env, id) && await sendReminder(store,
+        const retry = pilotAllowed(id) && await sendReminder(store,
           new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), env, id, now, Date.now);
         return json({ ok: true, retry });
       }
-      if (path === "/tick/privacy" && env.PERSONAL_PRIVACY_V28 === "true") {
+      if (path === "/tick/privacy") {
         const pending = await store.first("SELECT user_id FROM privacy_accounts WHERE deleting=1 ORDER BY user_id LIMIT 1");
         if (!pending) return json({ ok: true, idle: true });
         const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
@@ -358,7 +351,7 @@ export default {
         const result = await deleteAccount(store, pending.user_id, now.getTime(), id => eraseMainAccount(env, id), Number(env.ADMIN_USER_ID), { bot });
         return json({ ok: true, ...result });
       }
-      if (path === "/tick/retention" && env.PERSONAL_PRIVACY_V28 === "true") {
+      if (path === "/tick/retention") {
         const budget = await store.budget(now, 1, { lane: "background" }); started = true;
         if (budget.mode !== "normal") return json({ ok: true, paused: true });
         const result = await maintainPersonalRecords(store, { now: now.getTime(), enabled: true, dryRun: false, ownerId: Number(env.ADMIN_USER_ID) });
@@ -367,7 +360,7 @@ export default {
       if (path === "/miniapp/ideas") {
         const input = await readJson(request, 4096);
         const { userId } = input;
-        if (!miniAppAllowed(miniAppMode(env.PERSONAL_MINIAPP), userId, env.ADMIN_USER_ID) || !pilotAllowed(env, userId)
+        if (!appEnabled(env) || !pilotAllowed(userId)
           || !ideasAllowed(env.PERSONAL_IDEAS, userId, env.ADMIN_USER_ID)) return json({ ok: false }, 404);
         const user = await store.first("SELECT group_id FROM users WHERE user_id=? AND blocked=0", userId);
         if (!user?.group_id) return json({ ok: false }, 403);
@@ -386,11 +379,10 @@ export default {
         return json(await ideasView(store, userId, owner));
       }
       if (["/miniapp/bootstrap", "/miniapp/directory", "/miniapp/file", "/miniapp/thumbs", "/miniapp/upload", "/miniapp/upload-rejected"].includes(path)) {
-        const mode = miniAppMode(env.PERSONAL_MINIAPP);
-        if (mode === "off") return json({ ok: false }, 404);
+        if (!appEnabled(env)) return json({ ok: false }, 404);
         const input = await readJson(request, 1024);
         const { userId } = input;
-        if (!miniAppAllowed(mode, userId, env.ADMIN_USER_ID) || !pilotAllowed(env, userId))
+        if (!pilotAllowed(userId))
           return json({ ok: false }, 403);
         if (path === "/miniapp/upload-rejected") {
           if (!Number.isSafeInteger(input.update_id) || input.update_id >= 0
@@ -410,8 +402,7 @@ export default {
           return json(result, result.status === "busy" ? 429 : 200);
         }
         if (path === "/miniapp/file" || path === "/miniapp/upload" || path === "/miniapp/thumbs") {
-          if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, userId, env.ADMIN_USER_ID)
-            || !itemIdValid(input.itemId)) return json({ ok: false }, 403);
+          if (!itemIdValid(input.itemId)) return json({ ok: false }, 403);
           const reading = path !== "/miniapp/upload";
           const row = reading && await store.first("SELECT s.value,u.group_id FROM settings s JOIN users u ON u.user_id=? "
             + "WHERE s.key=? AND u.blocked=0"
@@ -482,11 +473,11 @@ export default {
       }
       const update = path === "/inbox" ? await readJson(request, 8192) : null;
       const app = update?.source === "miniapp";
-      if (app && (!miniAppAllowed(miniAppMode(env.PERSONAL_MINIAPP), update.userId, env.ADMIN_USER_ID)
+      if (app && (!appEnabled(env)
         || (typeof update.action === "string" && update.action.startsWith("remind:") && !reminderAllowed(env, update.userId))
         || paused)) return json({ ok: false }, 403);
       if (path === "/inbox" && (!Number.isSafeInteger(update.update_id) || (app ? update.update_id >= 0 : update.update_id < 0)
-        || !Number.isSafeInteger(update.userId) || update.userId <= 0 || !pilotAllowed(env, update.userId)
+        || !Number.isSafeInteger(update.userId) || update.userId <= 0 || !pilotAllowed(update.userId)
         || typeof update.action !== "string" || update.action.length > 100 || (app ? !appAction(update, true) : !validHomeworkUpdate(update))))
         return json({ ok: false }, 400);
       if (app) {
@@ -497,8 +488,7 @@ export default {
         if (prior?.status === "conflict") return await inboxConflict(store, env, update, prior.status);
       }
       if (!app && update?.action === "hw:media") {
-        if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, update.userId, env.ADMIN_USER_ID))
-          return json({ ok: true, queued: false });
+
         const { queued, busy } = await enqueueHomeworkMedia(store, update, now);
         if (busy) return json({ ok: false }, 503);
         if (queued && !paused) {
@@ -528,7 +518,7 @@ export default {
           + earlierScreenReply("i.user_id", "i.update_id", "json_extract(i.payload,'$.messageId')", "?", "?")
           + " AS earlier_screen FROM inbox i WHERE i.update_id=? AND i.status='pending'",
         now.getTime(), now.getTime() - screenHandoffMs, now.getTime(), Number(path.split("/")[2]));
-        if (!inboxRow || !pilotAllowed(env, inboxRow.user_id)) return json({ ok: true });
+        if (!inboxRow || !pilotAllowed(inboxRow.user_id)) return json({ ok: true });
         const pending = JSON.parse(inboxRow.payload);
         if (inboxRow.lock_token || (inboxRow.earlier_screen && isScheduleTap(pending))
           || (pending.action === "hw:media" && pending.mediaGroup && now.getTime() < inboxRow.received_at + albumDelay)) {
@@ -716,7 +706,7 @@ export default {
           advanced:Boolean(next.user_id !== null && users.length && next.user_id !== users[0].user_id)});
       } else if (/^\/due\/\d+$/u.test(path)) {
         const id = Number(path.split('/')[2]);
-        if (budget.mode === 'normal' && pilotAllowed(env, id)) {
+        if (budget.mode === 'normal' && pilotAllowed(id)) {
           await deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
             { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
               clock: Date.now, catchUp: true, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
@@ -750,11 +740,10 @@ export default {
           nextDue: next?.due ?? null, ready: rows.length === DELIVERY_WAVE_USERS && next?.due === clock });
       } else if (/^\/delivery\/\d+$/u.test(path)) {
         const id = Number(path.split("/")[2]);
-        if (pilotAllowed(env, id)) {
+        if (pilotAllowed(id)) {
           const background = url.searchParams.get("background") === "1";
           const acquired = await deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
             { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
-              homeworkMedia: homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, id, env.ADMIN_USER_ID),
               clock: Date.now, interactive: !background, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
               onInbox: wakeAfterDelivery(env, context, id) });
           if (background) return json({ ok: true });
@@ -772,11 +761,10 @@ export default {
   },
   async scheduled(controller, env, context) {
     const tick = new Date(controller.scheduledTime ?? Date.now());
-    if (env.PERSONAL_PRIVACY_V28 === "true")
-      context.waitUntil(internal(env, "/tick/privacy").catch(() => {
+    context.waitUntil(internal(env, "/tick/privacy").catch(() => {
         console.warn(JSON.stringify({ event: "personal_privacy_deletion_deferred" }));
       }));
-    if (env.PERSONAL_PRIVACY_V28 === "true" && tick.getUTCHours() % 4 === 0 && tick.getUTCMinutes() === 15)
+    if (tick.getUTCHours() % 4 === 0 && tick.getUTCMinutes() === 15)
       context.waitUntil(internal(env, "/tick/retention").catch(() => {
         console.warn(JSON.stringify({ event: "personal_retention_lane_error" }));
       }));
