@@ -6,28 +6,31 @@ import { runInNewContext } from "node:vm";
 const source = await readFile(new URL("../miniapp/app/media.js", import.meta.url), "utf8");
 const part = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
 
+const start = await readFile(new URL("../miniapp/app/start.js", import.meta.url), "utf8");
 const app = await readFile(new URL("../miniapp/app/app.js", import.meta.url), "utf8");
 const model = await readFile(new URL("../miniapp/app/model.js", import.meta.url), "utf8");
 const busy = { reason: "upload_busy" };
 // Exercise the real api and queue with a fake clock and fetch.
 function harness(replies) {
   let clock = 0, ids = 0;
-  const calls = [], waits = [], timeouts = [];
+  const calls = [], waits = [], timeouts = [], urls = [], accepted = [];
   const context = {
     FormData, File, Response, AbortSignal: { timeout: ms => ms }, authorization: () => "test",
-    state: { data: {}, lang: "ru" }, photosOf: () => [], findTask: () => null,
-    render() {}, settled() {}, accept() {}, haptic() {},
+    state: { data: { homework: [{ id: 7, text: "keep" }, { id: 8 }] }, lang: "ru" }, photosOf: () => [], findTask: () => null,
+    render() {}, settled() {}, accept(data) { accepted.push(data); }, haptic() {}, performance, timing() {},
+    syncAttachments() { urls.push("sync"); },
     Date: { now: () => clock },
     setTimeout: (callback, ms) => { waits.push(ms); clock += ms; callback(); },
     requestId: () => "id-" + ++ids,
     fetch: async (url, { body: form, signal: timeout }) => {
       calls.push(form.get("requestId"));
+      urls.push(url);
       timeouts.push(timeout);
       const reply = replies.shift();
       if (typeof reply === "number") { clock += 1000; return new Response(null, { status: reply }); }
       if (reply === "network") { clock += timeout; throw new TypeError("Failed to fetch"); }
       if (reply === "invalid") return new Response("{", { status: 409 });
-      if (reply?.status === "ready") return Response.json(reply);
+      if (reply?.status === "ready" || reply?.status === "media") return Response.json(reply);
       clock += 1000;
       return Response.json(reply ?? {}, { status: 409 });
     },
@@ -35,7 +38,7 @@ function harness(replies) {
   const code = [
     model.slice(model.indexOf("const languages ="), model.indexOf("export const state =")),
     "const words = () => languages[state.lang];",
-    app.slice(app.indexOf("export async function api("), app.indexOf("export function accept(")),
+    start.slice(start.indexOf("export async function api("), start.indexOf("// Executed after")),
     app.slice(app.indexOf("export function fail("), app.indexOf("// One request at a time")),
     part("const pause =", "// Photo viewer:"),
     "({ sendFile, uploadAll })",
@@ -47,8 +50,21 @@ function harness(replies) {
     await uploadAll({ id: 7 }, Array(3).fill({ file, kind: "d" }));
     return context.state.flash;
   };
-  return { album, run: () => sendFile({ id: 7 }, file, () => { waiting++; }), calls, waits, timeouts, waiting: () => waiting };
+  return { album, urls, accepted, run: () => sendFile({ id: 7 }, file, () => { waiting++; }), calls, waits, timeouts, waiting: () => waiting };
 }
+
+test("an album merges only media until the last reply or a single error sync", async () => {
+  const patch = { status: "media", item: { id: 7, media: [{ type: "file", index: 0 }] } };
+  const done = { status: "ready" };
+  const run = harness([patch, patch, done]);
+  await run.album();
+  assert.deepEqual(run.urls, ["./api/media?reply=media", "./api/media?reply=media", "./api/media"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(run.accepted[0].homework)), [{ ...patch.item, text: "keep" }, { id: 8 }]);
+  assert.deepEqual(run.accepted.at(-1), done);
+  const broken = harness([patch, { reason: "attachment_limit" }]);
+  await broken.album();
+  assert.deepEqual(broken.urls, ["./api/media?reply=media", "./api/media?reply=media", "sync"]);
+});
 
 for (const [reason, message] of [
   ["uploads_paused", /Загрузка вложений сейчас на паузе/u],
@@ -130,6 +146,7 @@ function photos(load = async body => "photo-" + body.index) {
   let clock = 0;
   const timers = [], requests = [], kept = new Map(), created = [], revoked = [];
   const context = {
+    Blob,
     Date: { now: () => clock },
     setTimeout: (callback, ms) => { timers.push({ at: clock + ms, callback }); },
     URL: {
@@ -139,7 +156,7 @@ function photos(load = async body => "photo-" + body.index) {
     photosOf: item => item.media.filter(file => file.type === "photo"),
     devicePhoto: async key => kept.get(key) ?? null,
     keepPhoto: async (key, blob) => { kept.set(key, blob); },
-    api: async (route, body) => { requests.push([clock, body.index]); return load(body); },
+    api: async (route, body) => { requests.push([clock, route === "thumbs" ? "thumbs" : body.index]); return load(body, route); },
   };
   const code = part("const photoUrls = new Map();", "export const storedPhoto").replace("export function", "function");
   const { photoUrl, prunePhotos } = runInNewContext(code + "\n({ photoUrl, prunePhotos })", context);
@@ -157,8 +174,46 @@ function photos(load = async body => "photo-" + body.index) {
     clock = until;
     await flush();
   };
-  return { photoUrl, prunePhotos, requests, advance, created, revoked };
+  return { photoUrl, prunePhotos, requests, advance, created, revoked, kept };
 }
+
+test("ten tile previews share one request, never used for the full viewer", async () => {
+  const item = { id: 11, media: Array.from({ length: 10 }, (_, index) => ({ index, type: "photo", key: "k" + index, thumb: true })) };
+  const { photoUrl, requests, kept, prunePhotos, revoked, advance } = photos(async (body, route) => {
+    if (route === "file") return "full";
+    assert.equal(body.files.length, 10);
+    const data = new Uint8Array(80);
+    for (let i = 0; i < 10; i++) {
+      data[4*i+3] = 4;
+      data.set([255,216,255,217], 40+4*i);
+    }
+    return new Blob([data]);
+  });
+  const loaded = Promise.all(item.media.map(file => photoUrl(item, file.index)));
+  await advance(61000);
+  await loaded;
+  assert.deepEqual(requests, [[0, "thumbs"]]);
+  assert.equal(kept.get("thumb:k0").size, 4);
+  assert.equal(await photoUrl(item, 0, true), "blob:full");
+  assert.equal(kept.get("k0"), "full");
+  assert.equal(kept.get("thumb:k0").size, 4);
+  prunePhotos([]);
+  await Promise.resolve();
+  assert.equal(revoked.length, 11);
+});
+
+test("failed, empty and truncated preview batches fall back to the full queue", async () => {
+  const item = { id: 11, media: [{ index: 0, type: "photo", key: "k", thumb: true }] };
+  for (const result of [null, new Uint8Array(4), new Uint8Array([0,0,0,20])]) {
+    const { photoUrl, requests } = photos(async (body, route) => {
+      if (route === "file") return "full";
+      if (!result) throw new Error("offline");
+      return new Blob([result]);
+    });
+    assert.equal(await photoUrl(item, 0), "blob:full");
+    assert.deepEqual(requests, [[0,"thumbs"], [0,0]]);
+  }
+});
 
 test("every preview arrives: at most 8 a minute in the background, the viewer goes first", async () => {
   const { photoUrl, requests, advance } = photos();

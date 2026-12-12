@@ -7,6 +7,13 @@ import { subjectDisplay, subjectKey } from "./subjects.js";
 import { plannedDay, weekRange } from "./week.js";
 import { miniAppOpenStatements } from "./miniapp-usage.js";
 
+export function appMedia(item) {
+  return Promise.all((item.media ?? []).map(async (file, index) => ({
+    index, type: file.t === "p" ? "photo" : "file", ...(file.n && { name: file.n }), key: await homeworkAttachmentKey(file),
+    ...(file.t === "p" && file.s && { thumb: true }),
+  })));
+}
+
 const utf8 = new TextEncoder();
 const maxBytes = 64 * 1024;
 const types = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break",
@@ -139,9 +146,7 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false)
     subject: short(subjectDisplay(item.subject).label), date: item.date ?? null, preliminary: Boolean(item.preliminary),
     id: item.id, text: short(item.text, 2000) ?? "", done: Boolean(item.done),
     ...(v1 && { dates: datesFor(subjectKey(item.subject)) }),
-    media: v1 ? await Promise.all((item.media ?? []).map(async (file, index) => ({
-      index, type: file.t === "p" ? "photo" : "file", ...(file.n && { name: file.n }), key: await homeworkAttachmentKey(file),
-    }))) : mediaCounts(item.media),
+    media: v1 ? await appMedia(item) : mediaCounts(item.media),
   })))).sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "9999").localeCompare(b.date ?? "9999"));
   const minsk = new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 19) + "+03:00";
   return boundedJson({ ok: true, status: "ready", lang, now: minsk,

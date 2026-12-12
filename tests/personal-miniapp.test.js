@@ -7,6 +7,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { miniAppIdentity } from "../cloudflare/miniapp-auth.js";
 import { uploadMatchesType, uploadType } from "../cloudflare/miniapp-api.js";
 import { appAction, appUpdateId, canAttach } from "../src/personal/miniapp-actions.js";
+import { collectHomeworkMedia, validHomeworkMedia } from "../src/personal/homework-media.js";
 import { openUpload } from "../cloudflare/miniapp-upload.js";
 import { makeFileLink, verifyFileLink } from "../cloudflare/miniapp-file-link.js";
 import { miniAppAllowed, miniAppMenuUrl } from "../src/personal/miniapp-access.js";
@@ -20,6 +21,19 @@ const now = Date.parse("2026-12-05T16:30:00+03:00");
 const token = "123:miniapp-fixture", shared = "miniapp-fixture-shared";
 const appUrl = "https://example.invalid/app/";
 const owner = 100;
+test("Telegram thumbnails select a small photo without changing the original", () => {
+  const photo = width => ({ width, height: 100, file_id: "photo_" + width, file_unique_id: "unique_" + width });
+  const pick = (...sizes) => collectHomeworkMedia({ photo: sizes.map(photo) });
+  const result = pick(90, 215, 320, 800, 1280);
+  assert.equal(result.media.id, "photo_1280");
+  assert.equal(result.media.s, "photo_320");
+  assert.equal(pick(90, 240, 800, 1200).media.s, "photo_240");
+  assert.equal(pick(90, 1200).media.s, undefined);
+  assert.ok(validHomeworkMedia(result));
+  assert.ok(validHomeworkMedia(pick(1200)));
+  for (const change of [{ s: "../file" }, { s: "a".repeat(513) }, { t: "d", s: "photo_320" }])
+    assert.ok(!validHomeworkMedia({ ...result, media: { ...result.media, ...change } }));
+});
 test("V2.1 opens as the latest release in both languages", () => {
   for (const language of ["ru", "en"]) {
     const release = releasePage({ language }, "0", true);
@@ -111,7 +125,7 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal((await db.prepare("SELECT group_id FROM users WHERE user_id=?").bind(old).first()).group_id, "OLD");
     const teacher = 400;
     await mainDb.prepare("INSERT INTO teacher_users(teacher_id,user_id,enrolled_at) VALUES('fixture',?,'2026-12-07')").bind(teacher).run();
-    const routes = ["bootstrap", "directory", "ideas", "action", "consent", "delete", "media", "file", "file-link"];
+    const routes = ["bootstrap", "directory", "ideas", "action", "consent", "delete", "media", "file", "file-link", "thumbs"];
     for (const route of routes) {
       assert.equal((await app(route, {}, teacher)).status, 403, route);
       assert.equal((await main.fetch("http://local/app/api/" + route, { method: "POST" })).status, 403, route);
@@ -302,9 +316,9 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
       : new File([new Uint8Array([255,216,255,217])], "test.jpg", { type: "image/jpeg" }));
     return data;
   };
-  const upload = async (key = "request_photo", document = false) => {
+  const upload = async (key = "request_photo", document = false, compact = false) => {
     const encoded = new Response(form(key, document));
-    return main.fetch("http://local/app/api/media", { method: "POST",
+    return main.fetch("http://local/app/api/media" + (compact ? "?reply=media" : ""), { method: "POST",
       headers: { authorization: signed(), "content-type": encoded.headers.get("content-type") }, body: await encoded.arrayBuffer() });
   };
   const attached = await pair("hw:media", async () => {
@@ -321,6 +335,7 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   assert.deepEqual(traffic, ["sendPhoto"]);
   const prior = await meters(personal);
   const file = await api("file", { userId: 200, itemId: 11, index: 0 });
+  assert.match(file.headers.get("server-timing"), /file;dur=[\d.]+, telegram;dur=[\d.]+, response;dur=[\d.]+$/u);
   assert.equal(file.headers.get("cache-control"), "private, max-age=3600");
   assert.equal(await file.text(), "mock bytes");
   assert.deepEqual(traffic, ["sendPhoto", "getFile", "test.jpg"]);
@@ -386,6 +401,53 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   seed.media = [];
   await reset();
   const stopped = traffic.length;
+  const startCompact = await meters(personal);
+  uploadMode.value = "compact";
+  const compact = await upload("request_compact", false, true);
+  const patch = await ok(compact);
+  const endCompact = await meters(personal);
+  assert.equal(patch.status, "media");
+  assert.match(compact.headers.get("server-timing"), /^auth;dur=[\d.]+, main;dur=[\d.]+, upload;dur=[\d.]+, telegram;dur=[\d.]+, inbox;dur=[\d.]+, response;dur=[\d.]+$/u);
+  const full = await ok(await api("bootstrap?v=1", {}));
+  assert.deepEqual(patch, { ok: true, status: "media", item: { id: 11, media: full.homework[0].media } });
+  assert.deepEqual(await ok(await upload("request_compact", false, true)), patch);
+  assert.deepEqual(traffic.slice(stopped), ["sendPhoto"]);
+  assert.ok(endCompact.writes - startCompact.writes <= pairs["hw:media"][1]);
+  const thumbs = (files, who = owner) => api("thumbs", { itemId: "11", files }, who);
+  const first = { index: 0, key: patch.item.media[0].key };
+  assert.equal((await thumbs([first], 200)).status, 404);
+  assert.equal((await thumbs([{ ...first, key: "f".repeat(24) }])).status, 409);
+  assert.equal((await thumbs(Array(11).fill(first))).status, 400);
+  assert.equal((await thumbs([first, first])).status, 400);
+  assert.equal((await thumbs([{ index: 0 }])).status, 400);
+  assert.equal(traffic.length, stopped + 1);
+  assert.equal(patch.item.media[0].thumb, true);
+  assert.doesNotMatch(JSON.stringify(patch), /private_thumb|private_upload/u);
+  const small = await thumbs([first]);
+  assert.equal(small.status, 200);
+  assert.equal(small.headers.get("cache-control"), "no-store");
+  assert.deepEqual([...new Uint8Array(await small.arrayBuffer())], [0,0,0,4,255,216,255,217]);
+  assert.deepEqual(traffic.slice(-2), ["getFile", "tiny.jpg"]);
+  const entries = Array.from({ length: 10 }, (_, i) => ({ t: "p", id: "image_" + i, u: "key_" + i, s: "private_thumb" }));
+  await reset({ items: [{ ...seed, media: entries }] });
+  const keys = (await ok(await api("bootstrap?v=1", {}))).homework[0].media.map(({ index, key }) => ({ index, key }));
+  const beforeThumbs = await meters(personal);
+  const album = await thumbs(keys);
+  assert.equal((await album.arrayBuffer()).byteLength, 80);
+  const afterThumbs = await meters(personal);
+  assert.equal(afterThumbs.writes, beforeThumbs.writes);
+  assert.ok(afterThumbs.reads - beforeThumbs.reads <= 4);
+  uploadMode.value = "huge";
+  assert.deepEqual([...new Uint8Array(await (await thumbs([keys[0]])).arrayBuffer())], [0,0,0,0]);
+  uploadMode.value = "success";
+  delete entries[0].s;
+  await reset({ items: [{ ...seed, media: entries }] });
+  const beforeLegacy = traffic.length;
+  assert.deepEqual([...new Uint8Array(await (await thumbs([keys[0]])).arrayBuffer())], [0,0,0,0]);
+  assert.equal(traffic.length, beforeLegacy);
+  assert.equal(await (await api("file", { itemId: 11, ...keys[0] })).text(), "mock bytes");
+  await reset();
+  const beforeDenials = traffic.length;
   const media = (t, count) => Array.from({ length: count }, (_, i) => ({ t, id: "file_" + i }));
   await personal.fetch("http://local/test/delivery?enabled=false");
   const paused = await conflict(await upload("request_paused"));
@@ -421,13 +483,13 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   await db.prepare("UPDATE inbox SET status='pending' WHERE update_id=?").bind(saved).run();
   const pending = await conflict(await upload("request_conflict"));
   await db.prepare("DELETE FROM inbox WHERE update_id=?").bind(saved).run();
-  assert.equal(traffic.length, stopped);
+  assert.equal(traffic.length, beforeDenials);
   // The slot disappears after Telegram accepts the photo but before /inbox saves it.
   await db.prepare("CREATE TRIGGER lost_slot AFTER INSERT ON inbox WHEN NEW.status='uploading' BEGIN "
     + "DELETE FROM inbox WHERE update_id=NEW.update_id; END").run();
   assert.deepEqual(await conflict(await upload("request_lost_slot")), { ok: false, reason: "upload_uncertain" });
   await db.prepare("DROP TRIGGER lost_slot").run();
-  assert.deepEqual(traffic.slice(stopped), ["sendPhoto"]);
+  assert.deepEqual(traffic.slice(beforeDenials), ["sendPhoto"]);
   // Telegram accepted the photo, but the user's lock defers the save to Cron.
   const lockedKey = "request_locked_photo";
   const lockedId = await appUpdateId(owner, lockedKey);
@@ -552,7 +614,12 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
   async function telegram(request) {
     const method = new URL(request.url).pathname.split("/").at(-1);
     traffic.push(method);
-    if (method === "getFile") return Response.json({ ok: true, result: { file_path: "photos/test.jpg" } });
+    if (method === "getFile") {
+      const id = new URLSearchParams(await request.text()).get("file_id");
+      return Response.json({ ok: true, result: { file_path: id === "private_thumb" ? "photos/tiny.jpg" : "photos/test.jpg" } });
+    }
+    if (method === "tiny.jpg") return new Response(uploadMode.value === "huge"
+      ? new Uint8Array(50000) : new Uint8Array([255,216,255,217]));
     if (method === "test.jpg") return new Response("mock bytes");
     assert.equal(method, "sendPhoto");
     const form = await request.formData();
@@ -560,7 +627,9 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     assert.equal(form.get("photo").type, "image/jpeg");
     if (uploadMode.value === "rejected") return Response.json({ ok: false, error_code: 400 }, { status: 400 });
     if (uploadMode.value === "ambiguous") return Response.json({ ok: false, error_code: 500 }, { status: 500 });
-    return Response.json({ ok: true, result: { photo: [{ file_id: "private_upload", file_unique_id: "unique_upload" }] } });
+    const photo = [{ file_id: "private_upload", file_unique_id: "unique_upload" }];
+    if (uploadMode.value === "compact") photo.unshift({ file_id: "private_thumb", width: 240, height: 320 });
+    return Response.json({ ok: true, result: { photo } });
   }
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...base, name: "main", script: mainScript, bindings, outboundService: telegram, d1Databases: { DB: "legacy" }, serviceBindings: { PERSONAL: "personal" } },
@@ -611,7 +680,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
       const response = await call();
       assert.equal(response.status, 200);
       assert.equal(response.headers.get("cache-control"), "no-store");
-      assert.equal(response.headers.get("server-timing"), null);
+      assert.match(response.headers.get("server-timing"), /^auth;dur=[\d.]+, main;dur=[\d.]+, response;dur=[\d.]+$/u);
       const body = await response.text(), data = JSON.parse(body);
       assert.equal(data.group.id, group);
       assert.equal(data.week.from, date);
@@ -656,8 +725,16 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     await main.fetch("http://local/test/mode?mode=all");
     assert.equal((await call(200)).status, 403);
     await personal.fetch("http://local/test/mode?mode=all");
+    const syncStart = await meters(personal);
+    const synced = await main.fetch("http://local/app/api/bootstrap?v=1&sync=media", {
+      method: "POST", headers: { authorization: signed(200) },
+    });
+    assert.equal(synced.status, 200);
+    assert.equal((await meters(personal)).writes, syncStart.writes, "error recovery is not a new student open");
     const studentMainBefore = await meters(main), studentPersonalBefore = await meters(personal);
-    const empty = await (await call(200, true)).json();
+    const student = await call(200, true);
+    assert.equal(student.headers.get("x-owner-timing"), null);
+    const empty = await student.json();
     const studentMain = v1Cost(await meters(main), studentMainBefore);
     const studentPersonal = v1Cost(await meters(personal), studentPersonalBefore);
     assert.equal(studentMain.sql, 1);
@@ -688,6 +765,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     assert.equal((await call()).status, 404);
     await main.fetch("http://local/test/limit");
     assert.equal((await call()).status, 429);
+    assert.equal((await main.fetch("http://local/app/api/thumbs", { method: "POST", headers: { authorization: signed() } })).status, 429);
     await main.fetch("http://local/test/mode?mode=off");
     assert.equal((await call()).status, 404);
     assert.equal((await meters(main)).writes + (await meters(personal)).writes, afterActions.writes);

@@ -15,7 +15,7 @@ import { albumDelay, attachmentKeyValid, homeworkAttachmentKey, homeworkMediaAll
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
 import { homeworkReleaseCampaign, miniAppBetaCampaign, miniAppReleaseCampaign } from "../src/personal/releases.js";
 import { miniAppAllowed, miniAppMenuUrl, miniAppMode } from "../src/personal/miniapp-access.js";
-import { miniAppView } from "../src/personal/miniapp.js";
+import { appMedia, miniAppView } from "../src/personal/miniapp.js";
 import { directoryView } from "../src/personal/miniapp-directory.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
@@ -33,8 +33,19 @@ const FINISH_SETTLE_MS = 29000;
 const DELIVERY_WAVE_USERS = 44;
 const STALE_INBOX_MS = 30 * 60000, BUSY_SKIP_LIMIT = 30;
 const uploadConflict = reason => json({ ok: false, reason }, 409);
+async function mediaReceipt(store, input, result) {
+  if (!input.compact) return json(result);
+  // Read after commit, including when another request completed this ID.
+  const { userId, requirePrivacy } = input;
+  const row = await store.first("SELECT s.value,u.group_id FROM settings s JOIN users u ON u.user_id=? "
+    + "WHERE s.key=? AND u.blocked=0"
+    + (requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=u.user_id AND deleting=0)" : ""),
+    userId, "homework:" + userId);
+  const item = row && JSON.parse(row.value).items.find(i => i.group === row.group_id && String(i.id) === String(input.itemId ?? input.id));
+  if (!item) return json(result); // Main falls back to the canonical bootstrap.
+  return json({ ...result, item: { id: item.id, media: await appMedia(item) } });
+}
 function priorUpload(row, cutoff) {
-  if (row.status === "done") return json({ complete: true });
   if (row.status === "pending" || (row.status === "uploading" && row.received_at > cutoff))
     return uploadConflict("upload_busy");
   if (row.status === "uploading" || row.status === "conflict") return uploadConflict("upload_uncertain");
@@ -348,7 +359,7 @@ export default {
         }
         return json(await ideasView(store, userId, owner));
       }
-      if (["/miniapp/bootstrap", "/miniapp/directory", "/miniapp/file", "/miniapp/upload", "/miniapp/upload-rejected"].includes(path)) {
+      if (["/miniapp/bootstrap", "/miniapp/directory", "/miniapp/file", "/miniapp/thumbs", "/miniapp/upload", "/miniapp/upload-rejected"].includes(path)) {
         const mode = miniAppMode(env.PERSONAL_MINIAPP);
         if (mode === "off") return json({ ok: false }, 404);
         const input = await readJson(request, 1024);
@@ -372,12 +383,24 @@ export default {
           } });
           return json(result, result.status === "busy" ? 429 : 200);
         }
-        if (path === "/miniapp/file" || path === "/miniapp/upload") {
+        if (path === "/miniapp/file" || path === "/miniapp/upload" || path === "/miniapp/thumbs") {
           if (!homeworkMediaAllowed(env.PERSONAL_HOMEWORK_MEDIA, userId, env.ADMIN_USER_ID)
             || !itemIdValid(input.itemId)) return json({ ok: false }, 403);
           const state = await readHomework(store, userId);
           const item = state.items.find(entry => String(entry.id) === String(input.itemId));
           if (!item) return json({ ok: false }, 404);
+          if (path === "/miniapp/thumbs") {
+            if (!await uploadUser(store, input, item.group)) return json({ ok: false }, 403);
+            if (!Array.isArray(input.files) || !input.files.length || input.files.length > 10) return json({ ok: false }, 400);
+            const ids = [];
+            for (const ref of input.files) {
+              if (!Number.isInteger(ref?.index) || ref.index < 0 || !attachmentKeyValid(ref.key)) return json({ ok: false }, 400);
+              const file = item.media?.[ref.index];
+              if (file?.t !== "p" || await homeworkAttachmentKey(file) !== ref.key) return json({ ok: false }, 409);
+              ids.push(file.s ?? null);
+            }
+            return json({ ids });
+          }
           if (path === "/miniapp/file") {
             if (!Number.isInteger(input.index) || input.index < 0) return json({ ok: false }, 400);
             const file = item.media?.[input.index];
@@ -394,7 +417,7 @@ export default {
           const cutoff = now.getTime() - 120000;
           const current = () => store.first("SELECT status,received_at FROM inbox WHERE update_id=? AND user_id=?", input.update_id, userId);
           const prior = await current();
-          if (prior?.status === "done") return json({ complete: true });
+          if (prior?.status === "done") return await mediaReceipt(store, input, { complete: true });
           if (paused) return uploadConflict("uploads_paused");
           if (prior) return priorUpload(prior, cutoff);
           if (!canAttach(state, item, input.type)) return uploadConflict("attachment_limit");
@@ -411,6 +434,7 @@ export default {
             // A concurrent request may have finished while we were reserving.
             if (!await uploadUser(store, input, item.group)) return json({ ok: false }, 403);
             const raced = await current();
+            if (raced?.status === "done") return await mediaReceipt(store, input, { complete: true });
             if (raced) return priorUpload(raced, cutoff);
             const slot = await store.first("SELECT (SELECT rows FROM security_storage_counts WHERE name='inbox') AS queued,"
               + "EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>?) AS busy", userId, cutoff);
@@ -434,7 +458,8 @@ export default {
         return json({ ok: false }, 400);
       if (app) {
         const prior = await store.first("SELECT status FROM inbox WHERE update_id=? AND user_id=?", update.update_id, update.userId);
-        if (prior?.status === "done") return json({ ok: true });
+        if (prior?.status === "done") return update.action === "hw:media"
+          ? await mediaReceipt(store, update, { ok: true }) : json({ ok: true });
         if (prior?.status === "rejected") return json({ ok: false }, 422);
         if (prior?.status === "conflict") return await inboxConflict(store, env, update, prior.status);
       }
@@ -529,7 +554,8 @@ export default {
             if (result.delivery) context.waitUntil(deliverInteractive(env, update.userId).catch(() => {}));
             row = await status();
           }
-          if (row?.status === "done") return json({ ok: true });
+          if (row?.status === "done") return update.action === "hw:media"
+            ? await mediaReceipt(store, update, { ok: true }) : json({ ok: true });
           if (row?.status === "rejected") return json({ ok: false }, 422);
           return await inboxConflict(store, env, update, row?.status);
         }

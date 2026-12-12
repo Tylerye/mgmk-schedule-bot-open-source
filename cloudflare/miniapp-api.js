@@ -49,7 +49,69 @@ async function telegram(token, method, body, headers) {
   return { rejected };
 }
 
+async function telegramFile(token, id, limit = Infinity) {
+  const { result } = await telegram(token, "getFile", new URLSearchParams({ file_id: id }));
+  const path = result?.file_path;
+  if (result?.file_size > limit || typeof path !== "string" || !/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/u.test(path)) return null;
+  return fetch("https://api.telegram.org/file/bot" + token + "/" + path, { redirect: "manual" });
+}
+
+// Up to ten JPEGs, 48 KiB each. Enforce the bound even for chunked downloads.
+async function thumbnail(token, id) {
+  if (!mediaKey(id)) return null;
+  const limit = 48 * 1024;
+  const response = await telegramFile(token, id, limit);
+  if (!response?.ok || !response.body || Number(response.headers.get("content-length")) > limit) {
+    await response?.body?.cancel();
+    return null;
+  }
+  const reader = response.body.getReader(), chunks = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return new Blob(chunks);
+    length += value.byteLength;
+    if (length > limit) { await reader.cancel(); return null; }
+    chunks.push(value);
+  }
+}
+
+// Big-endian uint32 lengths in request order, followed by the raw files.
+// Zero means the client should use its existing full-photo queue for that slot.
+async function thumbnailBatch(token, ids) {
+  const lengths = new DataView(new ArrayBuffer(ids.length * 4)), parts = [];
+  let next = 0;
+  async function download() {
+    while (next < ids.length) {
+      const i = next++;
+      const blob = await thumbnail(token, ids[i]).catch(() => null);
+      parts[i] = blob ?? new Blob([]);
+      lengths.setUint32(i * 4, parts[i].size);
+    }
+  }
+  await Promise.all([download(), download(), download()]);
+  return new Response(new Blob([lengths.buffer, ...parts]), {
+    headers: { ...jsonHeaders, "content-type": "application/octet-stream" },
+  });
+}
+
 export async function miniAppApi(request, env, route) {
+  if (!["bootstrap", "media", "file", "thumbs"].includes(route)) return handle(request, env, route);
+  const stages = [];
+  let start = performance.now();
+  function mark(name) {
+    const now = performance.now();
+    stages.push(name + ";dur=" + Math.max(0, now - start).toFixed(1));
+    start = now;
+  }
+  const response = await handle(request, env, route, mark)
+    .catch(error => fail(error instanceof InputError ? error.status : 503));
+  mark("response");
+  response.headers.set("Server-Timing", stages.join(", "));
+  return response;
+}
+
+async function handle(request, env, route, mark = () => {}) {
   const mode = miniAppMode(env.PERSONAL_MINIAPP);
   if (mode === "off" || env.PERSONAL_ENABLED !== "true") return fail(404);
   if (request.method !== "POST" && !(route === "file" && request.method === "GET")) return fail(405);
@@ -64,10 +126,12 @@ export async function miniAppApi(request, env, route) {
   if (!miniAppAllowed(mode, id, env.ADMIN_USER_ID)) return fail(403);
   if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
   if (!(await env.MINIAPP_USER.limit({ key: String(id) })).success) return fail(429);
+  mark("auth");
   // Enrollment is revocable. Check each authenticated request, including a
   // signed download, against the same indexed seat used by the bot.
   if (String(id) !== String(env.ADMIN_USER_ID)
     && await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(id).first()) return fail(403);
+  mark("main");
   const ideas = ideasAllowed(env.PERSONAL_IDEAS, id, env.ADMIN_USER_ID);
   if (route === "ideas" && !ideas) return fail(404);
   const personal = async (path, data) => {
@@ -96,9 +160,10 @@ export async function miniAppApi(request, env, route) {
     if (!result) throw new InputError(503, "privacy");
     return result;
   };
-  // The idea wall is announced in the app only to accounts that may use it.
+  // Recovering an interrupted album is not a new Mini App open.
+  const opening = route === "bootstrap" && url.searchParams.get("sync") !== "media";
   const bootstrap = async v => {
-    const result = await personal("miniapp/bootstrap", { v, countOpen: route === "bootstrap" });
+    const result = await personal("miniapp/bootstrap", { v, countOpen: opening });
     if (!privacy && !ideas) return new Response(result.body, { headers: jsonHeaders });
     const data = await result.json();
     return Response.json({ ...data, ...(privacy && { privacy: true }), ...(ideas && data.status === "ready" && { ideas: true }) }, { headers: jsonHeaders });
@@ -110,14 +175,19 @@ export async function miniAppApi(request, env, route) {
     return bootstrap(1);
   }
   if (privacy) {
-    const result = await account(route === "bootstrap");
+    const result = await account(opening);
+    mark("privacy");
     if (route === "bootstrap" && (result.prompt || !result.allowed)) {
       return Response.json({ ok: true, status: result.deleting ? "deleting" : "consent", lang: result.lang,
         version: privacyVersion, existing: result.allowed }, { headers: jsonHeaders });
     }
     if (!result.allowed) return fail(403);
   }
-  if (route === "bootstrap") return bootstrap(url.searchParams.get("v") === "1" ? 1 : 0);
+  if (route === "bootstrap") {
+    const result = await bootstrap(url.searchParams.get("v") === "1" ? 1 : 0);
+    if (String(id) === String(env.ADMIN_USER_ID)) result.headers.set("X-Owner-Timing", "1");
+    return result;
+  }
   if (route === "ideas") {
     // A 500-character answer fits even with four UTF-8 bytes per character.
     const idea = ideaRequest(await readJson(request, 4096));
@@ -137,10 +207,14 @@ export async function miniAppApi(request, env, route) {
       const type = uploadType({ ...file, size: input.estimated === null ? 1 : Math.max(1,input.estimated-2) });
       const update_id = await appUpdateId(id, input.requestId);
       if (!type || !itemIdValid(itemId) || !update_id || !uploadMatchesType(file,input.sample)) return fail(400);
-      const reservation = await personal("miniapp/upload", { itemId, type, update_id, requirePrivacy: privacy });
+      const compact = url.searchParams.get("reply") === "media";
+      const receipt = item => compact && item
+        ? Response.json({ ok: true, status: "media", item }, { headers: jsonHeaders }) : bootstrap(1);
+      const reservation = await personal("miniapp/upload", { itemId, type, update_id, requirePrivacy: privacy, compact });
+      mark("upload");
       if (!reservation.ok) return reservation;
       const admission = await reservation.json();
-      if (admission.complete) return bootstrap(1);
+      if (admission.complete) return receipt(admission.item);
       const photo = type === "p";
       const upload = input.body(String(id), photo ? "photo" : "document", admission.caption, (photo ? 10 : 20) * MiB);
       let sent;
@@ -153,15 +227,17 @@ export async function miniAppApi(request, env, route) {
         throw error;
       }
       const { result: message, rejected } = sent;
+      mark("telegram");
       if (rejected) {
         await personal("miniapp/upload-rejected", { update_id, itemId, reservationId: admission.reservationId });
         return fail(502);
       }
       const result = message && collectHomeworkMedia(message);
       if (!result || result.media.t !== type) return fail(502);
-      const saved = await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media, requirePrivacy: privacy });
+      const saved = await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media, requirePrivacy: privacy, compact });
+      mark("inbox");
       if (!saved.ok) return saved;
-      return bootstrap(1);
+      return receipt(compact && (await saved.json()).item);
     } finally { void input.cancel(); }
   }
   const input = request.method === "GET" ? Object.fromEntries(url.searchParams) : await readJson(request, 8192);
@@ -171,20 +247,32 @@ export async function miniAppApi(request, env, route) {
       || (week !== undefined && typeof week !== "boolean")) return fail(400);
     return new Response((await personal("miniapp/directory", { kind, id: target, week })).body, { headers: jsonHeaders });
   }
+  if (route === "thumbs") {
+    const { itemId, files } = input;
+    if (!itemIdValid(itemId) || !Array.isArray(files) || !files.length || files.length > 10
+      || files.some(ref => !Number.isInteger(ref?.index) || !attachmentIndexValid(ref.index) || !attachmentKeyValid(ref.key))
+      || new Set(files.map(ref => ref.index)).size !== files.length) return fail(400);
+    const refs = files.map(({ index, key }) => ({ index, key }));
+    const { ids } = await (await personal("miniapp/thumbs", { itemId, files: refs, requirePrivacy: privacy })).json();
+    if (!Array.isArray(ids) || ids.length !== files.length) return fail(502);
+    mark("file");
+    const batch = await thumbnailBatch(env.BOT_TOKEN, ids);
+    mark("telegram");
+    return batch;
+  }
   if (route === "file" || route === "file-link") {
     const { itemId, index, key } = input;
     if (!itemIdValid(itemId) || !attachmentIndexValid(index) || (key !== undefined && !attachmentKeyValid(key))) return fail(400);
     const file = await (await personal("miniapp/file", { itemId, index: Number(index), key })).json();
+    mark("file");
     if (!mediaKey(file.id)) return fail(404);
     if (route === "file-link") return Response.json({
       url: await makeFileLink(url.origin, env.PERSONAL_SHARED_SECRET, id, itemId, index, file.id),
     }, { headers: jsonHeaders });
     if (proof && proof.attachment !== await attachmentFingerprint(file.id)) return fail(404);
-    const { result } = await telegram(env.BOT_TOKEN, "getFile", new URLSearchParams({ file_id: file.id }));
-    const path = result?.file_path;
-    if (typeof path !== "string" || !/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/u.test(path)) return fail(502);
-    const bytes = await fetch("https://api.telegram.org/file/bot" + env.BOT_TOKEN + "/" + path, { redirect: "manual" });
-    if (!bytes.ok) return fail(502);
+    const bytes = await telegramFile(env.BOT_TOKEN, file.id);
+    mark("telegram");
+    if (!bytes?.ok) return fail(502);
     const headers = { "content-type": file.type === "p" ? "image/jpeg" : "application/octet-stream",
       "content-disposition": file.type === "p" ? "inline" : "attachment", "vary": "Authorization",
       "x-content-type-options": "nosniff", "cache-control": "private, max-age=3600" };

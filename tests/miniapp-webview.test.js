@@ -7,6 +7,32 @@ import { transform } from "esbuild";
 const app = new URL("../miniapp/app/", import.meta.url);
 const bootSource = await readFile(new URL("boot-guard.js", app), "utf8");
 
+test("launch starts one signed bootstrap before screens, never for policy or expired sessions", async () => {
+  const html = await readFile(new URL("index.html", app), "utf8");
+  assert.match(html, /telegram-web-app\.js[\s\S]*type="module" src="\.\/start\.js"[\s\S]*type="module" src="\.\/app\.js"/u);
+  const script = (await readFile(new URL("start.js", app), "utf8")).replace(/^import .*$/gmu, "").replaceAll("export ", "");
+  const launch = (search, initData) => {
+    const calls = [];
+    const take = runInNewContext(script + "\ntakeLaunch", {
+      state: { lang: "ru" }, initData, location: { search }, URLSearchParams, performance, AbortSignal,
+      async fetch(url, options) {
+        calls.push([url, options.headers.authorization]);
+        return Response.json({ status: "ready" });
+      },
+    });
+    return { calls, take };
+  };
+  const fresh = "auth_date=" + Math.floor(Date.now()/1000);
+  for (const skip of [launch("?policy=1", fresh), launch("", ""), launch("", "auth_date=1")]) {
+    assert.equal(skip.calls.length, 0);
+    assert.equal(skip.take(), null);
+  }
+  const open = launch("", fresh);
+  assert.deepEqual(open.calls, [["./api/bootstrap?v=1&lang=ru", "tma " + fresh]]);
+  assert.equal((await open.take()).status, "ready");
+  assert.equal(open.take(), null);
+});
+
 function bootFixture(alreadyStarted = false) {
   const handlers = {}, timers = [];
   let inserted, reloads = 0;
@@ -115,7 +141,7 @@ test("first-party UI avoids newer WebView APIs and moves the glider with --i", a
     const [current, webView] = await Promise.all(["esnext", ["es2021", "chrome87"]].map(target =>
       transform(source, { loader: "js", target, supported, sourcefile: file })));
     assert.ok(current.code === webView.code, `WebView 87 requires transforming ${file}`);
-    if (file !== "app.js") assert.doesNotMatch(source, /AbortSignal\.timeout/u, file);
+    if (file !== "start.js") assert.doesNotMatch(source, /AbortSignal\.timeout/u, file);
     else assert.match(source, /typeof AbortSignal\.timeout === "function" \? null : new AbortController\(\)/u);
   }
   const css = await readFile(new URL("app.css", app), "utf8");

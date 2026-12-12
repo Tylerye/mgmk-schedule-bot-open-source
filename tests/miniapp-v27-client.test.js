@@ -23,6 +23,9 @@ test("index.html preloads every static module of the app", async () => {
   const preloaded = new Set([...html.matchAll(/<link rel="modulepreload" href="\.\/([^"]+)">/gu)].map(match => match[1]));
   const modules = await staticImports("app.js");
   modules.delete("app.js");
+  // The launch module is loaded directly by a script tag before app.js.
+  assert.ok(html.includes('type="module" src="./start.js"'));
+  modules.delete("start.js");
   assert.deepEqual([...preloaded].sort(), [...modules].sort());
 });
 
@@ -63,6 +66,8 @@ test("each fresh homework list removes deleted photos without overlapping cache 
   const blob = new Blob(["photo"], { type: "image/jpeg" });
   await pruneDevicePhotos(snapshot(photo("first"), photo("second")));
   await keepPhoto("first", blob);
+  await keepPhoto("thumb:first", blob);
+  assert.ok(await devicePhoto("thumb:first"));
   await keepPhoto("second", blob);
   assert.ok(await devicePhoto("first"));
 
@@ -73,6 +78,7 @@ test("each fresh homework list removes deleted photos without overlapping cache 
   resumeListing.resolve();
   await Promise.all([afterDelete, nextSnapshot, lateDownload]);
   assert.equal(await devicePhoto("first"), null);
+  assert.equal(await devicePhoto("thumb:first"), null);
   assert.ok(await devicePhoto("second"));
   assert.equal(entries.size, 1);
   assert.equal(enumerations, 3);

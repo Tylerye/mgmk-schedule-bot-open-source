@@ -1,7 +1,7 @@
 import { state, atLeast, findTask, photosOf, haptic, webApp, words } from "./model.js";
 import { make, button, confirmAction, icon } from "./ui.js";
 import { modalLayer, overlay } from "./nav.js";
-import { accept, act, api, fail, refreshAttachmentConflict, render, requestId, say, settled } from "./app.js";
+import { accept, act, api, fail, refreshAttachmentConflict, render, requestId, say, settled, syncAttachments, timing } from "./app.js";
 import { devicePhoto, dropDevicePhoto, keepPhoto } from "./device-photos.js";
 
 export function pickFiles(kind, multiple, onPick) {
@@ -12,7 +12,7 @@ export function pickFiles(kind, multiple, onPick) {
   input.addEventListener("change", () => onPick([...input.files]));
   input.click();
 }
-// One request and one object URL per photo, shared by tiles and the viewer.
+// The viewer may reuse a full photo, never a thumbnail.
 const photoUrls = new Map();
 // Background previews start one at a time, at most eight in a rolling minute.
 // A viewer can start a queued photo immediately or use a download in progress.
@@ -29,7 +29,70 @@ async function previewSlot(isQueued) {
   }
 }
 const memoryPhotoKey = (item, file) => file.key ?? item.id + ":" + file.index;
-function photoUrl(item, index, wanted = false) {
+const thumbKey = file => "thumb:" + file.key;
+async function unpackThumbs(blob, count) {
+  // One big-endian uint32 length per requested photo, then consecutive JPEGs.
+  let offset = count * 4;
+  if (blob.size < offset || blob.size > offset + count * 48 * 1024) return [];
+  const lengths = new DataView(await blob.slice(0, offset).arrayBuffer()), result = [];
+  for (let i = 0; i < count; i++) {
+    const length = lengths.getUint32(i * 4);
+    if (length > 48 * 1024 || offset + length > blob.size) return [];
+    result.push(length ? blob.slice(offset, offset + length, "image/jpeg") : null);
+    offset += length;
+  }
+  return offset === blob.size ? result : [];
+}
+
+async function loadThumbs(item, entries) {
+  await Promise.all(entries.map(async e => {
+    const local = await devicePhoto(e.file.key) ?? await devicePhoto(e.key);
+    if (local) { e.cached = true; e.finish(local); }
+  }));
+  const pending = () => entries.filter(e => !e.cached && e.active());
+  if (!pending().length) return;
+  previewQueue = previewQueue.then(async () => {
+    await previewSlot(() => pending().length > 0);
+    const missing = pending();
+    if (!missing.length) return;
+    const files = missing.map(({ file }) => ({ index: file.index, key: file.key }));
+    previewStarts.push(Date.now());
+    const data = await api("thumbs", { itemId: String(item.id), files }, { blob: true, timeout: 15000 });
+    const blobs = await unpackThumbs(data, files.length);
+    missing.forEach((entry, i) => {
+      if (blobs[i] && entry.active()) void keepPhoto(entry.key, blobs[i]);
+      entry.finish(blobs[i]);
+    });
+  }).catch(error => {
+    if (error?.status === 429) quietUntil = Date.now() + 30000;
+    for (const entry of pending()) entry.finish(null);
+  });
+}
+
+function previewUrl(item, first) {
+  const known = photoUrls.get(thumbKey(first));
+  if (known) return known.promise;
+  const entries = [];
+  for (const file of [first, ...photosOf(item)]) {
+    if (!file.thumb || !file.key || photoUrls.has(file.key) || photoUrls.has(thumbKey(file))) continue;
+    const key = thumbKey(file);
+    const entry = { item: item.id, file, key, active: () => photoUrls.get(key) === entry };
+    entry.promise = new Promise(resolve => { entry.finish = resolve; }).then(blob => {
+      if (!entry.active()) return null;
+      if (blob) return URL.createObjectURL(blob);
+      photoUrls.delete(key);
+      return photoUrl(item, file.index, false, true);
+    });
+    entry.cancel = () => entry.finish(null);
+    photoUrls.set(key, entry);
+    entries.push(entry);
+    if (entries.length === 10) break;
+  }
+  void loadThumbs(item, entries).catch(() => entries.forEach(entry => entry.finish(null)));
+  return entries[0].promise;
+}
+
+function photoUrl(item, index, wanted = false, fullOnly = false) {
   const file = (item.media ?? []).find(entry => entry.index === index);
   if (!file) return Promise.resolve(null);
   const key = memoryPhotoKey(item, file);
@@ -39,6 +102,7 @@ function photoUrl(item, index, wanted = false) {
     return known.promise;
   }
   const entry = { item: item.id, wanted, queued: false };
+  if (!wanted && !fullOnly && file.thumb && file.key) return previewUrl(item, file);
   let resolvePhoto, rejectPhoto;
   const pending = new Promise((resolve, reject) => { resolvePhoto = resolve; rejectPhoto = reject; });
   const active = () => photoUrls.get(key) === entry;
@@ -101,7 +165,8 @@ function releasePhoto(key, entry) {
 // Keys stay the same when other attachments are removed, so photos already
 // on screen are kept and only those gone from the list are released.
 export function prunePhotos(homework) {
-  const keys = new Set((homework ?? []).flatMap(item => photosOf(item).map(file => memoryPhotoKey(item, file))));
+  const keys = new Set((homework ?? []).flatMap(item => photosOf(item).flatMap(file =>
+    file.thumb ? [memoryPhotoKey(item, file), thumbKey(file)] : [memoryPhotoKey(item, file)])));
   for (const [key, entry] of photoUrls) if (!keys.has(key)) releasePhoto(key, entry);
 }
 
@@ -115,9 +180,12 @@ export function healPhoto(item, index, wanted = false) {
   const key = memoryPhotoKey(item, file);
   if (healed.has(key)) return Promise.resolve(null);
   healed.add(key);
-  const known = photoUrls.get(key);
-  if (known) releasePhoto(key, known);
-  return (file.key ? dropDevicePhoto(file.key) : Promise.resolve()).then(() => photoUrl(item, index, wanted));
+  for (const retryKey of [key, thumbKey(file)]) {
+    const known = photoUrls.get(retryKey);
+    if (known) releasePhoto(retryKey, known);
+  }
+  return (file.key ? Promise.all([dropDevicePhoto(file.key), dropDevicePhoto(thumbKey(file))]) : Promise.resolve())
+    .then(() => photoUrl(item, index, wanted, true));
 }
 // Never leave the browser's broken-image mark: retry once, then an empty tile.
 function whenBroken(image, tile, heal) {
@@ -163,7 +231,7 @@ export function attachments(item) {
     const number = make("span", String(position + 1), "thumb-number");
     open.append(number);
     whenBroken(image, tile, () => healPhoto(item, file.index));
-    // Previews queue up one by one (see download): each shows as it arrives.
+    // The full-size viewer stays independent of a pending batch.
     photoUrl(item, file.index).then(url => { if (url) { image.src = url; number.remove(); } })
       .catch(() => tile.classList.add("broken"));
     grid.append(tile);
@@ -243,8 +311,9 @@ async function previewFile(item, file) {
   }
 }
 
-// Long side ~2000 px, JPEG 0.85: phone photos shrink 5-10x before upload.
+// Keep the long side at 2000 px for small print and subscripts.
 async function compress(file) {
+  const start = performance.now();
   try {
     const bitmap = await createImageBitmap(file);
     const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
@@ -253,10 +322,11 @@ async function compress(file) {
     canvas.height = Math.round(bitmap.height * scale);
     canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     bitmap.close?.();
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.75));
     if (!blob) return file;
     return new File([blob], (file.name.replace(/\.[^.]+$/u, "") || "photo") + ".jpg", { type: "image/jpeg" });
   } catch { return file; }
+  finally { timing("compress", start); }
 }
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -265,7 +335,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 // finish even after its slot expires, so keep that same ID until the deadline.
 const retryUpload = error => error?.status === undefined || error.status === 429 || error.status === 503
   || (error.status === 409 && error.reason === "upload_busy");
-async function sendFile(item, file, waiting) {
+async function sendFile(item, file, waiting, compact) {
   const deadline = Date.now() + 200000;
   const id = requestId();
   for (let attempt = 0; ; attempt++) {
@@ -273,7 +343,7 @@ async function sendFile(item, file, waiting) {
     form.set("itemId", String(item.id));
     form.set("requestId", id);
     form.set("file", file, file.name);
-    try { return await api("media", null, { form, timeout: Math.min(90000, deadline - Date.now()) }); }
+    try { return await api("media", null, { form, compact, timeout: Math.min(90000, deadline - Date.now()) }); }
     catch (error) {
       const status = error?.status;
       const delay = status === 429 ? 30000 : [3000, 8000, 15000, 30000][Math.min(attempt, 3)];
@@ -320,9 +390,14 @@ export async function uploadAll(item, entries) {
         if (state.pending?.retrying) return;
         state.pending = { ...state.pending, retrying: true };
         render();
-      });
+      }, index + 1 < queue.length);
       prepare(index + 3);
-      accept(await upload);
+      const result = await upload;
+      if (result.status === "media") {
+        if (result.item.id !== item.id || !state.data.homework.some(task => task.id === item.id)) throw new Error("stale");
+        accept({ ...state.data, homework: state.data.homework.map(task => task.id === item.id
+          ? { ...task, media: result.item.media } : task) });
+      } else accept(result);
       sent++;
       if (entry.kind === "p") seedPhoto(photosOf(findTask(item.id)).find(sent => !known.has(sent.key))?.key, file);
     }
@@ -336,6 +411,9 @@ export async function uploadAll(item, entries) {
     fail(error, { conflict });
     if (retryUpload(error) || error?.status === 502) state.flash = text.uploadUncertain;
     if (sent) state.flash = text.uploadPartial(sent, queue.length) + state.flash;
+    state.pending = { action: true };
+    render();
+    await syncAttachments(null, true);
   } finally {
     state.pending = null;
     render();

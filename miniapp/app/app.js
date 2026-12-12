@@ -9,7 +9,10 @@ import { button, Card, icon, LargeTitle, make, Screen } from "./ui.js";
 import { legalWords } from "./legal.js";
 import { forgetPhotos, prunePhotos } from "./media.js";
 import { forgetDevicePhotos, pruneDevicePhotos } from "./device-photos.js";
+import { api, takeLaunch, timing, validAge } from "./start.js";
+export { api, timing };
 
+const jsStart = performance.now();
 function applyScheme() {
   const scheme = webApp?.colorScheme;
   if (scheme === "light" || scheme === "dark") {
@@ -35,25 +38,6 @@ const policyOnly = page.get("policy") === "1";
 let openIdeasOnBootstrap = !policyOnly && page.get("open") === "ideas";
 let openIdeasAfterRender = false;
 export const requestId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
-const authorization = () => "tma " + initData;
-
-export async function api(route, body, { form, blob, timeout = form ? 90000 : blob ? 45000 : 12000 } = {}) {
-  const controller = typeof AbortSignal.timeout === "function" ? null : new AbortController();
-  const timer = controller && setTimeout(() => controller.abort(), timeout);
-  try {
-    const response = await fetch("./api/" + route + (route === "bootstrap" ? "?v=1&lang=" + state.lang : ""), { method: "POST", cache: "no-store",
-      headers: form ? { authorization: authorization() } : { authorization: authorization(), "content-type": "application/json" },
-      body: form ?? JSON.stringify(body ?? {}), signal: controller?.signal ?? AbortSignal.timeout(timeout) });
-    if (!response.ok) {
-      const error = Object.assign(new Error("api"), { status: response.status });
-      if (route === "media" && response.status === 409)
-        error.reason = (await response.json().catch(() => null))?.reason;
-      throw error;
-    }
-    return await (blob ? response.blob() : response.json());
-  } finally { if (controller) clearTimeout(timer); }
-}
-
 export function accept(result) {
   if (result?.status !== "ready") throw Object.assign(new Error("status"), { result });
   if (state.data?.group.id !== result.group.id || state.lang !== result.lang) clearDirectory();
@@ -149,10 +133,10 @@ export async function eraseAccount() {
   finally { syncing--; render(); }
 }
 export function say(text) { state.flash = text; haptic("error"); render(); }
-export async function refreshAttachmentConflict(onRefresh) {
+export async function syncAttachments(onRefresh, mediaSync = false) {
   const before = state.data;
   try {
-    const result = await api("bootstrap");
+    const result = await api("bootstrap", null, mediaSync ? { mediaSync, timeout: 5000 } : {});
     if (state.data === before) {
       applyBootstrap(result);
       onRefresh?.();
@@ -162,6 +146,9 @@ export async function refreshAttachmentConflict(onRefresh) {
       state.data = null; discardCache(); notice = "test";
     }
   }
+}
+export async function refreshAttachmentConflict(onRefresh) {
+  await syncAttachments(onRefresh);
   say(words().retry);
 }
 export function fail(error, { badRequest = words().failed, conflict = words().retry } = {}) {
@@ -239,8 +226,6 @@ const cacheName = "mgmk.app.v2", cacheDays = 14;
 const bytes = new TextEncoder();
 const base64 = value => btoa(Array.from(new Uint8Array(value), byte => String.fromCharCode(byte)).join(""));
 const decode64 = value => Uint8Array.from(atob(value), letter => letter.charCodeAt(0));
-const authDate = Number(new URLSearchParams(initData).get("auth_date")) * 1000;
-const validAge = () => Number.isFinite(authDate) && Date.now() >= authDate - 300000 && Date.now() <= authDate + 86400000;
 const viewer = String(webApp?.initDataUnsafe?.user?.id ?? "");
 const bound = () => ({ additionalData: bytes.encode("mgmk-v2:" + viewer) });
 function keyStore(run) {
@@ -339,12 +324,20 @@ async function refresh(quiet = false, rollover = false) {
   const before = state.data;
   const requestedDate = today();
   if (!quiet) { foreground = true; notice = before ? null : "loading"; render(); }
+  const launch = takeLaunch();
   try {
-    const result = await api("bootstrap");
+    const result = await (launch ?? api("bootstrap"));
+    if (launch) {
+      const html = performance.getEntriesByType?.("navigation")[0]?.responseStart || 0;
+      timing("html", 0, html);
+      timing("js", html, jsStart);
+    }
     if (state.data !== before || state.pending || syncing || (quiet && (hasOverlay() || document.activeElement?.matches("textarea,input")))) return;
+    const received = performance.now();
     applyBootstrap(result);
     bootDate = /^\d{4}-\d{2}-\d{2}T/u.test(result.now ?? "") ? result.now.slice(0,10) : requestedDate;
     dateRefreshPending = today() !== bootDate;
+    if (launch) requestAnimationFrame(() => timing("render", received));
   } catch (error) {
     if (state.data !== before || state.pending || syncing) return;
     if ([403,404].includes(error.status)) { state.data = null; discardCache(); notice = "test"; }

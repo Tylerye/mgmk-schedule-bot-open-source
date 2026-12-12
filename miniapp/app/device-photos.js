@@ -36,7 +36,8 @@ export function forgetDevicePhotos() {
 
 export function pruneDevicePhotos(homework) {
   activeUrls = new Set(homework.flatMap(item => (item.media ?? [])
-    .filter(file => file.type === "photo" && file.key).map(file => deviceUrl(file.key).url)));
+    .filter(file => file.type === "photo" && file.key)
+    .flatMap(file => [deviceUrl(file.key).url, deviceUrl("thumb:" + file.key).url])));
   return updateCache(async () => {
     const cache = await caches.open(photoStore);
     for (const request of await cache.keys()) {

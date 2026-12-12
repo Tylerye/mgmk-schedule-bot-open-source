@@ -23,7 +23,8 @@ export function validHomeworkMedia({ media, mediaGroup, caption }) {
   return media && typeof media === "object" && (media.t === "p" || media.t === "d")
     && mediaKey(media.id) && mediaKey(media.u)
     && (media.n === undefined || (media.t === "d" && typeof media.n === "string" && media.n.length <= 60))
-    && Object.keys(media).every(key => ["t", "id", "u", "n"].includes(key))
+    && (media.s === undefined || (media.t === "p" && mediaKey(media.s) && media.s !== media.id))
+    && Object.keys(media).every(key => ["t", "id", "u", "n", "s"].includes(key))
     && (mediaGroup === undefined || mediaGroupKey(mediaGroup))
     && typeof caption === "string" && caption.length <= 1000;
 }
@@ -35,9 +36,14 @@ export function collectHomeworkMedia(message) {
   const document = message.document;
   const file = photo ?? document;
   if (!file) return null;
+  const side = size => Math.max(size.width, size.height);
+  const small = photo && message.photo.filter(size => mediaKey(size?.file_id) && size.file_id !== photo.file_id
+    && Number.isFinite(side(size)) && side(size) >= 200)
+    .sort((a,b) => Math.abs(side(a) - 320) - Math.abs(side(b) - 320))[0];
   const name = !photo && typeof document.file_name === "string" ? document.file_name.slice(0, 60) : undefined;
   const result = {
-    media: { t: photo ? "p" : "d", id: file.file_id, u: file.file_unique_id, ...(name ? { n: name } : {}) },
+    media: { t: photo ? "p" : "d", id: file.file_id, u: file.file_unique_id,
+      ...(small && { s: small.file_id }), ...(name ? { n: name } : {}) },
     ...(message.media_group_id !== undefined ? { mediaGroup: message.media_group_id } : {}),
     caption: typeof message.caption === "string" ? message.caption.trim().slice(0, 1000) : "",
   };
