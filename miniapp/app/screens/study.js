@@ -39,6 +39,7 @@ function TaskRow(item) {
   }
   const link = button(null, "task-open", () => openTask(item.id)), main = make("span", null, "task-main");
   main.append(make("b", item.subject), make("small", item.text));
+  if (item.uncertainDate) main.append(make("small", state.data.lang === "en" ? "Check date in PDF" : "Сверь дату с PDF"));
   link.append(main);
   row.append(link);
   if (item.media?.length) {
@@ -50,11 +51,20 @@ function TaskRow(item) {
   link.append(icon("chevron", "icon row-chevron"));
   return row;
 }
+function homeworkWarning(parent) {
+  const { truncated, homework, homeworkTotal, lang } = state.data;
+  if (!truncated || homework.length >= homeworkTotal) return;
+  parent.append(Banner(lang === "en"
+    ? "Showing " + homework.length + " of " + homeworkTotal + ". Open My homework in the bot chat for the full list"
+    : "Показано " + homework.length + " из " + homeworkTotal + ". Весь список — в разделе «Мое ДЗ» в чате с ботом"));
+}
+
 export function study(parent) {
   const w = words(), tasks = state.data.homework, date = today();
   const add = state.data.settings ? button(null, "pill-button", () => editTask()) : null;
   add?.append(icon("plus"), make("span", w.record));
   parent.append(LargeTitle(w.study, add));
+  homeworkWarning(parent);
   const content = make("div", null, "task-groups"), chips = make("div");
   const isLate = item => !item.done && item.date && item.date < date;
   function paint() {
@@ -80,6 +90,7 @@ export function openHomeworkDay(date) {
     const backButton = button(null, "back", back);
     backButton.append(icon("back"), make("span", w.back));
     parent.append(backButton, LargeTitle(w.homework, null, longDate(date)));
+    homeworkWarning(parent);
     const tasks = state.data.homework.filter(item => item.date === date);
     if (!tasks.length) parent.append(EmptyState(w.emptyHomework));
     else parent.append(Card(...tasks.map(TaskRow)));
@@ -92,7 +103,7 @@ export function openTask(id) {
     backButton.append(icon("back"), make("span", w.back));
     parent.append(backButton);
     if (!item) { parent.append(EmptyState(w.emptyHomework)); return; }
-    parent.append(LargeTitle(item.subject, null, item.date ? dateLabel(item.date) + (item.preliminary ? " · " + w.plan : "") : w.noDeadline),
+    parent.append(LargeTitle(item.subject, null, item.date ? dateLabel(item.date) + (item.uncertainDate ? (state.data.lang === "en" ? " · check PDF" : " · сверь с PDF") : item.preliminary ? " · " + w.plan : "") : w.noDeadline),
       Card(make("p", item.text, "task-text")));
     if (!state.data.settings) return;
     const actions = make("div", null, "actions");

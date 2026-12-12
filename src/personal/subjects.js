@@ -66,9 +66,9 @@ function subjectClass(name) {
 
 export const subjectKey = name => subjectClass(name).key;
 
+const small = new Set(["и", "в", "во", "на", "с", "со", "по", "для", "к", "о", "об", "у", "за", "из", "от", "до"]);
 const displayCaps = name => /\p{Lu}/u.test(name) && name === name.toUpperCase()
-  ? name.toLowerCase().replace(/\p{L}+/gu, word => word.length <= 4 ? word.toUpperCase() : word)
-    .replace(/^\p{L}/u, letter => letter.toUpperCase())
+  ? name.toLowerCase().replace(/\p{L}+/gu, word => (word.length <= 3 || word === "сапр") && !small.has(word) ? word.toUpperCase() : word).replace(/^\p{L}/u, letter => letter.toUpperCase())
   : name;
 const fit = (label, length) => label.length <= length ? label : label.slice(0, length - 1).trimEnd() + "…";
 

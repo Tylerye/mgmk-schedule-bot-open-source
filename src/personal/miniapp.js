@@ -53,6 +53,8 @@ function boundedJson(result, today, neighborStart) {
   const fits = json => utf8.encode(json).byteLength <= maxBytes;
   let json = encode();
   if (fits(json)) return json;
+  result.homeworkTotal = result.homework.length;
+  result.truncated = true;
   result.homework = result.homework.filter(item => !item.done);
   json = encode();
   if (fits(json)) return json;
@@ -144,6 +146,7 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false,
   const projected = projectHomework(normalized, user, calendar).items;
   const homework = (await Promise.all(projected.map(async item => ({
     subject: short(subjectDisplay(item.subject).label), date: item.date ?? null, preliminary: Boolean(item.preliminary),
+    ...(item.uncertainDate && { uncertainDate: true }),
     id: item.id, text: short(item.text, 2000) ?? "", done: Boolean(item.done),
     ...(v1 && { dates: datesFor(subjectKey(item.subject)) }),
     media: v1 ? await appMedia(item) : mediaCounts(item.media),

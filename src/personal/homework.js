@@ -27,10 +27,28 @@ export async function homeworkTimetable(store, group, now, from) {
 export function homeworkCalendar({ schedules, plan, publishedDates }, today, rangeEnd) {
   const published = new Map(schedules.map(schedule => [schedule.date, schedule]));
   for (const date of publishedDates) if (!published.has(date)) published.set(date, null);
-  return { today, rangeEnd, plan, published };
+  // Only a unique practice in this group's active plan can identify a generic PDF row.
+  const practices = new Map();
+  if (plan?.days && plan.effectiveFrom <= today) for (const day of Object.values(plan.days)) {
+    for (const [, entry] of day.lessons ?? []) {
+      const name = entry.split("/")[0].trim();
+      if (/^(?:УП|учебная практика)(?:\s|$)/iu.test(name)) practices.set(subjectKey(name), name);
+    }
+  }
+  const practice = practices.size === 1 ? practices.values().next().value : null;
+  if (practice) for (const [date, schedule] of published) {
+    if (date < plan.effectiveFrom || !subjectsOf(schedule).some(name => subjectKey(name) === genericPractice)) continue;
+    const project = lesson => !lesson.variants ? lesson : { ...lesson, variants: lesson.variants.map(v =>
+      ({ ...v, subject: practiceName(v.subject, practice) })) };
+    published.set(date, { ...schedule, lessons: schedule.lessons.map(project), timeline: schedule.timeline?.map(project) });
+  }
+  return { today, rangeEnd, plan, published, practice };
 }
 
 const daySchedule = ({ published, plan }, date) => published.has(date) ? published.get(date) : plannedDay(plan, date);
+const unknownDay = day => day?.degraded && !day.lessons?.length;
+const genericPractice = subjectKey("Учебная практика");
+const practiceName = (name, practice) => practice && subjectKey(name) === genericPractice ? practice : name;
 const hasSubject = (schedule, key) => subjectsOf(schedule).some(name => subjectKey(name) === key);
 // A class that has already started is not offered as a due date: homework is
 // written during the class and is meant for the next one. Forecasts saved
@@ -55,7 +73,10 @@ export function earliestHomework(items, group, now) {
 // it. Older dated entries keep their original date as an anchor.
 function resolveHomework(item, timetable) {
   if (item.done) return item;
+  if (timetable.practice && subjectKey(item.subject) === genericPractice)
+    item = { ...item, subject: timetable.practice };
   const { today, rangeEnd, published } = timetable;
+  if (unknownDay(published.get(item.date))) return { ...item, uncertainDate: true };
   const anchor = earliestDate(item);
   if (anchor < addDays(today, -28) || anchor > rangeEnd) return item;
   const key = subjectKey(item.subject);
@@ -113,11 +134,15 @@ export function normalizeHomework(state, user, timetable, now) {
   return { ...state, items };
 }
 
-export function listSubjects({ today, plan, published }) {
+export function listSubjects({ today, plan, published, practice }) {
   const names = new Map();
   const add = name => {
     if (!name || serviceSubject(name)) return;
-    const choice = subjectChoice(name);
+    const choice = subjectChoice(practiceName(name, practice));
+    if (practice && choice.key === subjectKey(practice)) {
+      const original = subjectChoice("Учебная практика");
+      for (const alias of [original.key, ...original.legacy]) choice.legacy.add(alias);
+    }
     const previous = names.get(choice.key);
     if (!previous) names.set(choice.key, choice);
     else for (const key of choice.legacy) previous.legacy.add(key);
@@ -132,7 +157,8 @@ export function listSubjects({ today, plan, published }) {
 }
 
 export const homeworkDateChoices = 4;
-export function homeworkDates({ today, rangeEnd, plan, published }, key, now) {
+export function homeworkDates({ today, rangeEnd, plan, published, practice }, key, now) {
+  if (practice && key === genericPractice) key = subjectKey(practice);
   const time = timeInTimezone(now, zone), matches = [];
   for (let date = today; date <= rangeEnd && matches.length < homeworkDateChoices; date = addDays(date, 1)) {
     const schedule = daySchedule({ published, plan }, date);
@@ -160,8 +186,10 @@ export async function readCardHomework(store, user, now, through) {
   const state = await readHomework(store, user.user_id);
   // Same-day items are already checked against the card's published schedule.
   const earliest = earliestHomework(state.items, user.group_id, now);
-  if (!earliest || earliest > through || (earliest === through && !state.items.some(item => !item.done && item.group === user.group_id && item.relative?.from === through))) return state;
-  return projectHomework(state, user, await homeworkTimetable(store, user.group_id, now, earliest));
+  if (!earliest || earliest > through || (earliest === through && !state.items.some(item => !item.done
+    && item.group === user.group_id && (item.relative?.from === through || /^(?:УП |учеб)/iu.test(item.subject))))) return state;
+  const calendar = await homeworkTimetable(store, user.group_id, now, earliest);
+  return { ...projectHomework(state, user, calendar), practice: calendar.practice };
 }
 
 export async function affectedHomeworkCards(store, user, now, sourceDate, oldSchedule, cards) {
@@ -188,16 +216,17 @@ export async function affectedHomeworkCards(store, user, now, sourceDate, oldSch
 export const discardHomeworkDraft = id => ["UPDATE settings SET value=json_set(value,'$.draft',NULL) "
   + "WHERE key=? AND json_type(value,'$.draft')='object'", homeworkKey(id)];
 
-export function orderedHomework(items, schedule, group, date, includeUnnumbered = false) {
+export function orderedHomework(items, schedule, group, date, includeUnnumbered = false, practice = null) {
   const due = items.filter(item => !item.done && item.group === group && item.date === date);
   if (!due.length) return [];
+  if (unknownDay(schedule)) return due.map(item => ({ item: { ...item, uncertainDate: true } }));
   const lessonNumbers = new Map();
   for (const lesson of schedule?.lessons ?? []) for (const { subject } of lesson.variants) {
-    const key = subjectKey(subject);
+    const key = subjectKey(practiceName(subject, practice));
     lessonNumbers.set(key, Math.min(lesson.number, lessonNumbers.get(key) ?? Infinity));
   }
   return due.map(item => ({ item, number: lessonNumbers.get(subjectKey(item.subject)) }))
-    .filter(task => includeUnnumbered || task.number !== undefined)
+    .filter(task => includeUnnumbered || task.item.uncertainDate || task.number !== undefined)
     .sort((a, b) => (a.number ?? 99) - (b.number ?? 99) || a.item.id - b.item.id);
 }
 
@@ -211,7 +240,7 @@ export function homeworkBlock({ item, number }, en, preview = false, attachmentI
   const excerpt = preview && text.length > 160 ? short(text, 160) + "…" : text;
   const subject = escapeHtml(subjectDisplay(item.subject).label);
   const title = number ? lessonHeading({ number }, en, subject + ":") : "<b>" + subject + ":</b>";
-  return [title, excerpt && escapeHtml(excerpt), attachmentLine(item.media, en, attachmentIcon)].filter(Boolean).join("\n");
+  return [title, item.uncertainDate && (en ? "Check the date in the PDF" : "Сверь дату с PDF"), excerpt && escapeHtml(excerpt), attachmentLine(item.media, en, attachmentIcon)].filter(Boolean).join("\n");
 }
 
 function homeworkHeading(en, branded) {
@@ -267,7 +296,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   const refresh = date => { if (date && date >= dateInTimezone(now, zone)) refreshDates?.add(date); };
   const expired = () => app ? { invalid: true } : screen(tr("Этот шаг устарел\nОткрой «Мое ДЗ» и попробуй еще раз", "Open My homework and try again"));
   const dateLabel = date => date ? personalDateLabel({ date }, user) : tr("Дата пока неизвестна", "Date pending");
-  const targetLabel = item => dateLabel(item.date) + (item.date && item.preliminary ? tr(" (по плану)", " (planned)") : "");
+  const targetLabel = item => dateLabel(item.date) + (item.uncertainDate ? tr(" · сверь с PDF", " · check PDF") : item.date && item.preliminary ? tr(" (по плану)", " (planned)") : "");
   const compactDate = date => date.slice(8) + "." + date.slice(5, 7);
   const weekdays = en ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] : ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
   const dueFields = (selected, matches) => ({
@@ -315,7 +344,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
 
   if (app && action === "add") {
     const calendar = await timetable();
-    const subject = listSubjects(calendar).find(item => item.key === update.subject || item.label === update.subject);
+    const subject = listSubjects(calendar).find(item => item.key === update.subject || item.legacy.has(update.subject) || item.label === update.subject);
     if (!subject || items.length >= limit) return { invalid: true };
     const dates = homeworkDates(calendar, subject.key, now);
     const selected = dates.find(day => day.date === update.date);
@@ -366,7 +395,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const shown = all.slice(page * pageSize, (page + 1) * pageSize);
     const number = index => page * pageSize + index + 1;
     const rows = shown.map((item, i) => [itemButton(number(i) + ". " + subjectDisplay(item.subject).short
-      + (item.done ? " ✓" : "") + (item.date ? " · " + compactDate(item.date) : ""),
+      + (item.uncertainDate ? tr(" · сверь с PDF", " · check PDF") : "") + (item.done ? " ✓" : "") + (item.date ? " · " + compactDate(item.date) : ""),
       "hw:show:" + item.id, item.media?.length ? { icon: "attachment" } : { plain: true })]);
     if (all.length > pageSize) rows.push(buttons(all.length, page, "hw:list:"));
     if (user.group_id) rows.push([itemButton(tr("Записать ДЗ", "Add homework"), "hw:pick:0", { icon: "table" })]);
@@ -562,7 +591,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
 
 export function homeworkOnCard(rendered, schedule, user, state, branded) {
   if (!state?.items.length) return rendered;
-  const tasks = orderedHomework(state.items, schedule, user.group_id, schedule.date);
+  const tasks = orderedHomework(state.items, schedule, user.group_id, schedule.date, false, state.practice);
   if (!tasks.length) return rendered;
   const en = user.language === "en";
   const parts = [...rendered.parts];

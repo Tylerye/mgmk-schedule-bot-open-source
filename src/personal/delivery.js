@@ -789,9 +789,12 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
   const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))");
   const failed = await store.first("SELECT COUNT(*) count FROM jobs WHERE status='failed'");
   const source = await store.setting("source-error", null);
-  const degraded = showUpdateRating ? await store.all(
-    "SELECT group_id FROM snapshots WHERE dataset_id=(SELECT dataset_id FROM active_versions WHERE date>=? ORDER BY date LIMIT 1) "
-    + "AND json_type(payload,'$.degraded')='object' ORDER BY group_id", dateInTimezone(now, "Europe/Minsk")) : [];
+  const today = dateInTimezone(now, "Europe/Minsk");
+  const dates = showUpdateRating ? await store.all(
+    "SELECT a.date,(SELECT group_concat(group_id, ', ') FROM snapshots WHERE dataset_id=a.dataset_id "
+    + "AND json_type(payload,'$.degraded')='object') bad FROM active_versions a "
+    + "WHERE a.date=? OR a.date=(SELECT min(date) FROM active_versions WHERE date>?) ORDER BY a.date", today, today) : [];
+  const summary = (label, row) => label + (row ? " " + row.date + " · " + (row.bad ? "сверить с PDF: " + row.bad : "ок") : " · PDF нет");
   const budget = await store.first("SELECT * FROM budgets WHERE day=?", now.toISOString().slice(0, 10));
   const policy = backgroundPolicy(now);
   const mode = budget && store.backgroundPaused(budget) ? 'saving' : 'normal';
@@ -810,7 +813,9 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
     `Неясные отправки: ${uncertain.count} (не знаю, дошло ли)`,
     `Ошибки задач: ${failed.count}`,
     `Лимит Telegram (429): ${await store.setting("429", 0)}`,
-    `Парсер PDF: ${source ? "ошибка, оставлена прошлая версия" : "ок"}${degraded.length ? " · сверить с PDF: " + degraded.map(row => row.group_id).join(", ") : ""}`,
+    "Парсер PDF: " + (source ? "ошибка, оставлена прошлая версия" : dates.some(row => row.bad) ? "есть замечания" : "ок"),
+    ...(showUpdateRating ? ["Проверка " + today, summary("Сегодня", dates.find(row => row.date === today)),
+      summary("Следующая дата", dates.find(row => row.date > today))] : []),
     d1,
     `Режим: ${mode === "saving" ? "экономия, фон на паузе" : "обычный"}`,
   ].join("\n") + appUsage;
