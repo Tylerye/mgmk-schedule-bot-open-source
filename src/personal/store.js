@@ -198,14 +198,15 @@ export class PersonalStore {
       + conflict.replace('revision=excluded.revision', 'revision=jobs.revision+1'), id, user.user_id, user.epoch, kind, date, priority, due, JSON.stringify(payload)];
   }
   async enqueue(user, kind, date, options) { return this.batch([this.jobStatement(user, kind, date, options)]); }
-  async lock(id, now, action, { deliveryMode, dueOnly = false, onInbox, admit, inboxWork, clock } = {}) {
+  async lock(id, now, action, { deliveryMode, dueOnly = false, onInbox, admit, inboxWork, clock, ideaJob } = {}) {
     const token = (onInbox ? "delivery:" : "") + crypto.randomUUID();
+    const target = ideaJob ? " AND kind='idea' AND id=?" : "";
     const admission = dueOnly
       ? ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=? AND "
         + noWaitingInbox("users.user_id") + ")", id, now]
       : deliveryMode === undefined ? admit ?? ["1"]
         : ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) AND EXISTS(SELECT 1" + readyJob
-          + deliveryFilter(deliveryMode) + inboxBeforeTail + ")", id, id, now];
+          + target + deliveryFilter(deliveryMode) + inboxBeforeTail + ")", id, id, now, ...(ideaJob ? [ideaJob] : [])];
     // Registration, deletion and inbox keep their original lock, even when
     // the profile is absent or about to disappear. Both claims are atomic.
     const profile = this.userLease && (dueOnly || deliveryMode !== undefined);
@@ -234,7 +235,9 @@ export class PersonalStore {
     } else if (deliveryMode === undefined) row = await this.first(...claim);
     else {
       const [sql, ...args] = selectUser(id);
-      const [locked, user, job] = await this.batch([claim, [sql + guard, ...args, id, token], selectJob(id, now, deliveryMode, token, guard)]);
+      const selected = ideaJob ? ["SELECT *" + readyJob + target + guard, id, now, ideaJob, id, token]
+        : selectJob(id, now, deliveryMode, token, guard);
+      const [locked, user, job] = await this.batch([claim, [sql + guard, ...args, id, token], selected]);
       row = locked.results[0];
       work = { user: decodeUser(user.results[0]), job: job.results[0] };
     }

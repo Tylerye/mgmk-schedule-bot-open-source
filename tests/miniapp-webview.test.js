@@ -221,3 +221,32 @@ test("the early signed request overlaps SDK loading and can be consumed only onc
   assert.equal(window.takeEarlyBootstrap,undefined);
   assert.equal(launch(fresh).window.takeEarlyBootstrap("other","en"),null);
 });
+
+test("a missing versioned module restarts once, never on an ordinary file error or a second boot", async () => {
+  const messages = [], storage = new Map(), timers = [];
+  let reloads = 0, status = 200;
+  function boot() {
+    const window = { addEventListener() {} };
+    runInNewContext(bootSource, {
+      URL, window, navigator: { language: "ru" },
+      location: { href: "https://example.invalid/app/", origin: "https://example.invalid", reload() { reloads++; } },
+      document: { documentElement: { getAttribute: () => "1", lang: "ru" }, getElementById() {},
+        createElement: () => ({ setAttribute() {} }), body: { append: el => messages.push(el.textContent) } },
+      sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+      fetch: async (url, opts) => { assert.equal(opts.method, "HEAD"); return { status }; },
+      setTimeout: (callback, ms) => { if (ms < 20000) timers.push(callback); },
+    });
+    return window.recoverModule;
+  }
+  const recover = boot(), url = "./static/0123456789abcdef0123/pdf-preview.js";
+  assert.equal(await recover(url), false);
+  status = 404;
+  assert.equal(await recover("./api/file"), false);
+  assert.equal(await recover("https://elsewhere.invalid/app/" + url), false);
+  await Promise.all([recover(url), recover(url)]);
+  assert.deepEqual(messages, ["Приложение обновилось"]);
+  for (const run of timers) run();
+  assert.equal(reloads, 1);
+  assert.equal(await boot()(url), false);
+  assert.equal(timers.length, 1);
+});

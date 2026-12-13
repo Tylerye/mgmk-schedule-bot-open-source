@@ -272,6 +272,7 @@ async function downloadFile(item, file) {
     else webApp?.openLink?.(url);
   } catch { say(words().fileInChat); }
 }
+const pdfModuleUrl = new URL("./pdf-preview.js", import.meta.url);
 async function previewFile(item, file) {
   const layer = make("div", null, "viewer"), head = make("div", null, "viewer-top");
   const stage = make("div", null, "file-preview"), tools = make("div", null, "viewer-bottom");
@@ -294,7 +295,12 @@ async function previewFile(item, file) {
     const blob = await api("file", { itemId: String(item.id), index: file.index, key: file.key }, { blob: true });
     if (closed) return;
     if (/\.pdf$/iu.test(file.name)) {
-      const { viewPdf } = await import("./pdf-preview.js");
+      let viewPdf;
+      try { ({ viewPdf } = await import("./pdf-preview.js")); }
+      catch (error) {
+        if (closed || await window.recoverModule?.(pdfModuleUrl)) return;
+        throw error;
+      }
       if (closed) return;
       dispose = await viewPdf(blob, stage, tools, () => closed);
       if (closed) dispose?.();

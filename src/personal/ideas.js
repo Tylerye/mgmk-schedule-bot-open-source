@@ -54,8 +54,22 @@ export const ideaListStatements = userId => [
   [listSql + "i.status='done' ORDER BY i.id DESC LIMIT " + donePage, userId, userId],
 ];
 
-export async function ideasView(store, userId, owner) {
+export async function ideasView(store, userId, owner, action) {
   const [active, done] = await Promise.all(ideaListStatements(userId).map(statement => store.all(...statement)));
+  // Surface a just-posted or moved idea even beyond the ranked page.
+  // Normal list reads keep their original bounds and order.
+  const adding = action?.op === "add";
+  if (adding || (action?.op === "status" && action.status !== "hidden")) {
+    const page = action.status === "done" ? done : active;
+    const index = page.findIndex(row => adding ? row.mine && row.text === action.text : row.id === action.id);
+    if (index > 0) page.unshift(...page.splice(index, 1));
+    if (index < 0 && page.length === (page === done ? donePage : activePage)) {
+      const row = adding
+        ? await store.first(listSql + "i.user_id=? AND i.text=? AND i.status='open'", userId, userId, userId, action.text)
+        : await store.first(listSql + "i.id=? AND i.status=?", userId, userId, action.id, action.status);
+      if (row) page.unshift(row);
+    }
+  }
   const view = row => ({ id: row.id, text: row.text, status: row.status, votes: Math.max(0, row.votes),
     mine: Boolean(row.mine), voted: Boolean(row.voted), ...(row.reply && { reply: row.reply }) });
   return { ok: true, owner, limit: ideaTextLimit, min: ideaMinLength, ...(owner && { replyLimit: ideaReplyLimit }), ideas: [...active, ...done].map(view) };
@@ -63,7 +77,7 @@ export async function ideasView(store, userId, owner) {
 
 // Writes return "ok" or the HTTP status the Mini App understands:
 // 404 the idea is gone, 409 nothing to change, 429 the daily limit.
-export async function changeIdea(store, userId, request, now, owner) {
+export async function changeIdea(store, userId, request, now, owner, queued) {
   if (request.op === "add") {
     const added = await store.run("INSERT INTO ideas(user_id,text,status,votes,created_at) SELECT ?,?,'open',0,? "
       + "WHERE EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) "
@@ -83,12 +97,12 @@ export async function changeIdea(store, userId, request, now, owner) {
       ["UPDATE ideas SET votes=votes+1 WHERE id=? AND changes()>0", request.id],
     ] : [
       ["DELETE FROM idea_votes WHERE idea_id=? AND user_id=? "
-        + "AND EXISTS(SELECT 1 FROM ideas WHERE id=? AND status<>'hidden')", request.id, userId, request.id],
+        + "AND EXISTS(SELECT 1 FROM ideas WHERE id=? AND status IN ('open','planned'))", request.id, userId, request.id],
       ["UPDATE ideas SET votes=max(0,votes-1) WHERE id=? AND changes()>0", request.id],
     ]);
     if (vote.meta?.changes) return "ok";
     const idea = await store.first("SELECT status FROM ideas WHERE id=?", request.id);
-    return !idea || idea.status === "hidden" ? 404 : "ok";
+    return !idea || idea.status === "hidden" ? 404 : idea.status === "done" ? 409 : "ok";
   }
   if (request.op === "remove") {
     const removed = await store.run("UPDATE ideas SET status='hidden' WHERE id=? AND status<>'hidden'"
@@ -96,15 +110,31 @@ export async function changeIdea(store, userId, request, now, owner) {
     request.id, ...(owner ? [] : [userId, userId]));
     return removed.meta?.changes ? "ok" : 404;
   }
-  if (request.op === "status") {
+  if (request.op === "status" || request.op === "reply") {
     if (!owner) return 403;
-    const changed = await store.run("UPDATE ideas SET status=? WHERE id=? AND status<>?", request.status, request.id, request.status);
-    return changed.meta?.changes ? "ok" : 409;
-  }
-  if (request.op === "reply") {
-    if (!owner) return 403;
-    const changed = await store.run("UPDATE ideas SET reply=? WHERE id=?", request.text, request.id);
-    return changed.meta?.changes ? "ok" : 404;
+    const reply = request.op === "reply";
+    const update = reply
+      ? ["UPDATE ideas SET reply=? WHERE id=? AND reply IS NOT ?", request.text, request.id, request.text]
+      : ["UPDATE ideas SET status=? WHERE id=? AND status<>?", request.status, request.id, request.status];
+    // The edit and its outbox entry commit together. Only the current revision
+    // may finish the job. A fresh event key survives job retention and retries.
+    const notify = reply ? Boolean(request.text) : ["planned", "done"].includes(request.status);
+    const [changed, notice] = await store.batch([update, notify ? [
+      "INSERT INTO jobs(id,user_id,epoch,kind,date,priority,due,payload,revision) "
+      + "SELECT u.user_id||':idea:'||i.id,u.user_id,u.epoch,'idea',i.id,4,?,json_object('event',?,'op',?),1 "
+      + "FROM ideas i JOIN users u ON u.user_id=i.user_id WHERE changes()=1 AND i.id=? AND i.status<>'hidden' "
+      + "AND u.user_id<>? AND u.blocked=0 AND u.paused=0 "
+      + "ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch,due=excluded.due,payload=excluded.payload,"
+      + "revision=jobs.revision+1,status='pending',completed_at=NULL RETURNING id,user_id",
+      now, crypto.randomUUID(), request.op, request.id, userId,
+    ] : [
+      "UPDATE jobs SET status='cancelled',completed_at=? WHERE changes()=1 AND status='pending' "
+      + "AND id=(SELECT user_id||':idea:'||id FROM ideas WHERE id=?)"
+      + (reply ? " AND json_extract(payload,'$.op')='reply'" : ""), now, request.id,
+    ]]);
+    if (notice.results?.[0]) queued?.(notice.results[0]);
+    if (changed.meta?.changes) return "ok";
+    return reply && !await store.first("SELECT 1 FROM ideas WHERE id=?", request.id) ? 404 : 409;
   }
   // Only the owner deletes for good: the idea and the votes given to it.
   if (request.op === "delete") {

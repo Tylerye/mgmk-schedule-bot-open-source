@@ -503,7 +503,7 @@ button:focus:not(:focus-visible) { outline:none }
 }
 
 /* Idea wall: a composer on top, then ideas with a heart and its count.
-   Done ideas stay below, quieter. The notice above the timetable is an amber
+   The notice above the timetable is an amber
    ticket with a cross, like the "Now" card but smaller. */
 .idea-compose { display:grid; gap:var(--s2); padding:var(--s3) var(--s4) var(--s4) }
 .idea-compose textarea { min-height:88px }
@@ -537,7 +537,9 @@ button:focus:not(:focus-visible) { outline:none }
 .idea-reply p { margin-top:2px; font-size:15px; line-height:1.35; overflow-wrap:anywhere }
 .sheet-body > .idea-send { margin-top:var(--s3) }
 .options .option.danger strong { color:var(--danger) }
-.idea-entry .idea-entry-icon { flex:none; width:22px; height:22px; color:var(--accent) }
+.idea-wall > .seg { margin:var(--s3) 0 }
+.idea-wall .seg-item { padding:0 2px; gap:3px; font-size:clamp(11px,3.1vw,13px) }
+.idea.done .idea-vote { opacity:1; cursor:default; transform:none }
 .idea-notice { position:relative; display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; gap:var(--s2) var(--s3); margin-bottom:var(--s3);
   padding:var(--s3) calc(var(--s4) + 28px) var(--s3) var(--s3); border-radius:18px; background:var(--surface); box-shadow:inset 0 0 0 1.5px var(--accent),var(--shadow) }
 .idea-notice-mark { display:grid; place-items:center; width:40px; height:40px; border-radius:13px; background:var(--amber); color:var(--on-accent) }

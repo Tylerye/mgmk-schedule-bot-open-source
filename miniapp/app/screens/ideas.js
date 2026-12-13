@@ -1,5 +1,5 @@
 import { state, words, haptic } from "../model.js";
-import { button, Card, confirmAction, EmptyState, icon, LargeTitle, make, SectionHeader, showToast } from "../ui.js";
+import { button, Card, confirmAction, EmptyState, icon, LargeTitle, make, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, push, Sheet, switchTab } from "../nav.js";
 import { api, say } from "../app.js";
 
@@ -7,7 +7,7 @@ import { api, say } from "../app.js";
 // supported on top. The list is read only when this screen opens, never with
 // the timetable, so it costs nothing to people who do not open it.
 const wall = { items: null, owner: false, min: 5, limit: 300, replyLimit: 500, loading: false, failed: false, loadedAt: 0, draft: "", sending: false, voting: new Set() };
-let listHost = null;
+let listHost = null, filter = "open";
 const length = text => Array.from(text.trim()).length;
 
 // The server answer replaces the list. After a vote the order stays as the
@@ -76,6 +76,7 @@ function Composer() {
     wall.sending = true; update();
     try {
       await send({ op: "add", text });
+      filter = "open";
       wall.draft = ""; field.value = "";
       haptic("success");
       showToast(w.ideaSent);
@@ -99,19 +100,18 @@ function paintList() {
     } else box.append(EmptyState(w.ideasLoading));
     return;
   }
-  // Three parts: new ideas to vote for, what is planned, what is done.
-  const part = status => wall.items.filter(idea => idea.status === status);
-  const open = part("open"), planned = part("planned"), done = part("done");
-  if (open.length || !planned.length) box.append(SectionHeader(w.ideasTop), open.length ? Card(...open.map(IdeaRow)) : EmptyState(w.ideasEmpty));
-  if (planned.length) box.append(SectionHeader(w.ideasPlanned), Card(...planned.map(IdeaRow)));
-  if (done.length) box.append(SectionHeader(w.ideasDone), Card(...done.map(IdeaRow)));
+  const groups = ["open", "planned", "done"].map(status => [status, wall.items.filter(idea => idea.status === status)]);
+  const tabs = groups.map(([status, items]) => [status, w.ideaStatus[status], items.length]);
+  const [, visible] = groups.find(([status]) => status === filter);
+  box.append(Segmented(tabs, filter, value => { filter = value; paintList(); }),
+    visible.length ? Card(...visible.map(IdeaRow)) : EmptyState(w.ideaEmpty[filter]));
 }
 
 function IdeaRow(idea) {
   const w = words(), row = make("div", null, "idea" + (idea.status === "done" ? " done" : ""));
   const body = make("div", null, "idea-body");
   body.append(make("p", idea.text, "idea-text"));
-  // The section already says planned or done; only "yours" stays a tag.
+  // The tab already says planned or done; only "yours" stays a tag.
   const tags = [idea.mine && w.ideaMine].filter(Boolean);
   if (tags.length) {
     const line = make("div", null, "idea-tags");
@@ -126,9 +126,9 @@ function IdeaRow(idea) {
   const side = make("div", null, "idea-side");
   const vote = button(null, "idea-vote" + (idea.voted ? " on" : ""), () => toggleVote(idea));
   vote.setAttribute("aria-pressed", String(idea.voted));
-  vote.setAttribute("aria-label", (idea.voted ? w.ideaUnvote : w.ideaVote) + " · " + idea.votes);
-  // A done idea keeps its votes on view; only a vote already given can be taken back.
-  vote.disabled = (idea.status === "done" && !idea.voted) || wall.voting.has(idea.id);
+  const frozen = idea.status === "done";
+  vote.setAttribute("aria-label", (frozen ? w.ideaVotes : idea.voted ? w.ideaUnvote : w.ideaVote) + " · " + idea.votes);
+  vote.disabled = frozen || wall.voting.has(idea.id);
   vote.append(icon("heart"), make("b", String(idea.votes)));
   side.append(vote);
   if (idea.mine || wall.owner) {
@@ -142,7 +142,7 @@ function IdeaRow(idea) {
 }
 
 async function toggleVote(idea) {
-  if (wall.voting.has(idea.id)) return;
+  if (idea.status === "done" || wall.voting.has(idea.id)) return;
   const on = !idea.voted, step = on ? 1 : -1;
   wall.voting.add(idea.id);
   // The heart answers at once; a failed save puts it back.
@@ -152,7 +152,8 @@ async function toggleVote(idea) {
   try { await send({ op: "vote", id: idea.id, on }, true); }
   catch (error) {
     idea.voted = !on; idea.votes = Math.max(0, idea.votes - step);
-    if (error?.status === 404) { say(words().ideaGone); void load(); }
+    if (error?.status === 409) void load();
+    else if (error?.status === 404) { say(words().ideaGone); void load(); }
     else say(error?.status === 429 ? words().busy : words().failed);
   } finally { wall.voting.delete(idea.id); paintList(); }
 }
@@ -202,13 +203,17 @@ function answer(idea) {
       catch (error) { save.disabled = false; say(error?.status === 404 ? w.ideaGone : w.failed); }
       finally { paintList(); }
     });
-    field.oninput = () => { save.disabled = !field.value.trim(); };
+    field.oninput = () => { save.disabled = !field.value.trim() || field.value.trim() === idea.reply; };
     field.oninput();
     parent.append(field, save);
   }), 320);
 }
 async function change(body) {
-  try { await send(body); haptic("success"); }
+  try {
+    await send(body);
+    if (body.op === "status" && body.status !== "hidden") filter = body.status;
+    haptic("success");
+  }
   catch (error) { say(error?.status === 404 ? words().ideaGone : words().failed); void load(); }
   finally { paintList(); }
 }

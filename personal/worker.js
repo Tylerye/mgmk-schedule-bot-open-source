@@ -5,7 +5,7 @@ import { bearerMatches } from "../src/secret-compare.js";
 import { deliveryInboxPriority, PersonalStore } from "../src/personal/store.js";
 import { admittedUpdate, earlierScreenReply, enqueuePersonalUpdate, enqueueStatement, isInlineNavigation, isScheduleTap, processPersonalInbox, screenHandoffMs } from "../src/personal/inbox.js";
 import { activeSourceStatus, beginDataset, stageSchedules, finishDataset, fanoutBatch, mergeCatalogObservations, MAX_STAGE_BYTES, MAX_STAGE_SCHEDULES } from "../src/personal/ingest.js";
-import { deliverUser, deliveryChatInterval, diagnosticText } from "../src/personal/delivery.js";
+import { deliverUser, deliveryChatInterval, diagnosticText, sendInterval } from "../src/personal/delivery.js";
 import { TelegramClient } from "../src/telegram.js";
 import { activateWeeklyPlan, weeklySourceStatus } from "../src/personal/weekly-plan.js";
 import { readJson, InputError } from "../cloudflare/request-json.js";
@@ -171,11 +171,34 @@ export async function runReserved(env, context, { id, due, publication, owner, e
   return { read: store.read, written: store.written };
 }
 
-function deliver(store, env, context, id, now, mode, catchUp, interactive, resume) {
+function deliver(store, env, context, id, now, mode, catchUp, interactive, resume, ideaJob) {
   return deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
     { now, mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
-      clock: Date.now, catchUp, resume, interactive, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
+      clock: Date.now, catchUp, resume, ideaJob, interactive, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
       onInbox: wakeAfterDelivery(env, context, id) });
+}
+
+// A moderation action has already reserved an interactive budget. Allow one
+// normal chat interval outside the lease, then claim only this author's job.
+async function sendIdeaNotice(store, env, context, job) {
+  const author = await store.first("SELECT last_api_at FROM users WHERE user_id=? AND blocked=0", job.user_id);
+  if (!author) return;
+  const delay = author.last_api_at + sendInterval - Date.now();
+  if (delay > 0 && delay <= sendInterval) await wait(delay);
+  await deliver(store, env, context, job.user_id, new Date(), "normal", false, false, null, job.id);
+}
+
+// During skipped night ticks seek just this priority in jobs_ready. An empty
+// probe reserves nothing and never starts the regular background pump.
+async function retryIdeaNotices(env, context) {
+  const store = new PersonalStore(env.DB, env), now = new Date();
+  const jobs = await store.all("SELECT j.id,j.user_id FROM jobs j JOIN users u ON u.user_id=j.user_id "
+    + "WHERE j.status='pending' AND j.priority=4 AND j.kind='idea' AND j.due<=? AND u.blocked=0 ORDER BY j.due LIMIT 4", now.getTime());
+  if (!jobs.length) return;
+  const budget = await store.budget(now, 1, { lane: "background" });
+  try {
+    if (budget.mode === "normal") for (const job of jobs) await sendIdeaNotice(store, env, context, job);
+  } finally { await store.flushBudget(now); }
 }
 
 async function runUserLanes(env, store, context, users, startedAt, { due = false, publication, owner } = {}) {
@@ -397,9 +420,12 @@ export default {
         const { userId } = input;
         if (!appEnabled(env) || !pilotAllowed(userId)
           || !ideasAllowed(env.PERSONAL_IDEAS, userId, env.ADMIN_USER_ID)) return json({ ok: false }, 404);
-        const user = await store.first("SELECT group_id FROM users WHERE user_id=? AND blocked=0", userId);
-        if (!user?.group_id) return json({ ok: false }, 403);
         const idea = ideaRequest(input);
+        const user = idea?.op === "vote"
+          ? await store.first("SELECT group_id,(SELECT status FROM ideas WHERE id=?) AS status FROM users WHERE user_id=? AND blocked=0", idea.id, userId)
+          : await store.first("SELECT group_id FROM users WHERE user_id=? AND blocked=0", userId);
+        if (!user?.group_id) return json({ ok: false }, 403);
+        if (user.status === "done") return json({ ok: false }, 409);
         if (!idea) return json({ ok: false }, 400);
         const owner = String(userId) === String(env.ADMIN_USER_ID);
         if ((idea.op === "reply" || idea.op === "delete") && !owner) return json({ ok: false }, 403);
@@ -408,10 +434,18 @@ export default {
           // A write is charged to the button lane, like any other tap.
           const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
           if (budget.mode === "stopped") return json({ ok: false }, 503);
-          const outcome = await changeIdea(store, userId, idea, now.getTime(), owner);
+          let notice;
+          const outcome = await changeIdea(store, userId, idea, now.getTime(), owner, job => { notice = job; });
           if (outcome !== "ok") return json({ ok: false }, outcome);
+          if (notice && budget.mode === "normal") {
+            const response = json(await ideasView(store, userId, owner, idea));
+            context.waitUntil(sendIdeaNotice(store, env, context, notice).finally(() => store.flushBudget(now))
+              .catch(() => console.warn(JSON.stringify({ event: "idea_notice_deferred" }))));
+            started = false;
+            return response;
+          }
         }
-        return json(await ideasView(store, userId, owner));
+        return json(await ideasView(store, userId, owner, idea));
       }
       if (["/miniapp/bootstrap", "/miniapp/directory", "/miniapp/file", "/miniapp/thumbs", "/miniapp/upload", "/miniapp/upload-rejected"].includes(path)) {
         if (!appEnabled(env)) return json({ ok: false }, 404);
@@ -812,6 +846,8 @@ export default {
         console.warn(JSON.stringify({ event: "personal_retention_lane_error" }));
       }));
     if (!backgroundPolicy(tick).run) {
+      if (env.PERSONAL_DELIVERY_ENABLED !== "false" && env.PERSONAL_IDEAS === "all")
+        context.waitUntil(retryIdeaNotices(env, context).catch(() => console.warn(JSON.stringify({ event: "idea_notice_deferred" }))));
       if (env.PERSONAL_DELIVERY_ENABLED !== "false") context.waitUntil((async () => {
         const entries = await pendingPublications(new PersonalStore(env.DB, env), Date.now());
         // At most one extra pump per skipped minute. A superseded or empty

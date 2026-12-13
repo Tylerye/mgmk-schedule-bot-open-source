@@ -678,10 +678,21 @@ async function instrumented(entry) {
       },
       async batch(statements) { return (await db.batch(statements.map(s => bound.get(s)))).map(countResult); },
     });
-    export default { fetch(request, env, ctx) {
+    export default { async fetch(request, env, ctx) {
       const path = new URL(request.url).pathname;
       if (path === "/test/time") { instant = Number(new URL(request.url).searchParams.get("at")); return new Response(); }
       if (path === "/test/meters") return Response.json(count);
+      if (path === "/test/idea-tick" || path === "/miniapp/ideas") {
+        const waits = [], calls = [];
+        const context = { waitUntil(task) { waits.push(task); } };
+        const target = { ...env, DB: wrap(env.DB), PERSONAL_MINIAPP: mode, PERSONAL_IDEAS: ideasMode ?? env.PERSONAL_IDEAS,
+          SELF: { fetch(url) { calls.push(new URL(url).pathname); return Response.json({}); } } };
+        let response;
+        if (path === "/test/idea-tick") await worker.scheduled({ scheduledTime: instant }, target, context);
+        else response = await worker.fetch(request, target, context);
+        await Promise.all(waits);
+        return response ?? Response.json(calls);
+      }
       if (path === "/test/delivery") { delivery = new URL(request.url).searchParams.get("enabled"); return new Response(); }
       if (path === "/test/mode") { mode = new URL(request.url).searchParams.get("mode"); return new Response(); }
       if (path === "/test/ideas-mode") { ideasMode = new URL(request.url).searchParams.get("mode"); return new Response(); }
@@ -917,7 +928,7 @@ test("workerd idea wall is owner-only behind its flag and keeps one vote per acc
     assert.equal((await app("ideas", { op: "vote", id, on: false }).then(r => r.json())).ideas[0].votes, 0);
     assert.equal((await app("ideas", { op: "status", id, status: "done" }).then(r => r.json())).ideas[0].status, "done");
     // Done ideas no longer collect votes.
-    assert.equal((await app("ideas", { op: "vote", id, on: true }).then(r => r.json())).ideas[0].votes, 0);
+    for (const on of [true, false]) assert.equal((await app("ideas", { op: "vote", id, on })).status, 409);
     assert.equal((await app("ideas", { op: "vote", id: 999, on: true })).status, 404);
     // Two more ideas reach the daily limit of three.
     for (const text of ["Вторая идея для бота", "Третья идея для бота"]) assert.equal((await app("ideas", { op: "add", text })).status, 200);
@@ -952,4 +963,99 @@ test("workerd idea wall is owner-only behind its flag and keeps one vote per acc
     await main.fetch("http://local/test/limit");
     assert.equal((await app("ideas", { op: "list" }, student)).status, 429);
   } finally { await mf.dispose(); }
+});
+
+
+test("at 22:00 Minsk moderation sends immediately, a busy lease recovers on the next skipped night tick", async t => {
+  const messages = [];
+  let refuse = false;
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    modules: true, script: await instrumented("personal/worker.js"), d1Databases: { DB: "notice" },
+    compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"],
+    bindings: { ADMIN_USER_ID: String(owner), PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, MINIAPP_URL: appUrl,
+      PERSONAL_IDEAS: "all", PERSONAL_BRANDED_MENU: "true", PERSONAL_USER_LEASE: "true" },
+    outboundService: async request => {
+      assert.match(request.url, /sendMessage$/u);
+      if (refuse) {
+        refuse = false;
+        return Response.json({ ok: false, error_code: 429, description: "Too Many Requests", parameters: { retry_after: 2 } }, { status: 429 });
+      }
+      messages.push(await request.json());
+      return Response.json({ ok: true, result: { message_id: messages.length } });
+    },
+  }));
+  t.after(() => mf.dispose());
+  const db = await mf.getD1Database("DB");
+  for (const name of (await readdir("personal/migrations")).filter(name => name.endsWith(".sql")).sort()) {
+    const sql = (await readFile("personal/migrations/" + name, "utf8")).replace(/--[^\n]*/gu, "").replace(/;\s*END;/giu, "__END__;");
+    for (const part of sql.split(";")) if (part.trim()) await db.prepare(part.replaceAll("__END__", "; END;")).run();
+  }
+  const at = Date.parse("2026-12-13T22:00:00+03:00");
+  const clock = offset => mf.dispatchFetch("http://local/test/time?at=" + (at + offset));
+  const tick = async offset => {
+    await clock(offset);
+    assert.deepEqual(await (await mf.dispatchFetch("http://local/test/idea-tick")).json(), ["/tick/privacy"]);
+  };
+  const writes = async () => (await (await mf.dispatchFetch("http://local/test/meters")).json()).writes;
+  const post = async body => {
+    const response = await mf.dispatchFetch("http://local/miniapp/ideas", { method: "POST",
+      headers: { authorization: "Bearer " + shared }, body: JSON.stringify({ userId: owner, ...body }) });
+    return response.status;
+  };
+  await clock(0);
+  await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?, 'A'),(200,'A')").bind(owner).run();
+  await db.prepare("INSERT INTO ideas(user_id,text,created_at) VALUES(?,'Owner',1),(200,'First',2),(200,'Second',3)").bind(owner).run();
+  // Even an earlier job must not be sent by a moderation request.
+  await db.prepare("INSERT INTO jobs(id,user_id,epoch,kind,priority,due) VALUES('200:other',200,1,'commands',1,1)").run();
+  await post({ id: 1, op: "status", status: "planned" }); // Warm the day's budget.
+  let start = await writes();
+  assert.equal(await post({ id: 1, op: "status", status: "done" }), 200);
+  const ownStatus = (await writes()) - start;
+  start = await writes();
+  assert.equal(await post({ id: 1, op: "reply", text: "Thanks!" }), 200);
+  const ownReply = (await writes()) - start;
+  assert.equal(messages.length, 0);
+  start = await writes();
+  assert.equal(await post({ id: 2, op: "status", status: "planned" }), 200);
+  const firstStatus = (await writes()) - start;
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].chat_id, 200);
+  assert.match(messages[0].text, /В разработке/u);
+  await clock(2000);
+  start = await writes();
+  assert.equal(await post({ id: 3, op: "reply", text: "Спасибо" }), 200);
+  const firstReply = (await writes()) - start;
+  assert.equal(messages.length, 2);
+  assert.match(messages[1].text, /Ответ: Спасибо/u);
+  assert.deepEqual([ownStatus, ownReply], [4, 3]);
+  assert.ok(firstStatus <= 20 && firstReply <= 19);
+  t.diagnostic(JSON.stringify({ ownStatus, ownReply, firstStatus, firstReply }));
+  await clock(5000);
+  await db.prepare("UPDATE users SET lease_token='busy',lease_until=? WHERE user_id=200").bind(at + 30000).run();
+  assert.equal(await post({ id: 2, op: "status", status: "done" }), 200);
+  assert.equal(messages.length, 2);
+  await tick(60000);
+  assert.equal(messages.length, 3);
+  assert.match(messages[2].text, /Выполнено/u);
+  await tick(120000);
+  assert.equal(messages.length, 3);
+  assert.equal(await db.prepare("SELECT status FROM jobs WHERE id='200:other'").first("status"), "pending");
+  assert.equal(await db.prepare("SELECT COUNT(*) n FROM operations WHERE status='succeeded'").first("n"), 3);
+  start = await writes();
+  for (const on of [true, false]) assert.equal(await post({ op: "vote", id: 2, on }), 409);
+  assert.equal(await writes(), start);
+  await clock(125000);
+  start = await writes();
+  assert.equal(await post({ id: 2, op: "reply", text: "Готово" }), 200);
+  assert.equal(messages.length, 4);
+  t.diagnostic("follow-up reply W " + ((await writes()) - start));
+  await clock(129000);
+  refuse = true;
+  assert.equal(await post({ id: 3, op: "status", status: "done" }), 200);
+  assert.equal(refuse, false);
+  assert.equal(messages.length, 4);
+  await tick(180000);
+  await tick(240000);
+  assert.equal(messages.length, 5);
+  assert.match(messages[4].text, /Выполнено/u);
 });

@@ -28,17 +28,16 @@ export function profile(parent) {
   const group = locked(ListRow(w.group, groupPicker, state.data.group.label));
   if (!settings) group.disabled = true;
   parent.append(LargeTitle(w.profile), Card(group, ...(settings ? [ListRow(w.settings, () => push(settingsScreen))] : [])));
+  const feedback = [];
   if (state.data.ideas) {
     const row = ListRow(w.ideas, () => push(ideasScreen), w.ideasHint);
     row.classList.add("idea-entry");
-    row.prepend(icon("bulb", "icon idea-entry-icon"));
-    parent.append(Card(row));
+    feedback.push(row);
   }
-  // The guide and the documents first, a message to the author at the end.
-  parent.append(SectionHeader(w.about), Card(
-    ...["guide", "privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title, () => push(view => legalScreen(view, kind)))),
-    ListRow(w.contact, writeAuthor, w.contactHint)));
-  parent.append(Footnote());
+  feedback.push(ListRow(w.contact, writeAuthor, w.contactHint));
+  parent.append(SectionHeader(w.feedback), Card(...feedback), SectionHeader(w.about),
+    Card(...["guide", "privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title,
+      () => push(view => legalScreen(view, kind))))), Footnote());
   const summary = launchSummary();
   if (summary) parent.append(make("p", summary, "footnote"));
 }

@@ -1,6 +1,6 @@
 import { checkBackgroundHeadroom } from "./group-budget.js";
 import { miniAppUsageText } from "./miniapp-usage.js";
-import { sendWithThemeFallback } from "../chat-theme.js";
+import { sendWithThemeFallback, themeIcon, themedButton } from "../chat-theme.js";
 import { createHash } from "node:crypto";
 import { renderPersonal, t, button, subjectChanges, choosePersonalPin, nextRenderAt, nextPersonalPinAt, noticeParts, supportDetailsText, widgetGroup, screenText } from "./view.js";
 import { buildScheduleWidget } from "./widget.js";
@@ -20,7 +20,7 @@ const buttonEmojiIds = markup => markup?.inline_keyboard?.flat().flatMap(button 
 const sameEmojiIds = (expected, actual) => expected.length === actual.length && expected.every((id, index) => id === actual[index]);
 const notModified = error => /message is not modified/iu.test(error.description ?? "");
 const sendMethods = ["sendMessage", "sendRichMessage", "sendWidget"];
-const sendInterval = 1050;
+export const sendInterval = 1050;
 const actionInterval = 120;
 export const deliveryChatInterval = `CASE WHEN j.kind='commands' THEN 0 WHEN j.kind IN ('pin','unpin','callback') THEN ${actionInterval} ELSE ${sendInterval} END`;
 
@@ -306,8 +306,25 @@ async function pinStatement(store, user, cards, now, manual = false, publication
   return [store.jobStatement(user, "pin", "", { priority: manual ? 1 : 2, due: now.getTime(), payload: { ...(manual ? { manual: true } : {}), publication } })];
 }
 
+function ideaNotice(idea, reply, english, branded, app) {
+  const title = reply
+    ? english ? "The developer replied to your idea" : "Разработчик ответил на твою идею"
+    : english ? "Your idea has a new status" : "Статус твоей идеи изменился";
+  const status = english ? { open: "Proposed", planned: "In development", done: "Completed" }
+    : { open: "Предложенные", planned: "В разработке", done: "Выполнено" };
+  const chars = Array.from(idea.text);
+  const quote = escapeHtml(chars.length > 140 ? chars.slice(0, 139).join("") + "…" : idea.text);
+  const text = [themeIcon("feedback", branded) + " <b>" + title + "</b>",
+    english ? "“" + quote + "”" : "«" + quote + "»",
+    (english ? "Status: " : "Статус: ") + status[idea.status],
+    idea.reply && (english ? "Reply: " : "Ответ: ") + escapeHtml(idea.reply)].filter(Boolean).join("\n");
+  const keyboard = app ? { inline_keyboard: [[themedButton(english ? "Open ideas" : "Открыть идеи",
+    { web_app: { url: app + "?open=ideas" } }, "app", { branded })]] } : null;
+  return { text, keyboard };
+}
+
 export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock,
-  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, onInbox, resume } = {}) {
+  catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, onInbox, resume, ideaJob } = {}) {
   const jobMode = interactive ? 'saving' : mode;
   return store.lock(id, now.getTime(), async (token, claimed, complete, lockGuard) => {
     const work = catchUp ? { user: await store.user(id) } : claimed;
@@ -345,7 +362,19 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply', checkCardTheme, clock });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,
       disable_notification: silent, ...(keyboard ? { reply_markup: keyboard } : {}) });
-    if (job.kind === "owner_alert") {
+    if (job.kind === "idea") {
+      // Read the latest public text only under the recipient's lease. Never
+      // retain a second copy in the queue or use a stale, replaced job.
+      const idea = String(id) !== String(ownerId) && await store.first(
+        "SELECT i.text,i.status,i.reply FROM ideas i JOIN jobs j ON j.id=? AND j.revision=? AND j.status='pending' "
+        + "WHERE i.id=? AND i.user_id=? AND i.status<>'hidden'", job.id, job.revision, Number(job.date), id);
+      if (!idea || (payload.op === "reply" && !idea.reply) || (payload.op === "status" && idea.status === "open")) {
+        await finishJob(store, job, "cancelled"); return;
+      }
+      const { text, keyboard } = ideaNotice(idea, payload.op === "reply", user.language === "en", brandedMenu, miniAppUrl);
+      const result = await op("idea:" + payload.event, "sendMessage", sendBody(text, keyboard, !user.sound));
+      if (await applyOutcome(store, job, result)) await complete([doneJob(job)]);
+    } else if (job.kind === "owner_alert") {
       if (String(id) !== String(ownerId) || typeof payload.text !== "string" || !job.id.startsWith("owner:alert:")) {
         await finishJob(store, job, "cancelled"); return;
       }
@@ -617,7 +646,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       statements.push(doneJob(job));
       await complete(statements);
     } else await finishJob(store, job, "cancelled");
-  }, { deliveryMode: catchUp ? undefined : jobMode, dueOnly: catchUp, onInbox, clock });
+  }, { deliveryMode: catchUp ? undefined : jobMode, dueOnly: catchUp, onInbox, clock, ideaJob });
 }
 
 // The overdue deadline survives a crash. Invalidate the old Telegram hash

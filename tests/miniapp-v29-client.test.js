@@ -25,6 +25,7 @@ class Element {
     const [, number] = selector.match(/^\[data-lesson="(\d+)"\]$/);
     return this.findAll(child => String(child.dataset.lesson) === number)[0];
   }
+  get lastChild() { return this.children.at(-1); }
   get text() { return (this.textContent ?? "") + this.children.map(child => child.text ?? child).join(""); }
   findAll(predicate) {
     return this.children.flatMap(child => child instanceof Element
@@ -43,7 +44,8 @@ const bundle = await build({
   stdin: { contents: `
     export {schedule} from "./miniapp/app/screens/schedule.js";
     export {DayPager} from "./miniapp/app/screens/day.js";
-    export {renderLegal} from "./miniapp/app/screens/profile.js";
+    export {ideasScreen} from "./miniapp/app/screens/ideas.js";
+    export {profile, renderLegal} from "./miniapp/app/screens/profile.js";
     export {AUTHOR_CONTACT} from "./miniapp/app/legal.js";
     export {state} from "./miniapp/app/model.js";
   `, resolveDir: process.cwd() },
@@ -53,12 +55,12 @@ const bundle = await build({
     builder.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: args.path === "./study.js"
       ? "export function openTask() {}"
       : args.path === "./find.js" ? "export function groupPicker() {}"
-      : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {} export async function api() { return { ok: true, ideas: [] }; } export function say() {}"
-      : "export const lowMotion=()=>true; export function closeSheet() {} export function invalidateRoot() {} export function Sheet() {} export function back() {} export function push() {} export function switchTab() {}",
+      : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {} export async function api(route, body) { return globalThis.wallApi?.(body) ?? { ok: true, ideas: [] }; } export function say() {}"
+      : "export const lowMotion=()=>true; export function closeSheet() {} export function invalidateRoot() {} export function Sheet(_, draw) { draw(globalThis.testSheet); } export function back() {} export function push() {} export function switchTab() {}",
     }));
   } }],
 });
-const { schedule, DayPager, state, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const { schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const byClass = (node, name) => node.findAll(element => element.className?.split(" ").includes(name));
 const lesson = (number, start, end, subject = "Физика") => ({ type: "lesson", number, start, end, subject, variants: [] });
 const day = (date, events = [], extra = {}) => ({ date, source: "pdf", events, ...extra });
@@ -210,4 +212,85 @@ test("the schedule has no owner test mode and the guide renders like the policy"
   assert.match(guide.text, /Как пользоваться/u);
   assert.equal(byClass(guide, "legal-card").length, 4);
   assert.ok(byClass(guide, "doc-line").every(line => line.children[0]?.tagName === "b"));
+});
+
+test("feedback and app documents have separate, ordered cards in both languages", () => {
+  for (const lang of ["ru", "en"]) {
+    state.lang = lang;
+    state.data = { group: { label: "A" }, settings: {}, ideas: true };
+    const screen = new Element("article");
+    profile(screen);
+    const cards = byClass(screen, "card");
+    assert.deepEqual(cards.map(card => byClass(card, "row-label").length), [2, 2, 3]);
+    assert.deepEqual(byClass(screen, "section-title").map(el => el.text), lang === "ru"
+      ? ["Обратная связь", "О приложении"] : ["Feedback", "About the app"]);
+    assert.deepEqual(byClass(cards[1], "row-value").map(el => el.text), lang === "ru"
+      ? ["предложить или проголосовать", "вопрос или ошибка"] : ["suggest or vote", "question or bug"]);
+    if (lang === "ru") assert.deepEqual(byClass(screen, "row-label").map(el => el.text),
+      ["Группа", "Настройки", "Идеи для бота", "Написать автору", "Как пользоваться", "Политика", "Условия использования"]);
+  }
+  state.lang = "ru";
+});
+
+test("idea filters count zeroes, remember selection locally and follow new and moved ideas", async t => {
+  const realNow = Date.now;
+  let clock = realNow(), calls = 0, items = [];
+  Date.now = () => clock;
+  t.after(() => { Date.now = realNow; state.lang = "ru"; delete globalThis.wallApi; delete globalThis.testSheet; });
+  globalThis.wallApi = body => {
+    calls++;
+    if (body.op === "add") items.push({ id: 8, text: body.text, status: "open", votes: 0 });
+    if (body.op === "status") items.find(item => item.id === body.id).status = body.status;
+    return { ok: true, owner: true, ideas: structuredClone(items) };
+  };
+  let screen;
+  const nodes = name => byClass(screen, name);
+  const tabs = () => nodes("seg-item");
+  const counts = () => nodes("seg-count").map(el => el.text);
+  const selected = () => tabs().findIndex(el => el["aria-pressed"] === "true");
+  async function render(lang) {
+    state.lang = lang;
+    clock += 31000;
+    screen = new Element("article");
+    ideasScreen(screen);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await render("ru");
+  assert.equal(selected(), 0);
+  assert.deepEqual(tabs().map(el => el.children[0].text), ["Предложенные", "В разработке", "Выполнено"]);
+  assert.deepEqual(counts(), ["0", "0", "0"]);
+  assert.equal(nodes("idea-summary").length, 0);
+  for (const [lang, labels] of [
+    ["ru", ["Новых идей пока нет — предложи свою", "Сейчас ничего не в разработке", "Пока ничего не выполнено"]],
+    ["en", ["No new ideas yet — suggest yours", "Nothing in development right now", "Nothing completed yet"]],
+  ]) {
+    if (lang === "en") await render(lang);
+    const before = calls;
+    for (const [i, label] of labels.entries()) {
+      tabs()[i].click();
+      assert.equal(nodes("empty")[0].text, label);
+    }
+    assert.equal(calls, before);
+  }
+  items = ["done", "done", "planned"].map((status, id) => ({ status, id, votes: id + 2, voted: id === 0, text: "Idea " + id }));
+  await render("ru");
+  assert.equal(selected(), 2);
+  assert.deepEqual(counts(), ["0", "1", "2"]);
+  assert.deepEqual(nodes("idea-vote").map(el => el.disabled), [true, true]);
+  assert.equal(nodes("idea-more").length, 2);
+  const [field] = screen.findAll(el => el.tagName === "textarea");
+  field.value = "New idea";
+  field.oninput();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await nodes("idea-send")[0].click();
+  assert.equal(selected(), 0);
+  assert.deepEqual(counts(), ["1", "1", "2"]);
+  assert.equal(nodes("idea-text")[0].text, "New idea");
+  globalThis.testSheet = new Element("div");
+  nodes("idea-more")[0].click();
+  await byClass(globalThis.testSheet, "option").find(el => el.text === "В разработке").click();
+  assert.equal(selected(), 1);
+  assert.deepEqual(counts(), ["0", "2", "2"]);
+  assert.deepEqual(nodes("idea-text").map(el => el.text), ["Idea 2", "New idea"]);
+  assert.deepEqual(nodes("idea-vote").map(el => el.disabled), [false, false]);
 });

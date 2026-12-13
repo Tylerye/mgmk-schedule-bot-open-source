@@ -1,3 +1,4 @@
+import { deliverUser } from "../src/personal/delivery.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { changeIdea, cleanIdea, ideaAccountStatements, ideaListStatements, ideaRequest, ideasAllowed, ideasView } from "../src/personal/ideas.js";
@@ -108,5 +109,86 @@ test("the owner answers an idea once, can change or take back the answer, and de
     assert.equal(await store.first("SELECT 1 FROM idea_votes WHERE idea_id=?", id), null);
     assert.equal(await changeIdea(store, 9, { op: "delete", id }, now, true), 404);
     assert.equal(await changeIdea(store, 9, { op: "reply", id, text: "Поздно" }, now, true), 404);
+  } finally { close(); }
+});
+
+test("completed ideas keep existing votes frozen until reopened", async t => {
+  const { store, close } = await fixture(); t.after(close);
+  await store.run("INSERT INTO users(user_id,group_id) VALUES(1,'A'),(2,'A')");
+  const change = (user, body) => changeIdea(store, user, { id: 1, ...body }, now, user === 1);
+  await change(1, { op: "add", text: "First" });
+  await change(2, { op: "vote", on: true });
+  await change(1, { op: "status", status: "done" });
+  const start = store.written;
+  assert.equal(await change(2, { op: "vote", on: false }), 409);
+  assert.equal(await change(1, { op: "vote", on: true }), 409);
+  assert.equal(store.written, start);
+  const [idea] = (await ideasView(store, 2, false)).ideas;
+  assert.equal(idea.votes, 1); assert.equal(idea.voted, true);
+  assert.equal(await change(1, { op: "reply", text: "Thanks!" }), "ok");
+  await change(1, { op: "status", status: "planned" });
+  assert.equal(await change(2, { op: "vote", on: false }), "ok");
+  assert.equal((await ideasView(store, 2, false)).ideas[0].votes, 0);
+});
+
+test("only real public edits notify the author, in their language, without duplicate ambiguous sends", async t => {
+  const { store, close } = await fixture(); t.after(close);
+  await store.run("INSERT INTO users(user_id,group_id,blocked) VALUES(1,'A',0),(2,'A',0),(3,'A',1)");
+  await store.run("INSERT INTO ideas(user_id,text,created_at) VALUES(1,'Owner',1),(2,?,2),(3,'Blocked',3)", "<tag>" + "x".repeat(250));
+  const jobs = [], sent = [];
+  let time = now, ambiguous = false;
+  const client = { async call(method, body) {
+    sent.push({ method, ...body });
+    if (ambiguous) throw Error("missing receipt");
+    return { message_id: sent.length };
+  } };
+  const change = (id, status, text) => changeIdea(store, 1, status ? { id, op: "status", status }
+    : { id, op: "reply", text }, time, true, job => jobs.push(job));
+  const deliver = async () => deliverUser(store, client, 2, { now: new Date(time += 2000), ownerId: "1",
+    miniAppUrl: "https://example.invalid/app/", brandedMenu: true });
+  for (const id of [1, 3]) { await change(id, "planned"); await change(id, null, "Hi"); }
+  await change(2, "hidden"); await change(2, null, "Private"); await change(2, "open");
+  await change(2, null, null);
+  assert.equal(jobs.length, 0);
+  await change(2, "planned"); await deliver();
+  assert.equal(sent[0].method, "sendMessage");
+  assert.match(sent[0].text, /<tg-emoji .*&lt;tag&gt;.*…»\nСтатус: В разработке$/su);
+  assert.equal(sent[0].chat_id, 2);
+  const button = sent[0].reply_markup.inline_keyboard[0][0];
+  assert.ok(button.icon_custom_emoji_id);
+  assert.equal(button.web_app.url, "https://example.invalid/app/?open=ideas");
+  await change(2, null, "Спасибо <3"); await deliver();
+  assert.match(sent[1].text, /Ответ: Спасибо &lt;3/u);
+  await change(2, null, "Спасибо <3"); await change(2, "planned");
+  assert.equal(jobs.length, 2);
+  await store.run("UPDATE users SET language='en' WHERE user_id=?", 2);
+  await change(2, "done"); await change(2, null, "Updated"); await deliver(); await deliver();
+  assert.equal(sent.length, 3);
+  assert.match(sent[2].text, /Status: Completed\nReply: Updated/u);
+  await change(2, "planned"); await change(2, "open"); await deliver();
+  await change(2, null, "Another"); await change(2, "hidden"); await deliver();
+  assert.equal(sent.length, 3);
+  await change(2, "planned"); ambiguous = true; await deliver();
+  assert.equal((await store.first("SELECT status FROM jobs WHERE user_id=?", 2)).status, "uncertain");
+  await store.run("UPDATE jobs SET status='pending' WHERE user_id=?", 2);
+  await deliver();
+  assert.equal(sent.length, 4);
+  assert.equal((await store.first("SELECT status FROM jobs WHERE user_id=?", 2)).status, "uncertain");
+});
+
+test("a new idea and a moved idea appear immediately even beyond the ranked page", async () => {
+  const { store, close } = await fixture();
+  try {
+    await store.run("INSERT INTO users(user_id,group_id) VALUES(1,'A')");
+    await store.run("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60) "
+      + "INSERT INTO ideas(user_id,text,status,votes,created_at) SELECT 2,'Other '||i,'open',5,0 FROM n");
+    const add = { op: "add", text: "My suggestion" };
+    assert.equal(await changeIdea(store, 1, add, now, true), "ok");
+    const first = (await ideasView(store, 1, true, add)).ideas[0];
+    assert.equal(first.text, add.text);
+    const move = { op: "status", id: first.id, status: "planned" };
+    assert.equal(await changeIdea(store, 1, move, now, true), "ok");
+    assert.equal((await ideasView(store, 1, true, move)).ideas[0].status, "planned");
+    assert.equal((await ideasView(store, 1, true)).ideas.length, 60);
   } finally { close(); }
 });
