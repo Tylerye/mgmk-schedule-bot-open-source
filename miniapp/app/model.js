@@ -119,7 +119,7 @@ const languages = {
     gym: "Спортзал",
     floor: n => n + " этаж",
     other: "Другие",
-    study: "Учёба",
+    study: "Учеба",
     activeTasks: "Активные",
     late: "Просрочено",
     completed: "Выполнено",

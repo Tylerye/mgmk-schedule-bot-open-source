@@ -467,7 +467,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const id = draft.id ?? update.update_id;
     const rows = draft.edit !== undefined ? [[itemButton(tr("Сохранить", "Save"), "hw:save:" + id, { icon: "completed" })]]
       : dateRows(homeworkDates(await timetable(), subjectKey(draft.subject), now), date => "hw:save:" + id + ":" + date);
-    if (!rows.length) return screen(tr("Этой пары пока нет в расписании. Попробуй снова, когда появится дата.", "No upcoming classes yet. Try again when a date is available."));
+    if (!rows.length) return screen(tr("Этой пары пока нет в расписании. Попробуй снова, когда появится дата", "No upcoming classes yet. Try again when a date is available"));
     if (action !== "media") await persist({ ...draft, id, text: content });
     const limitNotice = draft.mediaTrimmed && tr("Взяли первые 15 фото и 5 файлов в пределах доступного места", "Kept up to 15 photos and 5 files within the available space");
     const question = draft.editMode === "media" ? tr("Сохранить вложения?", "Save attachments?")

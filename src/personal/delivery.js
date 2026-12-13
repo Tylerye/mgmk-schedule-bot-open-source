@@ -311,7 +311,7 @@ function ideaNotice(idea, reply, english, branded, app) {
     ? english ? "The developer replied to your idea" : "Разработчик ответил на твою идею"
     : english ? "Your idea has a new status" : "Статус твоей идеи изменился";
   const status = english ? { open: "Proposed", planned: "In development", done: "Completed" }
-    : { open: "Предложенные", planned: "В разработке", done: "Выполнено" };
+    : { open: "Предложена", planned: "В разработке", done: "Выполнена" };
   const chars = Array.from(idea.text);
   const quote = escapeHtml(chars.length > 140 ? chars.slice(0, 139).join("") + "…" : idea.text);
   const text = [themeIcon("feedback", branded) + " <b>" + title + "</b>",

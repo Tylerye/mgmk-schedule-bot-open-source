@@ -1026,7 +1026,7 @@ test("at 22:00 Minsk moderation sends immediately, a busy lease recovers on the 
   assert.equal(await post({ id: 3, op: "reply", text: "Спасибо" }), 200);
   const firstReply = (await writes()) - start;
   assert.equal(messages.length, 2);
-  assert.match(messages[1].text, /Ответ: Спасибо/u);
+  assert.match(messages[1].text, /Статус: Предложена\nОтвет: Спасибо/u);
   assert.deepEqual([ownStatus, ownReply], [4, 3]);
   assert.ok(firstStatus <= 20 && firstReply <= 19);
   t.diagnostic(JSON.stringify({ ownStatus, ownReply, firstStatus, firstReply }));
@@ -1036,7 +1036,7 @@ test("at 22:00 Minsk moderation sends immediately, a busy lease recovers on the 
   assert.equal(messages.length, 2);
   await tick(60000);
   assert.equal(messages.length, 3);
-  assert.match(messages[2].text, /Выполнено/u);
+  assert.match(messages[2].text, /Статус: Выполнена/u);
   await tick(120000);
   assert.equal(messages.length, 3);
   assert.equal(await db.prepare("SELECT status FROM jobs WHERE id='200:other'").first("status"), "pending");
@@ -1057,5 +1057,5 @@ test("at 22:00 Minsk moderation sends immediately, a busy lease recovers on the 
   await tick(180000);
   await tick(240000);
   assert.equal(messages.length, 5);
-  assert.match(messages[4].text, /Выполнено/u);
+  assert.match(messages[4].text, /Статус: Выполнена/u);
 });

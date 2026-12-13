@@ -253,7 +253,7 @@ export async function processTelegramUpdates({
       const record = latestSchedule(store.state);
       await client.sendMessage(chatId, record
         ? commandScheduleMessage(record, now, config.timezone)
-        : "Расписание ещё не загружено.", { customEmojiOnly: true });
+        : "Расписание еще не загружено", { customEmojiOnly: true });
     } else if (command === "/status" && String(message.from?.id) === String(config.adminUserId)) {
       const health = store.state.health;
       const pinStatus = store.state.pinCapability?.canPin === true
