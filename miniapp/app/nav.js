@@ -6,6 +6,10 @@ const buttons = [...island.querySelectorAll("button")], glider = island.querySel
 const initialTab = buttons[0].dataset.tab;
 island.style.setProperty("--tabs", buttons.length);
 const tabs = new Map();
+// Only the active tab can have a forward path. Repaint screens instead of
+// reattaching nodes that might still be running their exit animation.
+const ahead = [];
+function clearForward() { ahead.length = 0; }
 let active = initialTab, requested = active, roots, modal, overlayBack;
 let origin = 0, slot = 0;
 // On a wide window the tabs stand in a side rail; the glider moves and drags down.
@@ -13,6 +17,7 @@ const rail = matchMedia("(min-width:720px)");
 const index = name => buttons.findIndex(el => el.dataset.tab === name);
 export const currentTab = () => active;
 export function invalidateRoot(name) {
+  if (name === active) clearForward();
   const root = tabs.get(name)?.stack[0];
   if (root) root.stale = true;
 }
@@ -65,8 +70,13 @@ function backButton() {
   if (hasOverlay() || tabs.get(active)?.stack.length > 1) webApp?.BackButton?.show();
   else webApp?.BackButton?.hide();
 }
-export function overlay(handler) { overlayBack = handler; backButton(); }
+export function overlay(handler) {
+  if (handler) clearForward();
+  overlayBack = handler;
+  backButton();
+}
 export function redraw({ all = false, sheet = false } = {}) {
+  if (all || state.pending) clearForward();
   if (all) for (const {stack} of tabs.values()) for (const view of stack) view.stale = true;
   else if (top()) top().stale = true;
   if (state.data && !drag?.moved) paint(top());
@@ -112,6 +122,7 @@ let swapFrame;
 // `then` runs once the tab is on screen, e.g. to open a screen inside it.
 export function switchTab(name, { root = false, quiet = false, then } = {}) {
   if (hasOverlay() || state.pending || !roots[name]) return;
+  clearForward();
   requested = name;
   const same = active === name;
   position(index(name));
@@ -141,11 +152,17 @@ function swapTab(name, root, same, then) {
   backButton();
   then?.();
 }
-export function push(draw) {
+export function push(draw, { canRestore } = {}) {
+  clearForward();
+  openView({ draw, canRestore });
+}
+function openView({ draw, canRestore, scroll = 0 }) {
   const section = tabs.get(active), previous = top(), view = entry(draw);
+  view.canRestore = canRestore;
   section.stack.push(view);
   section.panel.append(view.el);
   paint(view);
+  if (scroll) view.el.scrollTop = scroll;
   previous.el.setAttribute("inert", "");
   motion(previous.el, [{ opacity: 1 }, { opacity: .6 }], 260, () => { if (top() !== previous) previous.el.hidden = true; });
   motion(view.el, [{ transform: "translateX(100%)" }, { transform: "none" }], 260);
@@ -155,6 +172,11 @@ function pop(fraction = 0) {
   const stack = tabs.get(active)?.stack;
   if (!stack || stack.length < 2) return;
   const view = stack.pop(), previous = top();
+  if (state.pending || requested !== active || view.el.querySelector("form,input,textarea,select,[contenteditable]")) {
+    clearForward();
+  } else {
+    ahead.push({ draw: view.draw, canRestore: view.canRestore, scroll: view.el.scrollTop, data: state.data });
+  }
   previous.el.hidden = false;
   previous.el.removeAttribute("inert");
   previous.el.style.opacity = "";
@@ -168,6 +190,15 @@ export function back() {
   if (overlayBack) overlayBack();
   else if (modal) closeSheet();
   else pop();
+}
+function forward() {
+  if (!ahead.length || hasOverlay() || state.pending || requested !== active) return;
+  const next = ahead.pop();
+  if (!state.data || next.data !== state.data || (next.canRestore && !next.canRestore())) {
+    clearForward();
+    return;
+  }
+  openView(next);
 }
 export function dirty(value = true) {
   if (!modal) return;
@@ -185,6 +216,7 @@ export async function closeSheet(force = false) {
   if (!closing.leave || island.hidden) finish(); else closing.leave(finish);
 }
 export function modalLayer(el, onBackdrop) {
+  clearForward();
   const layer = make("div", null, "modal-layer"), shade = make("div", null, "backdrop");
   const previous = document.activeElement;
   el.setAttribute("role", "dialog");
@@ -315,6 +347,7 @@ export function showShell(available, options) {
   document.body.classList.toggle("shell", available);
   railGroup.textContent = state.data?.group?.label ?? "";
   if (!available) {
+    clearForward();
     closeSheet(true);
     overlayBack?.();
     tabs.clear(); host.replaceChildren(); active = requested = initialTab;
@@ -428,4 +461,23 @@ function releaseEdge(commit) {
 host.onpointerup = () => releaseEdge(true);
 host.onpointercancel = () => releaseEdge(false);
 document.addEventListener("keydown", e => { if (e.key === "Escape") back(); });
+// Side buttons must not start a swipe, drag a sheet or move a zoomed photo.
+// Keep pointerdown uncancelled so the WebView still emits the mouse events.
+const sideButton = e => e.button === 3 || e.button === 4;
+document.addEventListener("pointerdown", e => { if (sideButton(e)) e.stopPropagation(); }, true);
+let released;
+function mouseNavigation(e) {
+  if (!sideButton(e)) return;
+  e.preventDefault();
+  if (e.type === "mousedown") { released = null; return; }
+  // Chromium pairs mouseup with auxclick. Some WebViews deliver only one.
+  if (e.type === "auxclick") {
+    const paired = released === e.button;
+    released = null;
+    if (paired) return;
+  } else released = e.button;
+  if (e.button === 3) back();
+  else forward();
+}
+for (const type of ["mousedown", "mouseup", "auxclick"]) document.addEventListener(type, mouseNavigation, true);
 document.addEventListener("contextmenu", e => { if (e.target.closest("img")) e.preventDefault(); });

@@ -112,7 +112,7 @@ export function openTask(id) {
     const media = attachments(item);
     parent.append(actions);
     if (media) parent.append(media);
-  });
+  }, { canRestore: () => Boolean(findTask(id)) });
 }
 
 function subjectStep(parent, draft, choose) {
