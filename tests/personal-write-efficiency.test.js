@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { pendingPublications, claimPublication, ownsPublication } from '../src/personal/night-publication.js';
 import { beginDataset, stageSchedules, finishDataset, fanoutBatch } from '../src/personal/ingest.js';
 import test from 'node:test';
@@ -496,59 +497,70 @@ test('automatic card delivery pins the branded receipt and the full view preserv
   assert.equal((await f.store.user(100)).pin_message_id, 88);
 });
 
-test('clock edit retains a durable retry deadline after Telegram 429', async t => {
-  const f = await fixture(t), now = local('09:00');
-  const client = { async call() { throw Object.assign(Error('limited'), { errorCode: 429, parameters: { retry_after: 33 } }); } };
-  await deliverUser(f.store, client, 100, { now, catchUp: true });
-  const job = await f.store.first("SELECT * FROM jobs WHERE status='pending'");
-  assert.equal(job.due, now.getTime() + 33000);
-  await deliverUser(f.store, f.client, 100, { now: local('09:01') });
-  assert.deepEqual(f.calls.map(c => c.body.message_id), [88]);
-});
+for (const lease of [false, true]) {
+  async function live(t) {
+    const f = await fixture(t);
+    if (lease) {
+      f.sqlite.exec(await readFile(new URL('../personal/migrations/0012_user_lease.sql', import.meta.url), 'utf8'));
+      f.store = new PersonalStore(f.db, { PERSONAL_USER_LEASE: "true" });
+      f.store.groupEnd = Date.now() + 30000;
+    }
+    return f;
+  }
+  test((lease ? 'profile lease: ' : '') + 'clock edit retains a durable retry deadline after Telegram 429', async t => {
+    const f = await live(t), now = local('09:00');
+    const client = { async call() { throw Object.assign(Error('limited'), { errorCode: 429, parameters: { retry_after: 33 } }); } };
+    await deliverUser(f.store, client, 100, { now, catchUp: true });
+    const job = await f.store.first("SELECT * FROM jobs WHERE status='pending'");
+    assert.equal(job.due, now.getTime() + 33000);
+    await deliverUser(f.store, f.client, 100, { now: local('09:01') });
+    assert.deepEqual(f.calls.map(c => c.body.message_id), [88]);
+  });
 
-test('restart after a clock edit repeats only the original message and accepts not-modified', async t => {
-  const f = await fixture(t), now = local('09:00');
-  const client = { async call(method, body) {
-    assert.deepEqual([method, body.message_id], ['editMessageText', 88]);
-    f.sqlite.exec("CREATE TRIGGER interrupt_clock BEFORE UPDATE OF parts ON cards BEGIN SELECT RAISE(ABORT,'clock crash'); END");
-    return true;
-  } };
-  await assert.rejects(deliverUser(f.store, client, 100, { now, catchUp: true }), /clock crash/u);
-  assert.equal((await f.store.user(100)).next_due, now.getTime());
-  f.sqlite.exec("DROP TRIGGER interrupt_clock");
-  const recovered = { async call(method, body) {
-    assert.deepEqual([method, body.message_id], ['editMessageText', 88]);
-    throw Object.assign(Error('already edited'), {description:'message is not modified',errorCode:400,apiRejected:true});
-  } };
-  await deliverUser(new PersonalStore(f.db), recovered, 100, { now:local('09:01'), catchUp:true });
-  assert.ok((await f.store.card(f.user,f.s.date)).parts[0].hash);
-  assert.ok((await f.store.user(100)).next_due > now.getTime());
-  assert.equal(await f.store.first("SELECT 1 FROM jobs"), null);
-});
+  test((lease ? 'profile lease: ' : '') + 'restart after a clock edit repeats only the original message and accepts not-modified', async t => {
+    const f = await live(t), now = local('09:00');
+    const client = { async call(method, body) {
+      assert.deepEqual([method, body.message_id], ['editMessageText', 88]);
+      f.sqlite.exec("CREATE TRIGGER interrupt_clock BEFORE UPDATE OF parts ON cards BEGIN SELECT RAISE(ABORT,'clock crash'); END");
+      return true;
+    } };
+    await assert.rejects(deliverUser(f.store, client, 100, { now, catchUp: true }), /clock crash/u);
+    assert.equal((await f.store.user(100)).next_due, now.getTime());
+    f.sqlite.exec("DROP TRIGGER interrupt_clock");
+    const recovered = { async call(method, body) {
+      assert.deepEqual([method, body.message_id], ['editMessageText', 88]);
+      throw Object.assign(Error('already edited'), {description:'message is not modified',errorCode:400,apiRejected:true});
+    } };
+    await deliverUser(new PersonalStore(f.db), recovered, 100, { now:local('09:01'), catchUp:true });
+    assert.ok((await f.store.card(f.user,f.s.date)).parts[0].hash);
+    assert.ok((await f.store.user(100)).next_due > now.getTime());
+    assert.equal(await f.store.first("SELECT 1 FROM jobs"), null);
+  });
 
-test('missing clock-edit target recovers through a journalled replacement send', async t => {
-  const f = await fixture(t);
-  const client = { async call() { throw Object.assign(Error('missing'),{errorCode:400,apiRejected:true,description:'message to edit not found'}); } };
-  await deliverUser(f.store,client,100,{now:local('09:00'),catchUp:true});
-  assert.equal((await f.store.card(f.user,f.s.date)).parts[0].replacementFor,88);
-  await deliverUser(f.store,f.client,100,{now:local('09:01')});
-  assert.deepEqual(f.calls.map(c=>c.method),['sendMessage']);
-  assert.equal((await f.store.first("SELECT status FROM operations WHERE method='sendMessage'")).status,'succeeded');
-});
+  test((lease ? 'profile lease: ' : '') + 'missing clock-edit target recovers through a journalled replacement send', async t => {
+    const f = await live(t);
+    const client = { async call() { throw Object.assign(Error('missing'),{errorCode:400,apiRejected:true,description:'message to edit not found'}); } };
+    await deliverUser(f.store,client,100,{now:local('09:00'),catchUp:true});
+    assert.equal((await f.store.card(f.user,f.s.date)).parts[0].replacementFor,88);
+    await deliverUser(f.store,f.client,100,{now:local('09:01')});
+    assert.deepEqual(f.calls.map(c=>c.method),['sendMessage']);
+    assert.equal((await f.store.first("SELECT status FROM operations WHERE method='sendMessage'")).status,'succeeded');
+  });
 
-test('publication during clock edit leaves the overdue card recoverable', async t => {
-  const f = await fixture(t), now = local('09:00');
-  const newer = { ...f.s, hash: 'f'.repeat(64) };
-  const client = { async call() {
-    await installSchedules(f.store, [newer], { id: 'd'.repeat(64), generation: 2 });
-    return true;
-  } };
-  await deliverUser(f.store, client, 100, { now, catchUp: true });
-  assert.equal((await f.store.user(100)).next_due, now.getTime());
-  assert.equal((await f.store.card(f.user, f.s.date)).parts[0].hash, null);
-  await deliverUser(f.store, f.client, 100, { now: local('09:01'), catchUp: true });
-  assert.equal((await f.store.card(f.user, f.s.date)).schedule_hash, newer.hash);
-});
+  test((lease ? 'profile lease: ' : '') + 'publication during clock edit leaves the overdue card recoverable', async t => {
+    const f = await live(t), now = local('09:00');
+    const newer = { ...f.s, hash: 'f'.repeat(64) };
+    const client = { async call() {
+      await installSchedules(f.store, [newer], { id: 'd'.repeat(64), generation: 2 });
+      return true;
+    } };
+    await deliverUser(f.store, client, 100, { now, catchUp: true });
+    assert.equal((await f.store.user(100)).next_due, now.getTime());
+    assert.equal((await f.store.card(f.user, f.s.date)).parts[0].hash, null);
+    await deliverUser(f.store, f.client, 100, { now: local('09:01'), catchUp: true });
+    assert.equal((await f.store.card(f.user, f.s.date)).schedule_hash, newer.hash);
+  });
+}
 
 test('idle ticks stay read-only with or without a UTC budget row', async t => {
   const f = await personalFixture(['0005_partial_queue_indexes.sql']);

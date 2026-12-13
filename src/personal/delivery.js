@@ -1,3 +1,4 @@
+import { checkBackgroundHeadroom } from "./group-budget.js";
 import { miniAppUsageText } from "./miniapp-usage.js";
 import { sendWithThemeFallback } from "../chat-theme.js";
 import { createHash } from "node:crypto";
@@ -90,6 +91,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
       + " ON CONFLICT(id) DO UPDATE SET status='started',started_at=excluded.started_at", id, user.user_id, method, at]] : []),
     ...(command ? [] : [["UPDATE users SET last_api_at=? WHERE user_id=? AND " + claimed, at, user.user_id]]),
   ];
+  checkBackgroundHeadroom(store);
   const sendAt = clock?.() ?? Date.now();
   let slot = Number.isFinite(preclaimed) && (user.last_api_at ?? 0) + interval <= preclaimed
     && sendAt - preclaimed <= PRECLAIM_FRESH_MS && sendAt >= cooldownUntil ? { claimedAt: preclaimed } : null;
@@ -221,6 +223,7 @@ async function deliverHomeworkMedia(store, client, user, job, requests, now, clo
   ]);
   for (let cursor = saved?.cursor ?? 0; cursor <= end; cursor++) {
     const [method, body] = requests[cursor] ?? unavailable;
+    checkBackgroundHeadroom(store);
     let slot = await claimTelegramSlot(store, user, sendInterval, now, clock);
     const wait = slot.retryAt - (clock?.() ?? now);
     if (clock && wait > 0 && wait <= 1100) {
@@ -306,13 +309,13 @@ async function pinStatement(store, user, cards, now, manual = false, publication
 export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock,
   catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, onInbox, resume } = {}) {
   const jobMode = interactive ? 'saving' : mode;
-  return store.lock(id, now.getTime(), async (token, claimed, complete) => {
+  return store.lock(id, now.getTime(), async (token, claimed, complete, lockGuard) => {
     const work = catchUp ? { user: await store.user(id) } : claimed;
     const { user } = work;
     if (!user || user.blocked) return;
     if (catchUp) {
       if (mode !== "normal" || user.paused || user.next_due === null || user.next_due > now.getTime()) return;
-      const due = await enqueueDueLocked(store, user, now, brandedMenu, { client, clock, token });
+      const due = await enqueueDueLocked(store, user, now, brandedMenu, { client, clock, token, complete, lockGuard });
       if (due.handled) return;
       user.next_due = due.next;
       // Preserve the worker's existing per-user delivery cooldown. The job
@@ -461,6 +464,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       if (samePin && payload.verify) {
         let chat;
         try {
+          checkBackgroundHeadroom(store);
           chat = await client.call("getChat", { chat_id: id });
         } catch (error) {
           if (!error.apiRejected || error.errorCode === 429) {
@@ -494,12 +498,12 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         const pin = user.next_due === next
           ? ["UPDATE users SET pin_message_id=?,pin_date=? WHERE user_id=?", desired.messageId, desired.date, id]
           : ["UPDATE users SET pin_message_id=?,pin_date=?,next_due=? WHERE user_id=?", desired.messageId, desired.date, next, id];
-        const statements = [pin];
+        const statements = [];
         if (user.pin_message_id && user.pin_message_id !== desired.messageId) statements.push(store.jobStatement(user, "unpin", String(user.pin_message_id), { priority: payload.manual ? 1 : 2, due: now.getTime(), payload: {
           messageId: user.pin_message_id, manual: true, publication: payload.publication,
         } }));
         statements.push(doneJob(job));
-        await store.batch(statements);
+        await complete(statements, pin);
       }
     } else if (job.kind === "card") {
       const snapshot = await store.scheduleAndCard(user, job.date);
@@ -608,23 +612,23 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         statements.push(...await pinStatement(store, user, cards, now, payload.manual === true, payload.publication));
         schedules.push(schedule);
         const next = nextDue(user, schedules, cards, now);
-        if (user.next_due !== next) statements.push(dueStatement(user, next));
+        if (user.next_due !== next) return complete([...statements, doneJob(job)], dueStatement(user, next));
       }
       statements.push(doneJob(job));
       await complete(statements);
     } else await finishJob(store, job, "cancelled");
-  }, { deliveryMode: catchUp ? undefined : jobMode, dueOnly: catchUp, onInbox });
+  }, { deliveryMode: catchUp ? undefined : jobMode, dueOnly: catchUp, onInbox, clock });
 }
 
 // The overdue deadline survives a crash. Invalidate the old Telegram hash
 // before editing: a new publication could otherwise render the old text and
 // mistake an interrupted edit for an already-correct message.
-async function editDueCard(store, user, candidate, next, date, { client, clock, token }) {
+async function editDueCard(store, user, candidate, next, date, { client, clock, token, complete, lockGuard }) {
   const { card, rendered, hash } = candidate;
   const id = user.user_id, group = user.group_id, day = card.date;
   const original = JSON.stringify(card.parts);
   const pending = JSON.stringify([{ ...card.parts[0], hash: null }]);
-  const guard = " AND EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)"
+  const guard = lockGuard
     + " AND EXISTS(SELECT 1 FROM users WHERE user_id=? AND group_id=? AND epoch=? AND paused=0 AND blocked=0 AND next_due=?)"
     + " AND EXISTS(SELECT 1 FROM active_versions a JOIN snapshots s ON a.dataset_id=s.dataset_id WHERE a.date=? AND s.group_id=? AND s.hash=?)";
   const args = [id, token, id, group, user.epoch, user.next_due, day, group, card.schedule_hash];
@@ -660,8 +664,7 @@ async function editDueCard(store, user, candidate, next, date, { client, clock, 
     if (result.failed && !result.replaceable)
       statements.push(["UPDATE jobs SET status='failed' WHERE id=? AND revision=(SELECT value FROM job_revision_sequence WHERE id=1)", job[1]]);
   }
-  statements.push(["UPDATE users SET next_due=? WHERE user_id=?" + guard + cardGuard, next, id, ...args, ...cardArgs]);
-  await store.batch(statements);
+  await complete(statements, ["UPDATE users SET next_due=? WHERE user_id=?" + guard + cardGuard, next, id, ...args, ...cardArgs]);
   return true;
 }
 

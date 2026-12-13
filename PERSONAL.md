@@ -103,11 +103,17 @@ and budget mode without user lists or private conversation text.
 ## Deploying a free pilot
 
 1. Preserve the existing Git and deployed Worker versions and local configuration.
-2. Create a new D1 database; apply **only** `personal/migrations/0001_personal.sql`
-   to that new database. Never apply it to the legacy bot database.
+2. Create a new D1 database and apply the SQL files in `personal/migrations/`
+   in numeric order. Never apply them to the legacy bot database.
 3. Copy `wrangler.personal.example.jsonc` to an ignored local config. Set the new
    database ID and service names. `SELF` binds the new Worker; `LEGACY` binds the
    existing Worker. Keep `workers_dev` and preview URLs disabled.
+   Use `personal/entry.js` as the entry point. After migration 0012 deploy with
+   `PERSONAL_GROUP_BUDGET` and `PERSONAL_USER_LEASE` both set to `"false"`.
+   Allow any previous 90-second leases to drain. Set either variable to
+   `"true"` to enable grouped background reservations or profile leases.
+   To disable a feature, set its variable to `"false"` and redeploy. Keep the
+   columns and the explicit value so active leases remain visible.
 4. Provision `BOT_TOKEN` and a new `PERSONAL_SHARED_SECRET` in the personal Worker.
    Set the same personal shared secret on the existing Worker. Keep it distinct
    from the existing parser and webhook secrets.

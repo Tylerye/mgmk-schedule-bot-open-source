@@ -18,6 +18,6 @@ if(config.main==='cloudflare/worker.js'){
  if(new URL(origin).hostname.split('.')[0]!==config.name)throw new Error('Configured origin does not match Worker name');
  for(const name of ['INTERACTIVE_BURST','INTERACTIVE_USER','INTERACTIVE_TOTAL'])if(!config.ratelimits?.some(r=>r.name===name))throw new Error('Missing ingress limiter');
 }
-if(config.main==='personal/worker.js' && (config.workers_dev!==false || config.preview_urls!==false))throw new Error('Personal worker must have no public or preview URLs');
+if(['personal/worker.js','personal/entry.js'].includes(config.main) && (config.workers_dev!==false || config.preview_urls!==false))throw new Error('Personal worker must have no public or preview URLs');
 if(!config.d1_databases?.length || config.d1_databases.some(d=>!d.database_id || d.database_id==='00000000-0000-0000-0000-000000000000'))throw new Error('Configure an explicit database binding');
 console.log('Deployment configuration validated; private values omitted.');

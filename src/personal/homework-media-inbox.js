@@ -8,7 +8,6 @@ const activeDraft = "s.key=?1 AND json_extract(s.value,'$.draft.until')>?2 "
   + "AND COALESCE(json_extract(s.value,'$.draft.editMode'),'new') IN ('new','media') "
   + "AND (json_extract(s.value,'$.draft.edit') IS NULL OR json_extract(s.value,'$.draft.editMode')='media') "
   + "AND EXISTS(SELECT 1 FROM users u WHERE u.user_id=?5 AND u.group_id=json_extract(s.value,'$.draft.group'))";
-const locked = "EXISTS(SELECT 1 FROM locks WHERE user_id=?5 AND expires_at>?2)";
 const uniqueFile = `NOT EXISTS(SELECT 1 FROM json_each(${draftMedia}) WHERE json_extract(value,'$.u')=?9)
   AND NOT EXISTS(SELECT 1 FROM json_each(s.value,'$.items') i, json_each(i.value,'$.media') m
   WHERE json_extract(i.value,'$.id')=json_extract(s.value,'$.draft.edit') AND json_extract(m.value,'$.u')=?9)`;
@@ -28,6 +27,7 @@ const hasRoomOrNotice = `(${room} OR COALESCE(json_extract(s.value,'$.draft.medi
 export async function enqueueHomeworkMedia(store, update, now) {
   const { userId, update_id: id, media, mediaGroup = null, caption } = update;
   const waiting = { update_id: id, userId, action: update.action, ...(mediaGroup ? { mediaGroup } : {}) };
+  const locked = "(" + store.activeLock("?5", "?2") + " IS NOT NULL)";
   const eligible = `${activeDraft} AND NOT ${locked} AND ${uniqueFile}`
     + (update.requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=?5 AND deleting=0)" : "");
   const ms = now.getTime(), day = now.toISOString().slice(0, 10);

@@ -1,3 +1,4 @@
+import { GroupBudget } from "../src/personal/group-budget.js";
 import { pendingPublications, claimPublication, ownsPublication } from "../src/personal/night-publication.js";
 import { reminderAllowed, reminderTime, reminderCandidates, sendReminder } from "../src/personal/homework-reminder.js";
 import { bearerMatches } from "../src/secret-compare.js";
@@ -159,22 +160,55 @@ async function kick(env, { inbox = true, delivery = true, due = false, fanout = 
   }
 }
 
-async function runUserLanes(env, users, path, startedAt, parallel = 4, startWindowMs = 2200) {
+export async function runReserved(env, context, { id, due, publication, owner, end }) {
+  const now = new Date();
+  if (env.PERSONAL_GROUP_BUDGET !== "true" || env.PERSONAL_DELIVERY_ENABLED === "false"
+    || now.getTime() >= end || !pilotAllowed(id)) throw Error("Invalid background dispatch");
+  const store = new PersonalStore(env.DB, env);
+  store.groupEnd = end;
+  const resume = publication ? { id: publication, valid: () => ownsPublication(store, publication, owner, Date.now()) } : null;
+  await deliver(store, env, context, id, now, "normal", due, false, resume);
+  return { read: store.read, written: store.written };
+}
+
+function deliver(store, env, context, id, now, mode, catchUp, interactive, resume) {
+  return deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
+    { now, mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
+      clock: Date.now, catchUp, resume, interactive, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
+      onInbox: wakeAfterDelivery(env, context, id) });
+}
+
+async function runUserLanes(env, store, context, users, startedAt, { due = false, publication, owner } = {}) {
+  const parallel = due ? 4 : DELIVERY_LANES, startWindowMs = due ? 2200 : 8500;
+  const path = id => due ? `/due/${id}` : `/delivery/${id}?background=1`
+    + (publication ? `&resume=${publication}&owner=${owner}` : "");
+  const group = env.PERSONAL_GROUP_BUDGET === "true" && context.exports?.Background && users.length > 1
+    ? new GroupBudget(store, startedAt) : null;
   // Keep independent CPU invocations. Pipeline D1/Telegram I/O across
   // recipients while spacing starts and enforcing the durable rate gate.
   const inFlight = new Set();
   let lastStart = 0;
   let failed = 0;
-  for (const { user_id: id } of users) {
-    if (inFlight.size >= parallel) await Promise.race(inFlight);
-    if (lastStart && Date.now() - startedAt >= startWindowMs) break;
-    if (lastStart) await wait(Math.max(0, 105 - (Date.now() - lastStart)));
-    lastStart = Date.now();
-    const lane = internal(env, path(id))
-      .catch(() => { failed++; }).finally(() => inFlight.delete(lane));
-    inFlight.add(lane);
+  let individual = !group;
+  try {
+    for (const [index, { user_id: id }] of users.entries()) {
+      if (inFlight.size >= parallel) await Promise.race(inFlight);
+      if (lastStart && Date.now() - startedAt >= startWindowMs) break;
+      const count = Math.min(parallel - inFlight.size, users.length - index);
+      if (!individual && !group.free && count > 1) individual = !await group.reserve(count, Date.now());
+      if (lastStart) await wait(Math.max(0, 105 - (Date.now() - lastStart)));
+      lastStart = Date.now();
+      const request = group?.free
+        ? group.dispatch(take => context.exports.Background({ props: { group: true } }).deliver(take),
+          { id, due, publication, owner })
+        : internal(env, path(id));
+      const lane = request.catch(() => { failed++; }).finally(() => inFlight.delete(lane));
+      inFlight.add(lane);
+    }
+  } finally {
+    await Promise.all(inFlight);
+    group?.close();
   }
-  await Promise.all(inFlight);
   if (failed) console.warn(JSON.stringify({ event: "personal_delivery_lane_error", failed }));
 }
 
@@ -516,10 +550,10 @@ export default {
         return json({ ok: true, inbox: 0, fanout: 0, due: 0, delivery: 0, recover: false });
       let inboxRow;
       if (/^\/inbox\/-?\d+$/u.test(path)) {
-        inboxRow = await store.first("SELECT i.*,(SELECT token FROM locks WHERE user_id=i.user_id AND expires_at>?) AS lock_token,"
+        inboxRow = await store.first("SELECT i.*," + store.activeLock("i.user_id") + " AS lock_token,"
           + earlierScreenReply("i.user_id", "i.update_id", "json_extract(i.payload,'$.messageId')", "?", "?")
           + " AS earlier_screen FROM inbox i WHERE i.update_id=? AND i.status='pending'",
-        now.getTime(), now.getTime() - screenHandoffMs, now.getTime(), Number(path.split("/")[2]));
+        ...store.lockTimes(now.getTime()), now.getTime() - screenHandoffMs, now.getTime(), Number(path.split("/")[2]));
         if (!inboxRow || !pilotAllowed(inboxRow.user_id)) return json({ ok: true });
         const pending = JSON.parse(inboxRow.payload);
         if (inboxRow.lock_token || (inboxRow.earlier_screen && isScheduleTap(pending))
@@ -666,7 +700,7 @@ export default {
         // Cron serves the oldest update of a user nobody is serving now. A busy
         // user no longer stops the pass, and a lease holder's update is left
         // to it, including by the cleanup below.
-        const free = "status='pending' AND NOT EXISTS(SELECT 1 FROM locks l WHERE l.user_id=inbox.user_id AND l.expires_at>?)";
+        const free = "status='pending' AND " + store.activeLock("inbox.user_id") + " IS NULL";
         // An update that could not be processed for half an hour is closed
         // without a reply: retrying it kept every Cron busy (07.12.2026).
         // Only fresh updates are ever processed, so the 21st stale one waits
@@ -675,10 +709,10 @@ export default {
         // of the queue, so an old row behind a fresh one is closed too.
         const stale = now.getTime() - STALE_INBOX_MS;
         await store.run("UPDATE inbox SET status='rejected',payload='{}',completed_at=? WHERE update_id IN "
-          + "(SELECT update_id FROM inbox WHERE " + free + " AND received_at<? ORDER BY update_id LIMIT 20)", now.getTime(), now.getTime(), stale);
+          + "(SELECT update_id FROM inbox WHERE " + free + " AND received_at<? ORDER BY update_id LIMIT 20)", now.getTime(), ...store.lockTimes(now.getTime()), stale);
         const fresh = (fields, skip) => store.first("SELECT " + fields + " FROM inbox WHERE " + free + " AND received_at>=?"
           + (skip.length ? " AND user_id NOT IN (" + skip.map(() => "?").join(",") + ")" : "")
-          + " ORDER BY update_id LIMIT 1", now.getTime(), stale, ...skip);
+          + " ORDER BY update_id LIMIT 1", ...store.lockTimes(now.getTime()), stale, ...skip);
         // A busy user is left to its lease holder; the pass moves on to the
         // next user, a few at most, so one slow user never blocks the rest.
         // The pump passes back the users found busy earlier in this Cron.
@@ -711,7 +745,7 @@ export default {
       }
       else if (path === "/tick/due") {
         const users = await store.all("SELECT user_id FROM users WHERE paused=0 AND blocked=0 AND next_due<=? ORDER BY next_due,user_id LIMIT 8", now.getTime());
-        await runUserLanes(env, users, id => `/due/${id}`, now.getTime());
+        await runUserLanes(env, store, context, users, now.getTime(), { due: true });
         const next = await store.first(pendingPriorities
           + "SELECT (SELECT user_id FROM users WHERE paused=0 AND blocked=0 AND next_due<=? ORDER BY next_due,user_id LIMIT 1) user_id,"
           + "EXISTS(SELECT 1 FROM jobs j WHERE j.status='pending' AND j.due<=?" + priorityRange
@@ -721,10 +755,7 @@ export default {
       } else if (/^\/due\/\d+$/u.test(path)) {
         const id = Number(path.split('/')[2]);
         if (budget.mode === 'normal' && pilotAllowed(id)) {
-          await deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
-            { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
-              clock: Date.now, catchUp: true, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
-              onInbox: wakeAfterDelivery(env, context, id) });
+          await deliver(store, env, context, id, now, budget.mode, true, false);
         }
       }
       else if (path === "/tick/delivery") {
@@ -741,7 +772,7 @@ export default {
           + "JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.last_api_at+" + deliveryChatInterval + "<=?"
           + range + eligibility + " AND u.blocked=0 ORDER BY j.priority,j.due LIMIT 128) "
           + "GROUP BY user_id ORDER BY MIN(priority),MIN(due),MIN(last_api_at) LIMIT ?", now.getTime(), now.getTime(), ...scope, DELIVERY_WAVE_USERS);
-        await runUserLanes(env, rows, id => `/delivery/${id}?background=1` + (resume ? `&resume=${resume.id}&owner=${owner}` : ""), now.getTime(), DELIVERY_LANES, 8500);
+        await runUserLanes(env, store, context, rows, now.getTime(), { publication: resume?.id, owner });
         // Skip still-cooling users without allocating their locks, intents and
         // HTTP lanes. Other subscribers can advance immediately; only a wave
         // with no eligible recipient waits for the earliest durable deadline.
@@ -757,13 +788,10 @@ export default {
         const id = Number(path.split("/")[2]);
         if (pilotAllowed(id)) {
           const background = url.searchParams.get("background") === "1";
-          const acquired = await deliverUser(store, new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), id,
-            { now, mode: budget.mode, ownerId: env.ADMIN_USER_ID, supportDetails: env.PERSONAL_SUPPORT_DETAILS, miniAppUrl: miniAppMenuUrl(env, id),
-              clock: Date.now, resume, interactive: !background, widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true", brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
-              onInbox: wakeAfterDelivery(env, context, id) });
+          const acquired = await deliver(store, env, context, id, now, budget.mode, false, !background, resume);
           if (background) return json({ ok: true });
           const next = await store.first("SELECT (SELECT MIN(due) FROM jobs WHERE user_id=? AND status='pending'" + manualJobsOnly("saving")
-            + ") due,CASE WHEN ? THEN EXISTS(SELECT 1 FROM locks WHERE user_id=? AND expires_at>?) ELSE 0 END AS locked",
+            + ") due,CASE WHEN ? THEN " + store.activeLock("?3", "?4") + " IS NOT NULL ELSE 0 END AS locked",
           id, acquired === false ? 1 : 0, id, Date.now());
           return json({ ok: true, busy: Boolean(next?.locked) && next.due != null && next.due <= now.getTime(),
             pending: next?.due != null, nextDue: next?.due ?? null });

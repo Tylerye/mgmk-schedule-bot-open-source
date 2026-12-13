@@ -15,6 +15,7 @@ const selectUser = (id, commandKeys = [], privacy = false) => ["SELECT u.*, p.va
   + "LEFT JOIN settings p ON p.key=?" + (privacy ? "" : " WHERE u.user_id=?"),
   `homework:${id}`, ...commandKeys, ...(privacy ? [id, `auto-pin:${id}`] : [`auto-pin:${id}`, id])];
 const ownsLock = ' AND EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)';
+const ownsProfile = " AND EXISTS(SELECT 1 FROM users WHERE user_id=? AND lease_token=?)";
 const readyJob = " FROM jobs WHERE user_id=? AND status='pending' AND due<=?";
 const deliveryFilter = mode => mode === "normal" ? commandsWhenIdle("jobs") : manualJobsOnly(mode);
 const noWaitingInbox = user => `NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=${user} AND status='pending' AND update_id>0 `
@@ -22,8 +23,8 @@ const noWaitingInbox = user => `NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=${u
 // A queued screen or callback can be the fallback of an earlier tap.
 export const deliveryInboxPriority = alias => ` AND (${alias}.kind IN ('reply','callback','rating-response') OR ${noWaitingInbox(alias + ".user_id")})`;
 const inboxBeforeTail = deliveryInboxPriority("jobs");
-const selectJob = (id, due, mode, token) => ["SELECT *" + readyJob + deliveryFilter(mode)
-  + inboxBeforeTail + (token ? ownsLock : '') + " ORDER BY priority,due,id LIMIT 1", id, due, ...(token ? [id, token] : [])];
+const selectJob = (id, due, mode, token, guard = ownsLock) => ["SELECT *" + readyJob + deliveryFilter(mode)
+  + inboxBeforeTail + (token ? guard : '') + " ORDER BY priority,due,id LIMIT 1", id, due, ...(token ? [id, token] : [])];
 export function jobConflictUpdate({ publication = false } = {}) {
   // An automatic refresh can also satisfy a pending manual request. Keep its
   // priority and verification, while allowing a publication to create a card.
@@ -37,7 +38,22 @@ export function jobConflictUpdate({ publication = false } = {}) {
 // D1 and the future SQLite runtime share this small async SQL interface.
 // All mutable data below belongs to the separate personal database.
 export class PersonalStore {
-  constructor(db, env = {}) { this.db = db; this.quota = personalQuota(env); this.canRecover = Boolean(env.LEGACY); this.read = 0; this.written = 0; }
+  constructor(db, env = {}) {
+    this.db = db;
+    this.leaseSchema = env.PERSONAL_USER_LEASE !== undefined;
+    this.userLease = env.PERSONAL_USER_LEASE === "true";
+    this.quota = personalQuota(env); this.canRecover = Boolean(env.LEGACY); this.read = 0; this.written = 0;
+  }
+  // Explicit false is the post-migration fallback. It must still exclude
+  // leases taken just before the switch. Unconfigured installations may run
+  // an older schema until they apply the migration.
+  activeLock(user, at = "?") {
+    const old = "(SELECT token FROM locks WHERE user_id=" + user + " AND expires_at>" + at + ")";
+    return this.leaseSchema
+      ? "COALESCE(" + old + ",(SELECT lease_token FROM users WHERE user_id=" + user + " AND lease_until>" + at + "))"
+      : old;
+  }
+  lockTimes(ms) { return this.leaseSchema ? [ms, ms] : [ms]; }
   measure(result) {
     this.read += result?.meta?.rows_read ?? 0;
     this.written += result?.meta?.rows_written ?? 0;
@@ -182,7 +198,7 @@ export class PersonalStore {
       + conflict.replace('revision=excluded.revision', 'revision=jobs.revision+1'), id, user.user_id, user.epoch, kind, date, priority, due, JSON.stringify(payload)];
   }
   async enqueue(user, kind, date, options) { return this.batch([this.jobStatement(user, kind, date, options)]); }
-  async lock(id, now, action, { deliveryMode, dueOnly = false, onInbox, admit, inboxWork } = {}) {
+  async lock(id, now, action, { deliveryMode, dueOnly = false, onInbox, admit, inboxWork, clock } = {}) {
     const token = (onInbox ? "delivery:" : "") + crypto.randomUUID();
     const admission = dueOnly
       ? ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=? AND "
@@ -190,10 +206,19 @@ export class PersonalStore {
       : deliveryMode === undefined ? admit ?? ["1"]
         : ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) AND EXISTS(SELECT 1" + readyJob
           + deliveryFilter(deliveryMode) + inboxBeforeTail + ")", id, id, now];
-    const claim = ["INSERT INTO locks(user_id,token,expires_at) SELECT ?,?,? WHERE "
-      + admission[0]
+    // Registration, deletion and inbox keep their original lock, even when
+    // the profile is absent or about to disappear. Both claims are atomic.
+    const profile = this.userLease && (dueOnly || deliveryMode !== undefined);
+    const guard = profile ? ownsProfile : ownsLock;
+    const claim = profile
+      ? ["UPDATE users SET lease_token=?,lease_until=? WHERE user_id=? AND lease_until<=?"
+        + " AND NOT EXISTS(SELECT 1 FROM locks WHERE user_id=? AND expires_at>?) AND " + admission[0] + " RETURNING lease_token AS token",
+        token, now + 90000, id, now, id, now, ...admission.slice(1)]
+      : ["INSERT INTO locks(user_id,token,expires_at) SELECT ?,?,? WHERE "
+      // Privacy admission contains OR. The lease guard must cover both alternatives.
+      + (admit ? "(" + admission[0] + ")" : admission[0]) + (this.leaseSchema ? " AND NOT EXISTS(SELECT 1 FROM users WHERE user_id=? AND lease_until>?)" : "")
       + " ON CONFLICT(user_id) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at WHERE locks.expires_at<=? RETURNING token",
-    id, token, now + 90000, ...admission.slice(1), now];
+    id, token, now + 90000, ...admission.slice(1), ...(this.leaseSchema ? [id, now] : []), now];
     let row, work;
     if (inboxWork) {
       const { updateId, commandKeys, privacy, prefetch = [], slot } = inboxWork;
@@ -209,12 +234,20 @@ export class PersonalStore {
     } else if (deliveryMode === undefined) row = await this.first(...claim);
     else {
       const [sql, ...args] = selectUser(id);
-      const [locked, user, job] = await this.batch([claim, [sql + ownsLock, ...args, id, token], selectJob(id, now, deliveryMode, token)]);
+      const [locked, user, job] = await this.batch([claim, [sql + guard, ...args, id, token], selectJob(id, now, deliveryMode, token, guard)]);
       row = locked.results[0];
       work = { user: decodeUser(user.results[0]), job: job.results[0] };
     }
     if (row?.token !== token) return false;
-    const unlock = ["UPDATE locks SET expires_at=0" + (onInbox ? ",token=?" : "") + " WHERE user_id=? AND token=?"
+    const releaseProfile = (update) => {
+      const [sql, ...args] = update ?? ["UPDATE users SET lease_token=NULL WHERE user_id=?", id];
+      const fields = update ? "lease_token=NULL,lease_until=0," : "lease_until=0,";
+      return [sql.replace("UPDATE users SET ", "UPDATE users SET " + fields)
+        + " AND lease_token=? RETURNING user_id" + (onInbox
+          ? ",(SELECT update_id FROM inbox WHERE user_id=? AND status='pending' ORDER BY update_id LIMIT 1) AS pending" : ""),
+        ...args, token, ...(onInbox ? [id] : [])];
+    };
+    const unlock = profile ? releaseProfile() : ["UPDATE locks SET expires_at=0" + (onInbox ? ",token=?" : "") + " WHERE user_id=? AND token=?"
       + (onInbox ? " RETURNING (SELECT update_id FROM inbox WHERE user_id=? AND status='pending' ORDER BY update_id LIMIT 1) AS pending" : ""),
     ...(onInbox ? [token.slice("delivery:".length)] : []), id, token, ...(onInbox ? [id] : [])];
     const wakeInbox = result => {
@@ -222,13 +255,25 @@ export class PersonalStore {
       if (pending != null) onInbox(pending);
     };
     let released = false;
-    const complete = async statements => {
+    const complete = async (statements, finalProfile) => {
+      if (profile && (statements.length || finalProfile)) {
+        // D1 batch has no JS transaction callback. SQLite RAISE is trigger-only,
+        // so fail JSON validation on a lost lease to roll back the WHOLE batch,
+        // including card receipts, job revisions and any pin follow-ups.
+        const assertOwner = ["SELECT json(CASE WHEN EXISTS(SELECT 1 FROM users WHERE user_id=? AND lease_token=? AND lease_until>?)"
+          + " THEN 'true' ELSE 'lost lease' END)", id, token, clock?.() ?? now];
+        const result = await this.batch([assertOwner, ...statements, releaseProfile(finalProfile)]);
+        released = Boolean(result.at(-1)?.results?.length);
+        if (released) wakeInbox(result.at(-1));
+        return result.slice(1, finalProfile ? undefined : -1);
+      }
+      if (finalProfile) statements = [...statements, finalProfile];
       const result = await this.batch([...statements, unlock]);
       released = true;
       wakeInbox(result.at(-1));
       return result.slice(0, -1);
     };
-    try { await action(token, work, complete); return true; }
+    try { await action(token, work, complete, guard); return true; }
     finally { if (!released) wakeInbox(await this.run(...unlock)); }
   }
   backgroundPaused(row) {
@@ -300,8 +345,9 @@ export class PersonalStore {
     // Measured D1 meta includes index writes. Reserve 2 additional writes/reads
     // for this accounting query and boundary races rather than undercount it.
     if (!this.reserved) return;
+    const reserved = this.reserved;
+    this.reserved = null; // Never retry an ambiguous refund, including a grouped one.
     await this.run("UPDATE budgets SET rows_read=rows_read+?,rows_written=rows_written+? WHERE day=?",
-      this.read + 2 - this.reserved.read, this.written + 2 - this.reserved.written, now.toISOString().slice(0, 10));
-    this.reserved = null;
+      this.read + 2 - reserved.read, this.written + 2 - reserved.written, now.toISOString().slice(0, 10));
   }
 }
