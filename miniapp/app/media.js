@@ -291,20 +291,25 @@ async function previewFile(item, file) {
   overlay(close);
   closeButton.focus({preventScroll:true});
   try {
-    const response = await api("file",{itemId:String(item.id),index:file.index,key:file.key},{raw:true});
+    const blob = await api("file", { itemId: String(item.id), index: file.index, key: file.key }, { blob: true });
+    if (closed) return;
     if (/\.pdf$/iu.test(file.name)) {
       const { viewPdf } = await import("./pdf-preview.js");
       if (closed) return;
-      dispose = await viewPdf(response, stage, tools, () => closed);
+      dispose = await viewPdf(blob, stage, tools, () => closed);
       if (closed) dispose?.();
     } else {
-      const bytes = await response.arrayBuffer();
-      if (closed) return;
-      const url = URL.createObjectURL(new Blob([bytes]));
+      const url = URL.createObjectURL(blob);
       resource = () => URL.revokeObjectURL(url);
       const image = make("img"); image.alt = file.name;
       image.onerror = () => { status.textContent = words().fileInChat; stage.replaceChildren(status); };
-      stage.replaceChildren(image); image.src = url;
+      image.onload = () => {
+        if (closed) return;
+        stage.className = "image-stage";
+        dispose = imageControls(layer, stage, image, close).dispose;
+        stage.replaceChildren(image);
+      };
+      image.src = url;
     }
   } catch {
     if (!closed) { status.textContent = words().fileInChat; stage.replaceChildren(status); }
@@ -432,23 +437,20 @@ function openViewer(id, start) {
   const stage = make("div", null, "image-stage"), image = make("img"), bottom = make("div", null, "viewer-bottom");
   image.alt = words().addPhoto;
   const count = make("span");
-  function close() { unmount(); overlay(null); }
+  function close() { controls.dispose(); unmount(); overlay(null); }
   const closeButton = button(words().close, "viewer-close", close);
   top.append(count, closeButton);
   layer.setAttribute("aria-label", words().addPhoto);
   stage.append(image);
-  let position = start, scale = 1, x = 0, y = 0;
-  function transform() {
-    // A zoomed photo may move only as far as its enlarged edges reach.
-    const box = stage.getBoundingClientRect(), mx = box.width * (scale - 1) / 2, my = box.height * (scale - 1) / 2;
-    x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y));
-    image.style.transform = "translate(" + x + "px," + y + "px) scale(" + scale + ")";
-  }
+  let position = start;
+  const controls = imageControls(layer, stage, image, close, delta => show(position + delta));
   function show(next) {
     if (next < 0 || next >= files.length) return;
-    position = next; scale = 1; x = y = 0; transform();
+    position = next; controls.reset();
     count.textContent = words().photoOf(next + 1, files.length);
     [...dots.children].forEach((dot, n) => dot.classList.toggle("on", n === next));
+    // Hiding the focused arrow would send subsequent keys to the document.
+    if (stage.contains(document.activeElement)) stage.focus({ preventScroll: true });
     prevButton.hidden = next === 0; nextButton.hidden = next === files.length - 1;
     image.removeAttribute("src");
     let healing = false;
@@ -480,15 +482,36 @@ function openViewer(id, start) {
   layer.append(top, stage, bottom);
   const unmount = modalLayer(layer);
   overlay(close); closeButton.focus({preventScroll:true});
-  layer.onkeydown = e => {
-    if (e.key === "ArrowLeft") show(position - 1);
-    if (e.key === "ArrowRight") show(position + 1);
-  };
+  show(start);
+}
+
+// Same fit as .image-stage img, before the CSS transform (including subpixel sizes).
+function fittedSize(image, box) {
+  const { naturalWidth: w, naturalHeight: h } = image;
+  const fit = w && h ? Math.min(1, box.width / w, box.height / h) : 0;
+  return { width: w * fit, height: h * fit };
+}
+
+function imageControls(layer, stage, image, close, step) {
+  let scale = 1, x = 0, y = 0, animation;
+  function transform() {
+    animation?.cancel();
+    const box = stage.getBoundingClientRect(), size = fittedSize(image, box);
+    const mx = Math.max(0, (size.width * scale - box.width) / 2);
+    const my = Math.max(0, (size.height * scale - box.height) / 2);
+    x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y));
+    image.style.transform = "translate(" + x + "px," + y + "px) scale(" + scale + ")";
+    stage.classList.toggle("zoomed", scale > 1);
+  }
+  const resize = new ResizeObserver(transform);
+  resize.observe(stage);
+  layer.tabIndex = stage.tabIndex = -1;
   const points = new Map();
-  let origin, pinch, lastTap = null;
+  let origin, pinch, lastTap = null, lastTouch = -Infinity;
   const center = () => { const r = stage.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
   const pair = () => { const [a, b] = [...points.values()]; return { span: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
   const zoomAt = (target, px, py) => {
+    target = Math.max(1, Math.min(5, target));
     const c = center(), ratio = target / scale;
     x = px - c.x - (px - c.x - x) * ratio; y = py - c.y - (py - c.y - y) * ratio; scale = target;
     if (scale <= 1) { scale = 1; x = y = 0; }
@@ -496,20 +519,54 @@ function openViewer(id, start) {
   const animateTo = () => {
     const from = image.style.transform;
     transform();
-    if (!document.body.classList.contains("lite")) image.animate([{ transform: from }, { transform: image.style.transform }], { duration: 200, easing: "cubic-bezier(.2,.8,.25,1)" });
+    if (!document.body.classList.contains("lite")) animation = image.animate([{ transform: from }, { transform: image.style.transform }], { duration: 200, easing: "cubic-bezier(.2,.8,.25,1)" });
+  };
+  function toggle(e) {
+    zoomAt(scale > 1 ? 1 : 2.5, e.clientX, e.clientY);
+    animateTo();
+  }
+  stage.addEventListener("wheel", e => {
+    e.preventDefault();
+    if (!image.naturalWidth || !e.deltaY) return;
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? stage.clientHeight : 1;
+    zoomAt(scale * Math.exp(-e.deltaY * unit * (e.ctrlKey ? .01 : .003)), e.clientX, e.clientY);
+    transform();
+  }, { passive: false });
+  stage.ondblclick = e => {
+    // Some WebViews synthesize a mouse double click after a double tap.
+    if (!image.naturalWidth || e.target.closest("button") || e.timeStamp - lastTouch < 500) return;
+    e.preventDefault();
+    toggle(e);
+  };
+  layer.onkeydown = e => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (step && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      step(e.key === "ArrowLeft" ? -1 : 1);
+      return;
+    }
+    if (!image.naturalWidth || !["+", "=", "-", "0"].includes(e.key)) return;
+    e.preventDefault();
+    const c = center();
+    zoomAt(e.key === "0" ? 1 : scale * (e.key === "-" ? .8 : 1.25), c.x, c.y);
+    transform();
   };
   stage.onpointerdown = e => {
-    if (e.target.closest("button")) return;
+    if (e.button !== 0 || e.target.closest("button")) return;
     try { stage.setPointerCapture(e.pointerId); } catch { /* Synthetic or already released pointer. */ }
     points.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (points.size === 1) origin = { x: e.clientX, y: e.clientY, t: e.timeStamp };
-    if (points.size === 2) { const p = pair(); pinch = { span: p.span, x: p.x, y: p.y, scale, ox: x, oy: y }; origin = null; }
+    if (points.size === 2) {
+      lastTap = origin = null;
+      const p = pair();
+      pinch = { span: Math.max(1, p.span), x: p.x, y: p.y, scale, ox: x, oy: y };
+    }
   };
   stage.onpointermove = e => {
     const before = points.get(e.pointerId);
     if (!before) return;
     points.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (points.size === 2 && pinch) {
+    if (points.size === 2 && pinch && image.naturalWidth) {
       const p = pair(), c = center(), target = Math.max(1, Math.min(5, pinch.scale * p.span / pinch.span)), ratio = target / pinch.scale;
       scale = target;
       x = p.x - c.x - (pinch.x - c.x - pinch.ox) * ratio; y = p.y - c.y - (pinch.y - c.y - pinch.oy) * ratio;
@@ -519,20 +576,28 @@ function openViewer(id, start) {
   };
   stage.onpointercancel = e => { points.delete(e.pointerId); origin = null; if (!points.size) pinch = null; };
   stage.onpointerup = e => {
-    points.delete(e.pointerId);
+    if (!points.delete(e.pointerId)) return;
+    if (e.pointerType !== "mouse") lastTouch = e.timeStamp;
     if (points.size < 2) pinch = null;
     if (points.size || !origin) return;
     const dx = e.clientX - origin.x, dy = e.clientY - origin.y, still = Math.hypot(dx, dy) < 12;
-    if (still) {
+    if (still && e.pointerType !== "mouse" && image.naturalWidth) {
       // Two quick taps zoom in at the finger, or back out.
       if (lastTap && e.timeStamp - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 40) {
-        zoomAt(scale > 1 ? 1 : 2.5, e.clientX, e.clientY); animateTo(); lastTap = null;
+        toggle(e); lastTap = null;
       } else lastTap = { t: e.timeStamp, x: e.clientX, y: e.clientY };
     } else if (scale === 1) {
       if (dy > 80 && dy > Math.abs(dx)) close();
-      else if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) show(position + (dx < 0 ? 1 : -1));
+      else if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) step?.(dx < 0 ? 1 : -1);
     }
     origin = null;
   };
-  show(start);
+  return {
+    reset() {
+      scale = 1; x = y = 0;
+      points.clear(); origin = pinch = lastTap = null;
+      transform();
+    },
+    dispose() { resize.disconnect(); animation?.cancel(); },
+  };
 }
