@@ -18,3 +18,14 @@ export function miniAppMenuUrl(env, id) {
   } catch { /* Missing or invalid URL keeps the menu unchanged. */ }
   return null;
 }
+
+// "all" enables the design for everyone. Roll back with "owner", usernames or numeric
+// IDs, comma separated. Teacher access also requires approval by numeric ID.
+export function previewAllowed(value, id, username, ownerId) {
+  if (!Number.isSafeInteger(id) || id <= 0) return false;
+  if (value === "all") return true;
+  const list = String(value ?? "").toLowerCase().split(",").map(item => item.trim().replace(/^@/u, "")).filter(Boolean);
+  if (list.includes("owner") && String(id) === String(ownerId)) return true;
+  return list.includes(String(id)) || (typeof username === "string" && username !== ""
+    && !/^(?:off|owner|all|\d+)$/iu.test(username) && list.includes(username.toLowerCase()));
+}

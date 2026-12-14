@@ -389,8 +389,8 @@ function dayShell(date, entries, published) {
   return { date, source: published.has(date) ? "pdf" : entries.length ? "plan" : "none", preliminary };
 }
 
-export async function directoryView(store, userId, query = {}, now = new Date(), { charge } = {}) {
-  try { return await view(store, userId, query, now, { charge }); }
+export async function directoryView(store, userId, query = {}, now = new Date(), { charge, span } = {}) {
+  try { return await view(store, userId, query, now, { charge, span }); }
   catch (error) { if (error instanceof DirectoryBusy) return { ok: false, status: "busy" }; throw error; }
 }
 
@@ -399,7 +399,7 @@ async function view(store, userId, query, now, context) {
   if (!["group", "teacher", "room"].includes(kind)) return { ok: false, status: "bad-request" };
   const id = typeof query.id === "string" ? clean(query.id).slice(0, 180) : "";
   if (!id) return listView(store, kind, now, context);
-  const span = range(now, query.week === true);
+  const span = context.span ?? range(now, query.week === true);
   const base = { ok: true, kind, id, now: minskNow(now), today: span.today, week: { from: span.start, to: span.end } };
 
   if (kind === "group") {

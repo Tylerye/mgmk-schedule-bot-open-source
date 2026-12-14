@@ -1,11 +1,14 @@
-import { miniAppIdentity } from "./miniapp-auth.js";
-import { appEnabled } from "../src/personal/miniapp-access.js";
+import { miniAppIdentity, miniAppUsername } from "./miniapp-auth.js";
+import { appEnabled, previewAllowed } from "../src/personal/miniapp-access.js";
 import { appAction, appUpdateId, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { attachmentKeyValid, collectHomeworkMedia, mediaKey } from "../src/personal/homework-media.js";
 import { InputError, readJson } from "./request-json.js";
 import { openUpload } from "./miniapp-upload.js";
 import { attachmentFingerprint, attachmentIndexValid, makeFileLink, verifyFileLink } from "./miniapp-file-link.js";
 import { accountRequest } from "./account-privacy.js";
+import { authorCopy, dispatchTeacherBatch } from "./teacher-batch.js";
+import { groupHomework, teacherHomework } from "./teacher-homework.js";
+import { applicationView, applyTeacher, teacherApplication } from "./teacher-apply.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 import { ideaRequest, ideasAllowed } from "../src/personal/ideas.js";
 
@@ -40,13 +43,13 @@ export function uploadMatchesType(file, bytes) {
   }
 }
 
-async function telegram(token, method, body, headers) {
-  const response = await fetch("https://api.telegram.org/bot" + token + "/" + method, { method: "POST", redirect: "manual", body, headers });
+async function telegram(token, method, body, headers, signal) {
+  const response = await fetch("https://api.telegram.org/bot" + token + "/" + method, { method: "POST", redirect: "manual", body, headers, signal });
   const data = await response.json().catch(() => null);
   if (response.ok && data?.ok === true) return { result: data.result };
   const rejected = [400, 401, 403, 413, 429].includes(response.status)
     && data?.ok === false && data.error_code === response.status;
-  return { rejected };
+  return { rejected, status: response.status, retryAfter: data?.parameters?.retry_after };
 }
 
 // Authorization and attachment-key validation still run on every request.
@@ -59,7 +62,8 @@ async function telegramFile(token, id, limit = Infinity, signal = AbortSignal.ti
   for (;;) {
     let file = hit;
     if (!file) {
-      const { result } = await telegram(token, "getFile", new URLSearchParams({ file_id: id }));
+      const { result, status, retryAfter } = await telegram(token, "getFile", new URLSearchParams({ file_id: id }), undefined, signal);
+      if (status === 429 || status >= 500) throw Object.assign(Error("getFile unavailable"), { status, retryAfter });
       const path = result?.file_path;
       if (typeof path !== "string" || !/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/u.test(path)) return null;
       file = { path, size: result.file_size, expires: Date.now() + 50 * 60000 };
@@ -82,11 +86,10 @@ async function telegramFile(token, id, limit = Infinity, signal = AbortSignal.ti
   }
 }
 
-// Up to ten JPEGs, 48 KiB each. Enforce the bound even for chunked downloads.
-async function thumbnail(token, id) {
+// Enforce a per-slot bound even for chunked downloads.
+async function thumbnail(token, id, limit, signal) {
   if (!mediaKey(id)) return null;
-  const limit = 48 * 1024;
-  const response = await telegramFile(token, id, limit);
+  const response = await telegramFile(token, id, limit, signal);
   if (!response?.ok || !response.body || Number(response.headers.get("content-length")) > limit) {
     await response?.body?.cancel();
     return null;
@@ -95,7 +98,12 @@ async function thumbnail(token, id) {
   let length = 0;
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) return new Blob(chunks);
+    if (done) {
+      const expected = Number(response.headers.get("content-length"));
+      if (!length || (expected && !response.headers.has("content-encoding") && length !== expected))
+        throw Error("incomplete photo");
+      return new Blob(chunks);
+    }
     length += value.byteLength;
     if (length > limit) { await reader.cancel(); return null; }
     chunks.push(value);
@@ -104,25 +112,48 @@ async function thumbnail(token, id) {
 
 // Big-endian uint32 lengths in request order, followed by the raw files.
 // Zero means the client should use its existing full-photo queue for that slot.
-async function thumbnailBatch(token, ids) {
+// Album clients can also use legacy photos without a small Telegram size.
+async function thumbnailBatch(token, ids, originals, large) {
+  const deadline = AbortSignal.timeout(18000);
+  // One slow file must not consume the whole album deadline. Retry only
+  // failed reads, with the original authorization and no extra D1 lookups.
+  let retries = 4;
+  async function part(id, limit, timeout) {
+    for (let attempt = 0; !deadline.aborted; attempt++) {
+      try {
+        return await thumbnail(token, id, limit, AbortSignal.any([deadline, AbortSignal.timeout(timeout)]));
+      } catch (error) {
+        if (!originals || attempt || !retries || deadline.aborted) return null;
+        const delay = error.status === 429 ? (Number(error.retryAfter) || 30) * 1000 : 150;
+        if (delay > 2000) return null;
+        retries--;
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+    return null;
+  }
   const lengths = new DataView(new ArrayBuffer(ids.length * 4)), parts = [];
-  let next = 0;
+  let next = 0, remaining = 3 * MiB - lengths.byteLength;
   async function download() {
     while (next < ids.length) {
       const i = next++;
-      const blob = await thumbnail(token, ids[i]).catch(() => null);
+      let blob = await part(ids[i], originals ? 192 * 1024 : 48 * 1024, 3000);
+      const full = !blob?.size && Boolean(originals?.[i]);
+      if (full && remaining > 0) blob = await part(originals[i], Math.min(remaining, large ? 2 * MiB : MiB), 5000);
+      if (blob?.size > remaining) blob = null;
+      remaining -= blob?.size ?? 0;
       parts[i] = blob ?? new Blob([]);
-      lengths.setUint32(i * 4, parts[i].size);
+      lengths.setUint32(i * 4, parts[i].size + (full && parts[i].size ? 0x80000000 : 0));
     }
   }
-  await Promise.all([download(), download(), download()]);
+  await Promise.all(Array.from({ length: Math.min(5, ids.length) }, download));
   return new Response(new Blob([lengths.buffer, ...parts]), {
     headers: { ...jsonHeaders, "content-type": "application/octet-stream" },
   });
 }
 
 export async function miniAppApi(request, env, route, context) {
-  if (!["bootstrap", "media", "file", "thumbs"].includes(route)) return handle(request, env, route);
+  if (!["bootstrap", "media", "file", "thumbs"].includes(route)) return handle(request, env, route, undefined, context);
   const stages = [];
   let start = performance.now();
   function mark(name) {
@@ -157,11 +188,14 @@ async function handle(request, env, route, mark = () => {}, context) {
     && await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(id).first()) return fail(403);
   mark("main");
   const ideas = ideasAllowed(env.PERSONAL_IDEAS, id, env.ADMIN_USER_ID);
+  const username = !linked && miniAppUsername(request.headers.get("authorization"));
+  const preview = !linked && previewAllowed(env.MINIAPP_PREVIEW, id, username, env.ADMIN_USER_ID);
+  if ((route === "teacher" || route === "teacher-hw") && !preview) return fail(404);
   if (route === "ideas" && !ideas) return fail(404);
-  const personal = async (path, data) => {
+  const personal = async (path, data, { signal } = {}) => {
     const response = await env.PERSONAL.fetch("https://personal.internal/" + path, { method: "POST",
       headers: { authorization: "Bearer " + env.PERSONAL_SHARED_SECRET, "content-type": "application/json" },
-      body: JSON.stringify({ ...data, userId: id }) });
+      signal, body: JSON.stringify({ ...data, userId: id }) });
     if (route === "media" && response.status === 409 && (path === "miniapp/upload" || path === "inbox")) {
       const reason = (await response.json().catch(() => null))?.reason;
       if (["upload_busy", "uploads_paused", "attachment_limit", "upload_uncertain"].includes(reason))
@@ -187,15 +221,25 @@ async function handle(request, env, route, mark = () => {}, context) {
   // Recovering an interrupted album is not a new Mini App open.
   const opening = route === "bootstrap" && url.searchParams.get("sync") !== "media";
   const bootstrap = async v => {
-    const response = personal("miniapp/bootstrap", { v, checkEntry: route === "bootstrap", lang: url.searchParams.get("lang"), countOpen: opening });
-    const result = await response;
+    const response = personal("miniapp/bootstrap", { v, checkEntry: route === "bootstrap", lang: url.searchParams.get("lang"), countOpen: opening, ...(preview && opening && username && { previewUsername: username }) });
+    const [result, application] = await Promise.all([response, preview ? teacherApplication(env.DB, id) : null]);
     const data = await result.json();
     if (route === "bootstrap") {
       mark("privacy");
       if (["consent", "deleting"].includes(data.status)) return Response.json(data, { headers: jsonHeaders });
       if (result.headers.get("x-app-entry") !== "1") return fail(503);
     }
-    return Response.json({ ...data, privacy: true, ...(ideas && data.status === "ready" && { ideas: true }) }, { headers: jsonHeaders });
+    // Consent is durable before the bot inbox creates the users row. The
+    // first authenticated launch can already choose a role during that gap.
+    if (data.status === "no-user" && preview) data.status = "no-group";
+    // One indexed read, only for the preview accounts. A teacher may have no
+    // student group at all, so "no-group" carries the request too.
+    const shown = preview && (data.status === "ready" || data.status === "no-group");
+    const teacher = shown ? applicationView(application) : null;
+    const assignments = shown && data.status === "ready" && teacher?.status !== "approved"
+      ? await groupHomework(env.DB, data.group?.id) : null;
+    return Response.json({ ...data, privacy: true, ...(teacher && { teacher }),
+      ...(assignments && { teacherHomework: assignments }), ...(ideas && data.status === "ready" && { ideas: true }), ...(shown && { preview: true }) }, { headers: jsonHeaders });
   };
   if (route === "consent") {
     const input = await readJson(request, 128);
@@ -211,6 +255,33 @@ async function handle(request, env, route, mark = () => {}, context) {
   const preferences = await account(false);
   mark("privacy");
   if (!preferences.allowed) return fail(403);
+  if (route === "teacher-hw") {
+    const input = await readJson(request, 16384);
+    try {
+      const result = await teacherHomework(env.DB, id, input, personal, username, new Date(), env.WORKER_PUBLIC_ORIGIN || url.origin,
+        (item, groupKey) => {
+          context?.waitUntil?.(dispatchTeacherBatch(env, { target: { author: id, groupKey, id: item.id } })
+            .catch(() => console.warn("teacher_batch_deferred")));
+          context?.waitUntil?.(authorCopy(env, id, item, groupKey, preferences)
+            .catch(() => console.warn("teacher_copy_unknown")));
+        });
+      return Response.json(result, { headers: jsonHeaders });
+    } catch (error) {
+      if (error instanceof InputError && error.status === 400 && ["lesson", "date", "text"].includes(error.message))
+        return Response.json({ ok: false, reason: error.message }, { status: 400, headers: jsonHeaders });
+      throw error;
+    }
+  }
+  if (route === "teacher") {
+    const fields = new URLSearchParams(String(request.headers.get("authorization")).slice(4));
+    let user = null;
+    try { user = JSON.parse(fields.get("user")); } catch { /* Verified above; names are optional. */ }
+    // Names, keys and groups are taken from the same directory the client lists.
+    const directory = async kind => (await (await personal("miniapp/directory", { kind })).json()).items;
+    const outcome = await applyTeacher(env, id, user, await readJson(request, 1024), directory);
+    if (!outcome.ok) return fail(outcome.status);
+    return bootstrap(1);
+  }
   if (route === "ideas") {
     // A 500-character answer fits even with four UTF-8 bytes per character.
     const idea = ideaRequest(await readJson(request, 4096));
@@ -286,10 +357,10 @@ async function handle(request, env, route, mark = () => {}, context) {
       || files.some(ref => !Number.isInteger(ref?.index) || !attachmentIndexValid(ref.index) || !attachmentKeyValid(ref.key))
       || new Set(files.map(ref => ref.index)).size !== files.length) return fail(400);
     const refs = files.map(({ index, key }) => ({ index, key }));
-    const { ids } = await (await personal("miniapp/thumbs", { itemId, files: refs, requirePrivacy: true })).json();
+    const { ids, originals } = await (await personal("miniapp/thumbs", { itemId, files: refs, album: input.album === true, requirePrivacy: true })).json();
     if (!Array.isArray(ids) || ids.length !== files.length) return fail(502);
     mark("file");
-    const batch = await thumbnailBatch(env.BOT_TOKEN, ids);
+    const batch = await thumbnailBatch(env.BOT_TOKEN, ids, input.album === true ? originals : null, input.large === true);
     mark("telegram");
     return batch;
   }
@@ -322,6 +393,9 @@ async function handle(request, env, route, mark = () => {}, context) {
   }
   const action = appAction(input), update_id = await appUpdateId(id, input.requestId);
   if (!action || !update_id) return fail(400);
-  await personal("inbox", { ...action, update_id, source: "miniapp", requirePrivacy: true });
+  const teacherLanguage = preview && /^lang:(ru|en)$/u.test(action.action)
+    && (await teacherApplication(env.DB, id))?.status === "approved";
+  await personal("inbox", { ...action, update_id, source: "miniapp", requirePrivacy: true,
+    ...(teacherLanguage && { teacherLanguage: true }) });
   return bootstrap(1);
 }

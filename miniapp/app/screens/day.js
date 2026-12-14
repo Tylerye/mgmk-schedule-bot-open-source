@@ -2,8 +2,9 @@ import { capital, format, haptic, lessonsOf, longDate, minutes, noon, nowTime, p
 import { Banner, button, EmptyState, icon, make } from "../ui.js";
 import { closeSheet, invalidateRoot, lowMotion, Sheet } from "../nav.js";
 import { subjectId, subjectLabel } from "../subjects.js";
-import { openTask } from "./study.js";
+import { openTask, openTeacherTask, teacherTasks } from "./study.js";
 import { lessonView, saveSplit } from "../subgroups.js";
+import { holdSnow, OwlEmpty, sceneArt, winterSeason } from "../preview.js";
 
 export function defaultDay(days, date = today(), time = nowTime()) {
   if (lessonsOf(days.find(day => day.date === date)).some(lesson => lesson.end > time)) return date;
@@ -131,18 +132,25 @@ function NoteRow([first, ...rest]) {
 }
 // A full-width bar in the text column of the class, so it lines up with the
 // subject and the room. Several tasks say how many and open a short list.
+const openAny = task => task.fromTeacher ? openTeacherTask(task) : openTask(task.id);
 function HomeworkLink(own) {
-  const w = words(), link = button(null, "hw-link", () => own.length === 1 ? openTask(own[0].id) : taskList(own));
-  link.append(icon("task"), make("span", own.length === 1 ? w.hwOpen : w.hwCount(own.length), "hw-label"), icon("chevron", "icon hw-chevron"));
+  const w = words(), teacher = own.some(t => t.fromTeacher);
+  const link = button(null, "hw-link" + (teacher ? " from-teacher" : ""), () => own.length === 1 ? openAny(own[0]) : taskList(own));
+  const label = own.length > 1 ? w.hwCount(own.length) : teacher ? (state.lang === "en" ? "Homework from the teacher" : "ДЗ от преподавателя") : w.hwOpen;
+  link.append(icon(teacher ? "cap" : "task"), make("span", label, "hw-label"), icon("chevron", "icon hw-chevron"));
   link.setAttribute("aria-label", w.homework + " · " + own[0].subject);
   return link;
 }
 function taskList(own) {
   Sheet(own[0].subject, parent => {
     const card = make("section", null, "card");
+    // Own and the teacher's side by side: the label says whose it is.
     for (const task of own) {
-      const row = button(null, "list-row", () => { closeSheet(true); openTask(task.id); });
-      row.append(make("span", task.text, "row-label clamp"), icon("chevron", "icon row-chevron"));
+      const row = button(null, "list-row hw-choice", () => { closeSheet(true); openAny(task); });
+      const text = make("span", null, "row-label");
+      text.append(make("small", task.fromTeacher ? task.teacher : (state.lang === "en" ? "Mine" : "Мое"), "hw-whose" + (task.fromTeacher ? " teacher" : "")),
+        make("span", task.text, "clamp"));
+      row.append(icon(task.fromTeacher ? "cap" : "task", "icon row-icon"), text, icon("chevron", "icon row-chevron"));
       card.append(row);
     }
     parent.append(card);
@@ -235,8 +243,10 @@ function dayList(item, tasks, group, changed, view) {
   const note = dayBanner(item);
   if (note) box.append(note);
   const time = item.date === today() ? nowTime() : null;
-  if (!item.events.length) box.append(EmptyState(item.source !== "none" ? w.emptyDay
-    : sunday(item.date) ? w.dayOff : item.date < today() ? w.nonePast : w.none));
+  if (!item.events.length) {
+    const empty = EmptyState(item.source !== "none" ? w.emptyDay : sunday(item.date) ? w.dayOff : item.date < today() ? w.nonePast : w.none);
+    box.append(state.data?.preview ? OwlEmpty(empty) : empty);
+  }
   let previous;
   const places = badgePlaces(item.events, tasks.filter(t => t.date === item.date), group, time);
   for (const event of view === "room" || view === "teacher" ? mergeSlots(item.events) : item.events) {
@@ -274,7 +284,7 @@ function Count(text, duration) {
 // never read as the time until the break.
 const timed = event => event.type === "lesson" || Boolean(event.subject && event.start && event.end);
 const titleOf = (event, group) => event.type === "lesson" ? (lessonView(event, group).own ?? event).subject : event.subject;
-function NowCard(day, group, slide) {
+function NowCard(day, group, slide, mode) {
   const w = words(), time = nowTime(), items = day.events.filter(timed);
   const at = items.findIndex(item => item.end > time), event = items[at];
   if (!event) return null;
@@ -287,6 +297,7 @@ function NowCard(day, group, slide) {
   const head = make("div", null, "now-head"), left = minutes(running ? event.end : event.start) - minutes(time);
   const previous = items[at - 1], inBreak = !running && previous && previous.end <= time;
   const lunch = inBreak && day.events.some(item => item.type === "lunch" && item.start <= time && time < item.end);
+  if (state.data.preview) return HeroCard(card, { event, lesson, view, chosen, running, inBreak, lunch, left, previous, time, mode, number: lesson ? lessonWord(day, event, group) : "" });
   head.append(make("span", running ? w.now : inBreak ? (lunch ? w.lunchNow : w.breakNow) : w.inMinutes(left), "now-label"),
     running || inBreak ? Count(w.left(left), w.duration(left)) : make("span", event.start, "now-time"));
   card.append(head);
@@ -314,7 +325,73 @@ function NowCard(day, group, slide) {
   if (next) card.append(make("span", w.next + ": " + titleOf(next, group) + " · " + next.start, "now-next"));
   return card;
 }
-function DayHeader(date, heading, preliminary) {
+// A long subject shrinks until its longest word fits the line, so
+// «Производственное» never breaks in the middle. Refits on resize.
+const fitted = new WeakMap();
+const fitObserver = typeof ResizeObserver === "function" ? new ResizeObserver(entries => entries.forEach(entry => fit(entry.target))) : null;
+function fit(node) {
+  const width = node.clientWidth;
+  if (!width || fitted.get(node) === width) return;
+  fitted.set(node, width);
+  node.classList.remove("tight");
+  node.style.fontSize = "";
+  let size = parseFloat(getComputedStyle(node).fontSize);
+  while (node.scrollWidth > width + 1 && size > 17) node.style.fontSize = --size + "px";
+  if (node.scrollWidth > width + 1) node.classList.add("tight");
+}
+// The web font arrives later and is wider than the fallback: fit again.
+const refitAll = () => document.querySelectorAll(".hero-title").forEach(node => { fitted.delete(node); fit(node); });
+document.fonts?.addEventListener?.("loadingdone", refitAll);
+document.fonts?.ready?.then(refitAll, () => {});
+function fitTitle(node) {
+  if (fitObserver) fitObserver.observe(node);
+  return node;
+}
+// Preview: the compact card from the design. A scene on the right in winter,
+// the class in large type, the room and the teacher, the wave and time left.
+// A lesson number in the PDF is a 45-minute lesson. Two lessons of the same
+// subject in one pair (1–2, 3–4…) make a pair; otherwise it is a lesson.
+function lessonWord(day, event, group) {
+  const n = event.number, en = state.lang === "en";
+  if (!(n > 0)) return "";
+  const partner = day.events.find(e => e.type === "lesson" && e.number === (n % 2 ? n + 1 : n - 1));
+  if (partner && titleOf(partner, group) === titleOf(event, group)) return en ? "pair " + Math.ceil(n / 2) : Math.ceil(n / 2) + "-я пара";
+  return en ? "lesson " + n : n + "-й урок";
+}
+function HeroCard(card, { event, lesson, view, chosen, running, inBreak, lunch, left, previous, time, mode, number }) {
+  const w = words(), en = state.lang === "en";
+  card.classList.add("hero");
+  if (winterSeason()) { card.classList.add("with-art"); card.append(sceneArt()); }
+  const label = make("span", null, "now-label");
+  // A long gap between the teacher's classes is a free window, not a break.
+  const gap = inBreak ? minutes(event.start) - minutes(previous.end) : 0;
+  const pause = lunch ? w.lunchNow : mode === "teacher" && gap > WINDOW ? (en ? "Free window" : "Окно") : w.breakNow;
+  label.append(make("i"), running ? [w.now, number].filter(Boolean).join(" · ") : inBreak ? pause : w.inMinutes(left));
+  card.append(label);
+  const split = view?.split && !view.own;
+  const title = split ? (sameSubject(view.split) ? event.subject : [...new Set(view.split.variants.map(v => v.subject))].join(" / ")) : chosen.subject;
+  card.append(fitTitle(make("strong", title, "hero-title")));
+  if (split) card.append(make("span", w.splitCount(view.split.variants.length) + " · " + w.splitHint, "hero-by"));
+  else if (lesson) {
+    const room = roomName(chosen.room);
+    if (room) {
+      const where = make("span", null, "hero-where");
+      where.append(icon("pin"), /^\d/u.test(room) ? (en ? "Room " : "Кабинет ") + room : room);
+      card.append(where);
+    }
+    // The teacher sees whom they teach; a student sees who teaches.
+    const by = mode === "teacher" ? (event.slot ?? [event]).flatMap(item => item.groups ?? []).filter((g, i, all) => all.indexOf(g) === i).join(", ")
+      : person(chosen.teacher);
+    if (by) card.append(make("span", by, "hero-by"));
+  }
+  const from = inBreak ? previous.end : event.start, to = inBreak ? event.start : event.end;
+  if (running || inBreak) card.append(Wave(share(from, to, time)));
+  const foot = make("span", null, "hero-foot");
+  foot.append(make("b", running || inBreak ? w.left(left) : number ? capital(number) : event.subject), make("span", from + " – " + to));
+  card.append(foot);
+  return card;
+}
+function DayHeader(date, heading, preliminary, action) {
   const w = words(), box = make("header", null, "title day-title"), text = make("div", null, "title-text");
   const shift = dayDiff(today(), date);
   const relative = shift === 0 ? w.today : shift === 1 ? w.tomorrow : shift === -1 ? w.yesterday : null;
@@ -324,6 +401,7 @@ function DayHeader(date, heading, preliminary) {
   if (preliminary) hint.append(make("span", w.plan, "tag"));
   text.append(hint);
   box.append(text);
+  if (action) box.append(action());
   return box;
 }
 // Days can be swiped; the hint says so until the first swipe or a tap on it.
@@ -345,20 +423,25 @@ function labelled(day) {
   return named.get(day);
 }
 const EASE = "cubic-bezier(.2,.8,.25,1)";
-export function DayPager(days, cursor, { own = false, heading, view = "group" } = {}) {
+export function DayPager(days, cursor, { own = false, heading, view = "group", now = own, action } = {}) {
   const shell = make("div", null, "day-view");
   const map = new Map(days.map(d => [d.date, labelled(d)]));
   const fallback = date => map.get(date) ?? { date, events: [], source: "none" };
-  const tasks = own ? state.data.homework.filter(t => !t.done) : [];
+  // Preview: a teacher's task for the group marks the class too.
+  const tasks = own ? [...state.data.homework, ...teacherTasks()].filter(t => !t.done) : [];
   const group = own ? state.data.group.id : null;
   let enter = 0;
+  // The neighbor days are built while the phone is idle, so a swipe starts
+  // without building a page; the page slid in becomes the new day as is.
+  let prepared = new Map(), reuse = null, generation = 0;
   function select(date) { cursor.date = date; draw(); }
   const turnAt = () => Math.min(65, innerWidth * .16);
   // Today's card is part of today's page, so it slides away with it.
   function page(day, changed) {
     const list = dayList(day, tasks, group, changed, view);
-    const now = own && day.date === today() ? NowCard(day, group, list) : null;
-    if (now) list.prepend(now);
+    list.dataset.date = day.date;
+    const card = now && day.date === today() ? NowCard(view === "teacher" ? { ...day, events: mergeSlots(day.events) } : day, group, list, view) : null;
+    if (card) list.prepend(card);
     return list;
   }
   function draw() {
@@ -370,18 +453,27 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
       draw();
       shell.querySelector('[data-lesson="' + number + '"]')?.scrollIntoView({block:"nearest"});
     };
-    const pager = make("div", null, "day-pager"), slide = page(current, changed);
+    const ready = reuse?.dataset.date === date ? reuse : null;
+    reuse = null;
+    if (ready) { ready.classList.remove("neighbor"); ready.inert = false; ready.style.transform = ""; }
+    const pager = make("div", null, "day-pager"), slide = ready ?? page(current, changed);
+    prepared = new Map();
+    const turn = ++generation;
+    (window.requestIdleCallback ?? (fn => setTimeout(fn, 250)))(() => {
+      if (turn !== generation || !shell.isConnected) return;
+      for (const key of [keys[at + 1], keys[at - 1]]) if (key && !prepared.has(key)) prepared.set(key, page(fallback(key), changed));
+    });
     pager.append(slide);
     const hint = own && keys.length > 1 && !swipeKnown() ? SwipeHint() : null;
     let strip = WeekStrip(date, select, map);
-    let header = DayHeader(date, heading, current.preliminary);
+    let header = DayHeader(date, heading, current.preliminary, action);
     shell.replaceChildren(header, strip, ...(hint ? [hint] : []), pager);
     // While the finger is past the turning point, the title and the week strip
     // already show the day it turns to; back under it, they show this one again.
     let shown = date;
     const show = value => {
       if (value === shown) return;
-      const fresh = DayHeader(value, heading, fallback(value).preliminary);
+      const fresh = DayHeader(value, heading, fallback(value).preliminary, action);
       header.replaceWith(fresh); header = fresh;
       if (weekOf(shown) !== weekOf(value)) {
         const nextStrip = WeekStrip(value, select, map);
@@ -422,14 +514,17 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
       if (!touch.dx && Math.abs(dx) <= 8) return;
       const next = keys[at + (dx < 0 ? 1 : -1)];
       if (next !== target) {
-        neighbor?.remove(); neighbor = null; target = next;
+        if (neighbor) { neighbor.remove(); prepared.set(target, neighbor); }
+        neighbor = null; target = next;
         if (next) {
-          neighbor = page(fallback(next), changed); neighbor.classList.add("neighbor"); neighbor.inert = true; pager.append(neighbor);
+          neighbor = prepared.get(next) ?? page(fallback(next), changed); prepared.delete(next);
+          neighbor.classList.add("neighbor"); neighbor.inert = true; pager.append(neighbor);
           // The pager is as tall as the taller day while both are on screen, so a
           // long day slides in whole instead of being cut and then jumping.
           pager.style.minHeight = Math.max(slide.offsetHeight, neighbor.offsetHeight) + "px";
         }
       }
+      if (!touch.dx) holdSnow(true);
       touch.dx = next ? dx : 0;
       show(next && Math.abs(dx) > turnAt() ? next : date);
       if (!next) { slide.style.transform = ""; return; }
@@ -438,12 +533,20 @@ export function DayPager(days, cursor, { own = false, heading, view = "group" } 
       neighbor.style.transform = "translateX(calc(" + (dx < 0 ? "100%" : "-100%") + " + " + dx + "px))";
     };
     function release(commit) {
+      holdSnow(false);
       if (!touch) return;
       const dx = touch.dx; touch = null;
       if (!neighbor || !dx) return;
       const advance = commit && Math.abs(dx) > turnAt();
       if (!advance) show(date);
-      const finish = () => { if (advance) { learnSwipe(); select(target); } else draw(); };
+      // A cancelled turn only slides back; nothing is rebuilt.
+      const finish = () => {
+        if (advance) { learnSwipe(); reuse = neighbor; select(target); return; }
+        finishing = false; settle = null;
+        slide.style.transform = ""; pager.style.minHeight = "";
+        if (neighbor) { neighbor.remove?.(); prepared.set(target, neighbor); }
+        neighbor = null; target = undefined;
+      };
       if (lowMotion()) { finish(); return; }
       finishing = true;
       const duration = 180, dir = dx < 0 ? 1 : -1;

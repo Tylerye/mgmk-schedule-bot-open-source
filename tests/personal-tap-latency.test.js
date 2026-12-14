@@ -141,7 +141,8 @@ test("workerd defers callback privacy without changing entry, teacher routing or
     assert.equal(await account(101), null);
     assert.equal((await (await message(21, 101, "/start")).json()).method, "sendMessage");
     assert.equal(await account(101), null);
-    await callback(22, 101, `privacy:agree:${privacyVersion}:start`);
+    const agree = await callback(22, 101, `privacy:agree:${privacyVersion}:start`);
+    assert.equal((await agree.json()).method, "answerCallbackQuery");
     await bench.drain();
     assert.equal((await account(101)).consent_version, privacyVersion);
     const deletion = await (await message(23, 101, "/delete")).json();

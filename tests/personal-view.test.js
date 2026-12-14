@@ -95,7 +95,7 @@ test("current lesson countdown uses the same preview payload throughout the clas
   const local = time => new Date(schedule.date + "T" + time + ":00+03:00");
   const open = time => renderPersonal(schedule, user, { now: local(time), previewTimer: true, branded: true });
   const first = open("08:20");
-  assert.match(first.parts[0], /До конца пары · <tg-time unix="\d+" format="r">09:00<\/tg-time>/u);
+  assert.match(first.parts[0], /До конца урока · <tg-time unix="\d+" format="r">09:00<\/tg-time>/u);
   assert.deepEqual(first.hashes, open("08:47").hashes);
   assert.doesNotMatch(open("09:05").parts[0], /<tg-time/u);
   assert.doesNotMatch(renderPersonal(schedule, user, { now: local("08:20") }).parts[0], /<tg-time/u);

@@ -64,7 +64,7 @@ export function screenText(key, text, branded) {
   return heading(key, text.slice(3, end), branded) + text.slice(end + 4);
 }
 
-export function menu(user, widgetEnabled = false, branded = false, miniAppUrl = null) {
+export function menu(user, widgetEnabled = false, branded = false, miniAppUrl = null, hideSupport = false) {
   const w = t(user);
   const item = (label, action) => button(label, action, { branded });
   return { inline_keyboard: [
@@ -77,7 +77,7 @@ export function menu(user, widgetEnabled = false, branded = false, miniAppUrl = 
     [item(w.settings, "settings"), item(w.help, "help")],
     [item(w.updates, "updates:0")],
     [item(w.feedback, "feedback"), item(w.privacy, "privacy")],
-    [item(w.support, "support")],
+    ...(hideSupport ? [] : [[item(w.support, "support")]]),
   ] };
 }
 
@@ -136,7 +136,7 @@ export function settingsKeyboard(user, branded, afterLesson) {
     ...backToMenu(user, branded).inline_keyboard,
   ] };
 }
-export function groupsKeyboard(groups, user, page = 0, branded) {
+export function groupsKeyboard(groups, user, page = 0, branded, teacherApp = null) {
   const pages = Math.max(1, Math.ceil(groups.length / 10));
   page = Math.max(0, Math.min(pages - 1, page));
   const items = groups.slice(page * 10, (page + 1) * 10);
@@ -144,6 +144,8 @@ export function groupsKeyboard(groups, user, page = 0, branded) {
   for (let i = 0; i < items.length; i += 2) rows.push(items.slice(i, i + 2).map(g => button(displayGroup(g.displayName), `group:${g.id}`, { branded, style: g.id === user.group_id ? "success" : undefined })));
   rows.push([...(page ? [button(t(user).back, `groups:${page - 1}`, { branded, icon: "back" })] : []), button(`${page + 1}/${pages}`, `groups:${page}`, { branded, icon: "table" }),
     ...(page + 1 < pages ? [button(t(user).more, `groups:${page + 1}`, { branded, icon: "next" })] : [])]);
+  if (!user.group_id && teacherApp) rows.unshift([themedButton(user.language === "en" ? "I'm a teacher" : "Я преподаватель",
+    { web_app: { url: teacherApp + "?teacher=1" } }, "group", { branded, plain: true, style: "primary" })]);
   rows.push(...backToMenu(user, branded).inline_keyboard);
   return { inline_keyboard: rows };
 }
@@ -256,7 +258,7 @@ export function renderPersonal(schedule, user, { mode = "compact", now = new Dat
     return `<b>${escapeHtml(chars.length > 150 ? chars.slice(0, 149).join("") + "…" : line)}</b>`;
   });
   if (end) {
-    const until = user.language === "en" ? "Ends" : "До конца пары";
+    const until = user.language === "en" ? "Ends" : "До конца урока";
     lines.splice(1, 0, themeIcon("live", branded) + " " + until
       + ' · <tg-time unix="' + end + '" format="r">' + active.end + '</tg-time>');
   }

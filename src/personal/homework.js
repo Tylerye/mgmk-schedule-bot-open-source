@@ -1,4 +1,5 @@
 import { addDays, dateInTimezone, dayKey, timeInTimezone } from "../dates.js";
+import { assignmentText } from "./teacher-notices.js";
 import { escapeHtml } from "../schedule/format.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { plannedDay } from "./week.js";
@@ -247,7 +248,7 @@ function homeworkHeading(en, branded) {
   return screenText("homework", "<b>" + (en ? "Homework" : "ДЗ") + "</b>", branded);
 }
 
-export async function homeworkScreen(store, user, update, now, branded, statements, savedState, refreshDates) {
+export async function homeworkScreen(store, user, update, now, branded, statements, savedState, refreshDates, teacherItems) {
   const en = user.language === "en", tr = (ru, english) => en ? english : ru;
   const attachment = themeIcon("attachment", branded);
   const itemButton = (label, action, options = {}) => button(label, action, { branded, ...options });
@@ -388,7 +389,28 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     return { text: title + "\n\n" + (pages[page].join("\n\n") || tr("На этот день ДЗ нет", "No homework on this date")),
       keyboard: { inline_keyboard: rows } };
   }
-  if (action === "list") {
+  if (action === "teachers" || action === "list") {
+    let assignments = [];
+    if (!app && teacherItems) {
+      try { assignments = await teacherItems(); }
+      catch { if (action === "teachers") return screen(tr("Попробуй открыть еще раз", "Try again")); }
+    }
+    const label = tr("От преподавателей", "From teachers");
+    if (action === "teachers") {
+      if (!assignments.length) return screen(tr("Заданий от преподавателей пока нет", "No teacher assignments yet"));
+      const pages = [[]];
+      for (const task of assignments) {
+        const block = assignmentText(task, en, branded);
+        // Telegram counts characters after entity parsing.
+        if (pages.at(-1).join("\n\n").replace(/&(?:amp|lt|gt);/gu, "_").length
+          + block.replace(/&(?:amp|lt|gt);/gu, "_").length > 3800) pages.push([]);
+        pages.at(-1).push(block);
+      }
+      const page = Math.min(Number(arg) || 0, pages.length - 1);
+      const nav = [page && itemButton(t(user).back, "hw:teachers:" + (page - 1), { icon: "back" }),
+        page + 1 < pages.length && itemButton(tr("Дальше", "Next"), "hw:teachers:" + (page + 1), { icon: "next" })].filter(Boolean);
+      return screen("<b>" + label + "</b>\n\n" + pages[page].join("\n\n"), nav.length ? [nav] : []);
+    }
     const projected = items.some(item => !item.done && item.group === user.group_id) ? projectHomework(state, user, await timetable()).items : items;
     const all = [...projected].sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "9999").localeCompare(b.date ?? "9999"));
     const page = Math.min(/^\d+$/u.test(arg ?? "") ? Number(arg) : 0, Math.max(0, Math.ceil(all.length / pageSize) - 1));
@@ -397,10 +419,11 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const rows = shown.map((item, i) => [itemButton(number(i) + ". " + subjectDisplay(item.subject).short
       + (item.uncertainDate ? tr(" · сверь с PDF", " · check PDF") : "") + (item.done ? " ✓" : "") + (item.date ? " · " + compactDate(item.date) : ""),
       "hw:show:" + item.id, item.media?.length ? { icon: "attachment" } : { plain: true })]);
+    if (assignments.length) rows.unshift([itemButton(label, "hw:teachers:0", { icon: "homework" })]);
     if (all.length > pageSize) rows.push(buttons(all.length, page, "hw:list:"));
     if (user.group_id) rows.push([itemButton(tr("Записать ДЗ", "Add homework"), "hw:pick:0", { icon: "table" })]);
     rows.push([main]);
-    const hint = shown.length ? tr("Выбери задание", "Choose an assignment")
+    const hint = shown.length || assignments.length ? tr("Выбери задание", "Choose an assignment")
       : tr("Здесь пока пусто", "No assignments yet");
     return { text: header + (hint ? "\n\n" + hint : ""),
     keyboard: { inline_keyboard: rows } };
@@ -467,7 +490,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     const id = draft.id ?? update.update_id;
     const rows = draft.edit !== undefined ? [[itemButton(tr("Сохранить", "Save"), "hw:save:" + id, { icon: "completed" })]]
       : dateRows(homeworkDates(await timetable(), subjectKey(draft.subject), now), date => "hw:save:" + id + ":" + date);
-    if (!rows.length) return screen(tr("Этой пары пока нет в расписании. Попробуй снова, когда появится дата", "No upcoming classes yet. Try again when a date is available"));
+    if (!rows.length) return screen(tr("Этого урока пока нет в расписании. Попробуй снова, когда появится дата", "No upcoming classes yet. Try again when a date is available"));
     if (action !== "media") await persist({ ...draft, id, text: content });
     const limitNotice = draft.mediaTrimmed && tr("Взяли первые 15 фото и 5 файлов в пределах доступного места", "Kept up to 15 photos and 5 files within the available space");
     const question = draft.editMode === "media" ? tr("Сохранить вложения?", "Save attachments?")

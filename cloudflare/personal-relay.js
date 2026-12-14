@@ -1,5 +1,6 @@
 import { bearerMatches } from "../src/secret-compare.js";
 import { collectPersonalUpdate } from "../src/personal/update.js";
+import { previewAllowed } from "../src/personal/miniapp-access.js";
 import { deletionReply } from "./account-privacy.js";
 
 export function pilotAllowed(id) {
@@ -18,9 +19,11 @@ export async function relayPersonalUpdate(env, update, teacherAccounts = [], { t
     if (reserved || (env.TEACHERS_ENABLED === "true"
       && (teacher ?? Boolean(await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(from.id).first())))) return null;
   }
+  const preview = previewAllowed(env.MINIAPP_PREVIEW, collected.userId, from.username, env.ADMIN_USER_ID);
   const response = await env.PERSONAL.fetch("https://personal.internal/inbox", {
     method: "POST", headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}`, "content-type": "application/json" }, body: JSON.stringify({ ...collected,
       requirePrivacy: true, ...(deferPrivacy && { deferPrivacy: true }),
+      ...(preview && { preview: true, previewUsername: from.username }),
       ...(collected.callbackId ? { acknowledged: true } : {}) }),
   });
   if (!response.ok) return new Response(JSON.stringify({ ok: false, error: "personal inbox unavailable" }), { status: 503, headers: { "content-type": "application/json" } });

@@ -16,9 +16,11 @@ import { backgroundPolicy } from '../src/background-policy.js';
 import { deliveryHealth } from '../src/personal/delivery.js';
 import { albumDelay, attachmentKeyValid, homeworkAttachmentKey } from "../src/personal/homework-media.js";
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
-import { appEnabled, miniAppMenuUrl } from "../src/personal/miniapp-access.js";
+import { appEnabled, miniAppMenuUrl, previewAllowed } from "../src/personal/miniapp-access.js";
 import { appMedia, miniAppView } from "../src/personal/miniapp.js";
 import { directoryView } from "../src/personal/miniapp-directory.js";
+import { noticeRecipients, readTeacherItems, rememberPreview } from "../src/personal/teacher-notices.js";
+import { teacherWeek } from "../src/personal/teacher-day.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
 import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
@@ -280,6 +282,7 @@ async function processInboxRow(store, env, row, now, context) {
     ownerId: env.ADMIN_USER_ID,
     widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true",
     miniAppUrl: miniAppMenuUrl(env, row.user_id),
+    teacherItems: user => readTeacherItems(env, user),
     syncCommands: true,
     brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
     inlineClient: context && new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }),
@@ -364,6 +367,15 @@ export default {
       return true;
     };
     try {
+
+      if (path === "/teacher-recipients") {
+        if (!appEnabled(env) || paused) return json({ ok: false }, 503);
+        const { author, group } = await readJson(request, 512);
+        if (!pilotAllowed(author)) return json({ ok: false }, 400);
+        const users = await noticeRecipients(store, env, author, group);
+        const gate = await store.first("SELECT next_at FROM rate_gate WHERE key='telegram'");
+        return json({ users, nextAt: gate?.next_at ?? 0 });
+      }
       if (path === "/privacy/entry" || path === "/privacy/delete" || path === "/privacy/delete-status") {
         const { userId, channel, entry, accept, legacy, lang: requestedLang, messageId } = await readJson(request, 512);
         if (!Number.isSafeInteger(userId) || userId <= 0) return json({ ok: false }, 400);
@@ -379,11 +391,11 @@ export default {
           return json({ ...result, deleted: result.deleted || Boolean(result.missing) }, result.deleted || result.missing ? 200 : 202);
         }
         // The account read is reused by accountPrivacy: one D1 round trip.
-        await store.prefetch([privacyAccountStatement(userId)].concat([["SELECT language FROM users WHERE user_id=?", userId]]));
-        const user = await store.first("SELECT language FROM users WHERE user_id=?", userId);
+        await store.prefetch([privacyAccountStatement(userId)].concat([["SELECT language,sound FROM users WHERE user_id=?", userId]]));
+        const user = await store.first("SELECT language,sound FROM users WHERE user_id=?", userId);
         const lang = user?.language ?? (requestedLang === "en" ? "en" : "ru");
         const result = await accountPrivacy(store, userId, { now: now.getTime(), channel, entry, accept, legacy: legacy || Boolean(user) });
-        return json({ ...result, lang });
+        return json({ ...result, lang, sound: user?.sound !== 0 });
       }
       if (path === "/tick/homework") {
         const ids = await reminderCandidates(store, env, now);
@@ -475,6 +487,11 @@ export default {
         }
         if (path === "/miniapp/directory") {
           if (!["teacher","group","room"].includes(input.kind)) return json({ ok: false }, 400);
+          if (input.botDay !== undefined) {
+            if (!previewAllowed(env.MINIAPP_PREVIEW, userId, input.previewUsername, env.ADMIN_USER_ID)) return json({ ok: false }, 403);
+            const view = await teacherWeek(store, input, now);
+            return json(view, view.ok ? 200 : view.status === "busy" ? 429 : view.status === "denied" ? 403 : 400);
+          }
           // Only a cache miss reads the snapshots; it is charged to the daily budget.
           const result = await directoryView(store, userId, input, now, { charge: async () => {
             const budget = await store.budget(now, 1, { lane: "directory" }); started = true;
@@ -496,14 +513,15 @@ export default {
           if (!item) return json({ ok: false }, 404);
           if (path === "/miniapp/thumbs") {
             if (!Array.isArray(input.files) || !input.files.length || input.files.length > 10) return json({ ok: false }, 400);
-            const ids = [];
+            const ids = [], originals = [];
             for (const ref of input.files) {
               if (!Number.isInteger(ref?.index) || ref.index < 0 || !attachmentKeyValid(ref.key)) return json({ ok: false }, 400);
               const file = item.media?.[ref.index];
               if (file?.t !== "p" || await homeworkAttachmentKey(file) !== ref.key) return json({ ok: false }, 409);
               ids.push(file.s ?? null);
+              if (input.album === true) originals.push(file.id);
             }
-            return json({ ids });
+            return json({ ids, ...(input.album === true && { originals }) });
           }
           if (path === "/miniapp/file") {
             if (!Number.isInteger(input.index) || input.index < 0) return json({ ok: false }, 400);
@@ -562,12 +580,21 @@ export default {
           if (consent.prompt || !consent.allowed) return json({ ok: true, status: consent.deleting ? "deleting" : "consent",
             lang: user?.language ?? (input.lang === "en" ? "en" : "ru"), version: privacyVersion, existing: consent.allowed });
         }
+        if (input.previewUsername) await rememberPreview(store, env, userId, input.previewUsername);
         return new Response(await miniAppView(store, userId, now, input.v === 1,
           input.countOpen === true && String(userId) !== String(env.ADMIN_USER_ID), reminderAllowed(env, userId)),
           { headers: { "x-app-entry": input.checkEntry ? "1" : "0", "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
       }
       const update = path === "/inbox" ? await readJson(request, 8192) : null;
       const app = update?.source === "miniapp";
+      if (update && typeof update === "object") {
+        // Check the trusted relay's identity before enqueueing. Never retain the username.
+        if (app || update.preview !== true || !previewAllowed(env.MINIAPP_PREVIEW, update.userId, update.previewUsername, env.ADMIN_USER_ID))
+          delete update.preview;
+        else if (/^(start|lang:|group:|hw$)/u.test(update.action))
+          await rememberPreview(store, env, update.userId, update.previewUsername);
+        delete update.previewUsername;
+      }
       if (app && (!appEnabled(env)
         || (typeof update.action === "string" && update.action.startsWith("remind:") && !reminderAllowed(env, update.userId))
         || paused)) return json({ ok: false }, 403);

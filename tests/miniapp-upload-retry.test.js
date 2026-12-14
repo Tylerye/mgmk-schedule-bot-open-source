@@ -227,6 +227,61 @@ test("ten tile previews share one request, never used for the full viewer", asyn
   assert.equal(revoked.length, 11);
 });
 
+test("mixed legacy album shows ten slots immediately and reuses bounded originals on the next entry", async () => {
+  const item = { id: 11, media: Array.from({ length: 10 }, (_, index) =>
+    ({ index, type: "photo", key: "key" + index, thumb: index < 4 })) };
+  const { photoUrl, requests, kept, prunePhotos } = photos(async (body, route) => {
+    assert.equal(route, "thumbs");
+    assert.equal(body.album, true);
+    assert.equal(body.files.length, 10);
+    const data = new Uint8Array(80);
+    for (let i = 0; i < 10; i++) {
+      if (i >= 4) data[4*i] = 128;
+      data[4*i+3] = 4;
+      data.set([255,216,255,217], 40+4*i);
+    }
+    return new Blob([data]);
+  });
+  const open = () => Promise.all(item.media.map(file => photoUrl(item, file.index)));
+  assert.ok((await open()).every(Boolean));
+  assert.equal(kept.get("key9").size, 4);
+  prunePhotos([]);
+  assert.ok((await open()).every(Boolean));
+  assert.deepEqual(requests, [[0, "thumbs"]]);
+});
+
+test("photos 8 and 10 over 1 MiB stay in one batch without requesting files again", async () => {
+  const item = { id: 11, media: Array.from({ length: 10 }, (_, index) =>
+    ({ index, type: "photo", key: "key" + index })) };
+  const { photoUrl, requests, kept } = photos(async (body, route) => {
+    assert.equal(route, "thumbs");
+    assert.equal(body.large, true);
+    const parts = item.media.map(({ index }) => new Uint8Array(index === 7 || index === 9 ? 1048577 : 4));
+    const sizes = new DataView(new ArrayBuffer(40));
+    parts.forEach((part, i) => sizes.setUint32(i * 4, 0x80000000 + part.length));
+    return new Blob([sizes.buffer, ...parts]);
+  });
+  assert.ok((await Promise.all(item.media.map(file => photoUrl(item, file.index)))).every(Boolean));
+  assert.equal(kept.get("key7").size, 1048577);
+  assert.equal(kept.get("key9").size, 1048577);
+  assert.deepEqual(requests, [[0, "thumbs"]]);
+});
+
+test("a rate limited album retries as one request and never fans out", async () => {
+  const item = { id: 11, media: Array.from({ length: 10 }, (_, index) => ({ index, type: "photo", key: "key" + index })) };
+  let first = true;
+  const { photoUrl, requests, advance } = photos(async () => {
+    if (first) { first = false; throw Object.assign(new Error("limited"), { status: 429 }); }
+    const data = new Uint8Array(80);
+    for (let i = 0; i < 10; i++) data[i*4+3] = 4;
+    return new Blob([data]);
+  });
+  const result = Promise.all(item.media.map(file => photoUrl(item, file.index)));
+  await advance(30000);
+  assert.ok((await result).every(Boolean));
+  assert.deepEqual(requests, [[0, "thumbs"], [30000, "thumbs"]]);
+});
+
 test("failed, empty and truncated preview batches fall back to the full queue", async () => {
   const item = { id: 11, media: [{ index: 0, type: "photo", key: "k", thumb: true }] };
   for (const result of [null, new Uint8Array(4), new Uint8Array([0,0,0,20])]) {
@@ -240,9 +295,9 @@ test("failed, empty and truncated preview batches fall back to the full queue", 
   }
 });
 
-test("every preview arrives: at most 8 a minute in the background, the viewer goes first", async () => {
+test("keyless files use the legacy queue with viewer priority", async () => {
   const { photoUrl, requests, advance } = photos();
-  const item = { id: 1, media: Array.from({ length: 10 }, (_, index) => ({ index, type: "photo", key: "k" + index })) };
+  const item = { id: 1, media: Array.from({ length: 10 }, (_, index) => ({ index, type: "photo" })) };
   const shown = [];
   for (const file of item.media) photoUrl(item, file.index).then(url => shown.push(url));
   await advance(1000);

@@ -14,7 +14,7 @@ import { editInlineScreen, telegramSlotStatement } from "./delivery.js";
 export const isScheduleTap = update => update.acknowledged && update.messageId
   && /^(?:today|tomorrow|next|schedule|preview:[\d-]+:(?:full|compact)(?::\d+)?|widget-text:[\d-]+)$/u.test(update.action);
 export const isInlineNavigation = update => update.source !== "miniapp" && update.acknowledged && update.messageId
-  && (isScheduleTap(update) || /^(?:menu|settings|week(?::.*)?|groups:[0-9]+|group:.+|table:[\d-]+|hw(?::list:\d+|:show:\d+|:day:[\d-]+(?::\d+)?)?|help|feedback|privacy|support|language|updates:.+)$/u.test(update.action));
+  && (isScheduleTap(update) || /^(?:menu|settings|week(?::.*)?|groups:[0-9]+|group:.+|table:[\d-]+|hw(?::(?:list|teachers):\d+|:show:\d+|:day:[\d-]+(?::\d+)?)?|help|feedback|privacy|support|language|updates:.+)$/u.test(update.action));
 // The date of a schedule screen that does not depend on published dates.
 const fixedScreenDate = (action, now) => /^(?:preview|table|widget-text):/u.test(action) ? action.split(":")[1]
   : ["today", "tomorrow"].includes(action) ? selectedDate([], action, now) : null;
@@ -57,7 +57,7 @@ export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
 }
 
 export async function processPersonalInbox(store, row, now = new Date(), {
-  ownerId, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, syncCommands = false, inlineClient, onInbox,
+  ownerId, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, syncCommands = false, inlineClient, onInbox, teacherItems,
 } = {}) {
   const update = JSON.parse(row.payload);
   const navigation = isScheduleTap(update) ? row.update_id : null;
@@ -101,7 +101,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       delivery = Boolean(results.at(-1)?.results?.[0]?.delivery);
     }
     const reject = (status = "rejected") => finish([], status);
-    if (app && (!user || user.blocked || !user.group_id)) { await reject(); return; }
+    const teacherLanguage = app && update.teacherLanguage === true && privacy && /^lang:(ru|en)$/u.test(update.action);
+    if (app && (user?.blocked || (!user?.group_id && !teacherLanguage))) { await reject(); return; }
     if (!user) {
       await store.run("INSERT OR IGNORE INTO users(user_id) VALUES(?)", row.user_id);
       user = await readUser();
@@ -135,7 +136,9 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       Number.parseInt(a.id, 10) - Number.parseInt(b.id, 10) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const jobs = [], replies = [];
     const commandJobs = [];
-    const mainMenu = () => menu(user, widgetEnabled, brandedMenu, miniAppUrl);
+    const preview = !app && update.preview === true;
+    const mainMenu = (hideSupport = false) => menu(user, widgetEnabled, brandedMenu, miniAppUrl, hideSupport);
+    const groupPicker = (items, page = 0) => groupsKeyboard(items, user, page, brandedMenu, preview ? miniAppUrl : null);
     const reply = (text, keyboard = mainMenu(), editId = update.messageId ?? null) => { if (!app) replies.push({ text, keyboard, editId }); };
     const titled = (icon, text) => screenText(icon, text, brandedMenu);
     const settings = async () => {
@@ -186,7 +189,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       jobs.push(store.settingStatement("homework:" + user.user_id, { ...state, remind: action === "remind:on" }));
     } else if (action === "hw" || action.startsWith("hw:")) {
       const refreshDates = new Set();
-      const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates);
+      const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates,
+        preview && user.group_id && teacherItems ? () => teacherItems(user) : null);
       if (app && view.invalid) { await reject(); return; }
       if (app && view.conflict) { await reject("conflict"); return; }
       if (refreshDates.size) await refreshExistingCards([...refreshDates]);
@@ -218,18 +222,18 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       user.language = action.split(":")[1];
       if (user.language !== original.language) user.epoch++;
       user.screen = user.group_id ? "menu" : "groups";
-      reply(user.group_id ? menuText() : groupText(), user.group_id ? mainMenu() : groupsKeyboard(await groups(), user, 0, brandedMenu));
+      if (!app) reply(user.group_id ? menuText() : groupText(), user.group_id ? mainMenu() : groupPicker(await groups()));
       if (user.group_id) initialCards = await initial(user.group_id);
       repeatedSelection = user.language === original.language;
     } else if (action.startsWith("groups:") || action.startsWith("search:")) {
       user.screen = "groups";
       const catalog = await groups();
       const matches = action.startsWith("search:") ? findGroups(catalog, action.slice(7)) : catalog;
-      reply(groupText(), groupsKeyboard(matches, user, action.startsWith("groups:") ? Number(action.split(":")[1]) : 0, brandedMenu));
+      reply(groupText(), groupPicker(matches, action.startsWith("groups:") ? Number(action.split(":")[1]) : 0));
     } else if (action.startsWith("group:")) {
       const group = await store.first("SELECT id FROM catalog WHERE id=?", action.slice(6));
       if (app && !group) { await reject(); return; }
-      if (!group) reply(groupText(), groupsKeyboard(await groups(), user, 0, brandedMenu));
+      if (!group) reply(groupText(), groupPicker(await groups()));
       else {
         if (user.group_id !== group.id) {
           user.group_id = group.id;
@@ -243,10 +247,14 @@ export async function processPersonalInbox(store, row, now = new Date(), {
           user.pin_date = null;
         }
         user.screen = "menu";
-        reply(menuText());
-        if (!user.support_seen) { reply(titled("support", t(user).supportText), supportKeyboard(user, brandedMenu)); user.support_seen = 1; }
+        const previewWelcome = preview && !original.group_id;
+        reply(menuText(), mainMenu(previewWelcome));
+        if (!user.support_seen) {
+          if (!previewWelcome) reply(titled("support", t(user).supportText), supportKeyboard(user, brandedMenu));
+          user.support_seen = 1;
+        }
         initialCards = await initial(user.group_id);
-        if (!initialCards.length) reply(missingText());
+        if (!initialCards.length) reply(missingText(), mainMenu(previewWelcome));
         repeatedSelection = group.id === original.group_id;
       }
     } else if (action === "pause") { user.paused = 1; user.next_due = null; await settings();
@@ -308,14 +316,14 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         jobs.push(job(user, "card", date, { priority: 0, payload: { manual: true, history: true } }));
       }
     } else if (action === "week" || action.startsWith("week:")) {
-      if (!user.group_id) reply(groupText(), groupsKeyboard(await groups(), user, 0, brandedMenu));
+      if (!user.group_id) reply(groupText(), groupPicker(await groups()));
       else {
         const range = weekRange(now);
         const week = await store.weekSchedules(user.group_id, range.start, range.end);
         replies.push({ ...weekPage(week, user, range, brandedMenu, action.split(":")[1]), editId: update.messageId ?? null });
       }
     } else if (["today", "tomorrow", "next", "schedule"].includes(action) || action.startsWith("preview:") || action.startsWith("widget-text:")) {
-      if (!user.group_id) reply(groupText(), groupsKeyboard(await groups(), user, 0, brandedMenu));
+      if (!user.group_id) reply(groupText(), groupPicker(await groups()));
       else {
         const fromWidget = action.startsWith("widget-text:");
         if (fromWidget) action = `preview:${action.slice("widget-text:".length)}:full`;

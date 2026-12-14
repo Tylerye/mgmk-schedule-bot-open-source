@@ -10,6 +10,8 @@ import { createLogger } from "../src/logger.js";
 import { ensureDesiredState } from "../src/reconcile.js";
 import { reapplyFutureBellSchedule } from "../src/schedule/reapply-bells.js";
 import { hasSourceChanged, inspectNewestDriveFiles, listDriveFiles } from "../src/source/drive.js";
+import { decideTeacher } from "./teacher-apply.js";
+import { teacherDayReply } from "./teacher-day.js";
 import { acknowledgeScheduleCallbacks, isReadOnlyTelegramUpdate, processTelegramUpdates, TelegramClient } from "../src/telegram.js";
 import { D1StateStore, patchHealth, sourceTickSeen, withStateLock } from "./d1-store.js";
 import { drainParserResults, queueParserResult } from "./parser-results.js";
@@ -19,6 +21,8 @@ import { readJson, InputError } from "./request-json.js";
 import { collectTeacherUpdate, enqueueTeacherUpdate, teacherMaintenance, storeTeacherResult, TEACHER_ACCOUNTS, writeTeacherStatus } from "./teachers.js";
 import { discoverTeacherFiles } from "../src/source/teacher-drive.js";
 import { pilotAllowed, relayPersonalUpdate, relayPersonalSource } from "./personal-relay.js";
+import { dispatchTeacherBatch } from "./teacher-batch.js";
+import { studentAssignments } from "./teacher-homework.js";
 import { miniAppApi } from "./miniapp-api.js";
 import { deleteMainAccount, telegramPrivacy } from "./account-privacy.js";
 import { retainMainInbox } from "./inbox-retention.js";
@@ -200,12 +204,48 @@ async function handleWebhook(request, env, config, logger, context) {
   if (!update || !Number.isSafeInteger(update.update_id) || update.update_id < 0) return json({ ok: false }, 400);
   // This marker is internal routing metadata, never accepted from the network.
   delete update._attention;
+  const tap = update.callback_query;
+  const consent = typeof tap?.id === "string" && tap.data?.startsWith?.("privacy:agree:")
+    && tap.message?.chat?.type === "private" && tap.message.chat.id === tap.from?.id && !tap.from?.is_bot;
+  if (!consent) return routeWebhook(update, env, config, logger, context);
+  // A successful agreement becomes a synthetic command. Preserve the tap ID
+  // even when that command returns a queued/limited webhook response.
+  let result;
+  try {
+    result = await routeWebhook(update, env, config, logger, context);
+    if (!result.ok) return result;
+    const body = await result.json();
+    if (body.method === "answerCallbackQuery") return json(body);
+    if (body.method === "sendMessage") {
+      const { method, ...fields } = body;
+      context.waitUntil(new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 })
+        .call(method, fields).catch(() => logger.warn("consent_message_failed")));
+    }
+    return json({ method: "answerCallbackQuery", callback_query_id: tap.id });
+  } finally {
+    // Preserve webhook retry status for service errors and still end the spinner.
+    if (!result?.ok) context.waitUntil(new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 3000 })
+      .answerCallbackQuery(tap.id).catch(() => logger.warn("consent_ack_failed")));
+  }
+}
+
+async function routeWebhook(update, env, config, logger, context) {
   const actor = update.callback_query?.from ?? update.message?.from;
   const tap = update.callback_query;
   if (tap?.message?.chat?.type === "private" && tap.message.chat.id === actor?.id && !actor?.is_bot
     && typeof tap.id === "string" && /^personal:(?:rating:(?:(?:update-20261123:)?[1-5]|later)|miniapp:(?:yes|no))$/u.test(tap.data)) {
     return json({ method: "answerCallbackQuery", callback_query_id: tap.id,
       text: actor.language_code?.startsWith("en") ? "This survey has closed" : "Опрос завершен" });
+  }
+  // Read-only preview navigation uses the Worker rate limiter, not the
+  // durable inbox. Reject foreign taps before any admission writes.
+  if (typeof tap?.data === "string" && tap.data.startsWith("tday:")) {
+    return json(await teacherDayReply(env, update) ?? { ok: true });
+  }
+  // The owner confirms or ignores a teacher request (preview accounts).
+  if (typeof update.callback_query?.data === "string" && update.callback_query.data.startsWith("tapply:")) {
+    const reply = await decideTeacher(env, update.callback_query);
+    return json(reply ?? { ok: true });
   }
   // A hide tap can only target the bot's own marked media in this private chat.
   // Never take a deletion target from client-provided callback data.
@@ -234,6 +274,17 @@ async function handleWebhook(request, env, config, logger, context) {
   update = account.update ?? update;
   const respond = result => result?.ok && account.notice ? account.notice : result;
   const ownerPersonal = env.PERSONAL_ENABLED === "true" && String(actor?.id) === String(config.adminUserId);
+  if (privacy && !update.callback_query && update.message?.chat?.type === "private") {
+    const card = await teacherDayReply(env, update);
+    if (card) {
+      if (!account.notice) return json(card);
+      // A legacy account may also need its one-time privacy notice.
+      const client = new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 });
+      context.waitUntil(client.sendMessage(card.chat_id, card.text, { replyMarkup: card.reply_markup, customEmojiOnly: true })
+        .catch(() => logger.warn("preview_teacher_start_failed")));
+      return account.notice;
+    }
+  }
   if (ownerPersonal) {
     const personal = await relayPersonalUpdate(env, update, TEACHER_ACCOUNTS, account);
     if (personal) return respond(personal);
@@ -686,7 +737,7 @@ function nextLiveReconcileAt(state, config, now) {
 export default {
   async fetch(request, env, context) {
     const url = new URL(request.url);
-    if (/^\/app\/api\/(bootstrap|action|media|file|file-link|thumbs|directory|ideas|consent|delete)$/u.test(url.pathname)) {
+    if (/^\/app\/api\/(bootstrap|action|media|file|file-link|thumbs|directory|ideas|consent|delete|teacher|teacher-hw)$/u.test(url.pathname)) {
       try { return await miniAppApi(request, env, url.pathname.split("/").at(-1), context); }
       catch (error) { return json({ ok: false }, error instanceof InputError ? error.status : 503); }
     }
@@ -755,6 +806,12 @@ export default {
       }, failure || stale || teachers?.stale || personal?.ok === false || personal?.degraded ? 503 : 200);
     }
     if (request.method === "POST" && url.pathname === "/telegram/webhook") return await handleWebhook(request, env, config, logger, context);
+    if (url.pathname === "/internal/personal/teacher-homework") {
+      if (request.method !== "POST" || !env.PERSONAL_SHARED_SECRET
+        || !bearerMatches(request, env.PERSONAL_SHARED_SECRET)) return json({ ok: false }, 403);
+      if (!env.MINIAPP_PREVIEW || env.MINIAPP_PREVIEW === "off") return json({ items: [] });
+      return json({ items: await studentAssignments(env.DB, await readJson(request, 1024)) });
+    }
     if (url.pathname === "/internal/personal/privacy-delete") {
       if (request.method !== "POST" || !env.PERSONAL_SHARED_SECRET
         || !bearerMatches(request, env.PERSONAL_SHARED_SECRET)) return json({ ok: false }, 403);
@@ -779,6 +836,8 @@ export default {
         context.waitUntil(retainMainInbox(env.DB, tick.getTime()).catch(() =>
           console.warn(JSON.stringify({ event: "main_inbox_retention_deferred" }))));
       context.waitUntil(dispatchMaintenance(env, tick));
+      if (env.MINIAPP_PREVIEW && env.MINIAPP_PREVIEW !== "off" && env.PERSONAL_ENABLED === "true")
+        context.waitUntil(dispatchTeacherBatch(env).catch(() => console.warn("teacher_batch_deferred")));
       return;
     }
     // Legacy/local explicit invocation; production has exactly one Cron.

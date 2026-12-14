@@ -1,6 +1,8 @@
 import { collectPersonalUpdate } from "../src/personal/update.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 import { withStateLock } from "./d1-store.js";
+import { eraseTeacherData } from "./teacher-homework.js";
+import { themeIcon } from "../src/chat-theme.js";
 import { legalWords } from "../miniapp/app/legal.js";
 
 export async function accountRequest(env, action, input) {
@@ -35,7 +37,18 @@ export function privacyPrompt(env, chatId, lang, command) {
   const copy = legalWords(lang);
   const origin = env.WORKER_PUBLIC_ORIGIN?.replace(/\/$/u, "");
   const policy = origin && origin.startsWith("https://") ? `${origin}/app/?policy=1&lang=${lang}` : null;
-  return response("sendMessage", { chat_id: chatId, text: [copy.about, "", ...copy.consent].join("\n"), disable_notification: true,
+  const branded = env.TEACHER_BRANDED_MENU === "true";
+  const lines = lang === "en" ? [
+    "For your timetable I save your Telegram ID, group, language and settings. If you use homework, I also save tasks and file links",
+    "Telegram and Cloudflare run the bot outside Belarus. GitHub processes timetable PDFs there too",
+    "Delete your data in Profile settings or with /delete",
+  ] : [
+    "Для расписания запомню твой Telegram ID, группу, язык и настройки. Для ДЗ — задания и ссылки на файлы",
+    "Бот работает в Telegram и Cloudflare за пределами Беларуси. Там же GitHub разбирает PDF расписания",
+    "Удалить данные можно в настройках профиля или через /delete",
+  ];
+  const title = themeIcon("privacy", branded) + " <b>" + copy.about + "</b>";
+  return response("sendMessage", { chat_id: chatId, parse_mode: "HTML", text: [title, ...lines].join("\n\n"), disable_notification: true,
     reply_markup: { inline_keyboard: [
       ...(policy ? [[{ text: copy.privacy.title, url: policy }]] : []),
       [{ text: copy.agree, callback_data: `privacy:agree:${privacyVersion}:${command}`, style: "primary" }],
@@ -94,6 +107,7 @@ const prefix = (statement, key) => [statement, key + ":", key + ";"];
 export async function deleteMainAccount(database, id) {
   const teacher = await database.prepare("SELECT teacher_id FROM teacher_users WHERE user_id=?").bind(id).first();
   const batch = async () => {
+    await eraseTeacherData(database, id);
     const actor = String(id);
     const statements = [
       ["UPDATE announcement_reminder_parts SET members=(SELECT json_group_array(value) FROM json_each(members) WHERE CAST(value AS TEXT)<>?) "

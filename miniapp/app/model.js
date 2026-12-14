@@ -4,6 +4,8 @@ export const atLeast = version => Boolean(webApp?.isVersionAtLeast?.(version));
 export const lowAndroid = /\bTelegram-Android\/[^\s]+\s+\([^)]*;\s*LOW\)/i.test(navigator.userAgent);
 // Motion: "off", "on" (default) or "rich". Slow phones start with "off".
 const motionKey = "mgmk.motion";
+// A mid-range phone (4 cores or 3 GB and less) gets lighter winter effects.
+export const modestDevice = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 3;
 export function motionLevel() {
   try { const value = localStorage.getItem(motionKey); if (["off","on","rich"].includes(value)) return value; } catch { /* Optional. */ }
   return lowAndroid || navigator.deviceMemory <= 2 ? "off" : "on";
@@ -11,6 +13,7 @@ export function motionLevel() {
 export function applyMotion(value = motionLevel()) {
   if (typeof document === "undefined") return;
   document.body.classList.toggle("lite", value === "off");
+  document.body.classList.toggle("modest", modestDevice && value !== "rich");
   document.body.classList.toggle("rich", value === "rich");
 }
 export function saveMotion(value) {
@@ -143,7 +146,7 @@ const languages = {
     favorites: "Избранное",
     star: "В избранное",
     unstar: "Убрать из избранного",
-    lessonNo: n=>n+"-я пара",
+    lessonNo: n=>n+"-й урок",
     pdfOpen: "Открыть PDF",
     degraded: "Часть расписания не разобралась",
     discard: "Закрыть без сохранения?",
@@ -178,9 +181,9 @@ const languages = {
     contactHint: "вопрос или ошибка",
     ideas: "Идеи для бота",
     ideasHint: "предложить или проголосовать",
-    ideasLead: "Предложи, что улучшить, и поддержи идеи других. Самые популярные я беру в работу",
+    ideasLead: "Предложи, что улучшить, или поддержи чужую идею. Популярные беру в работу",
     ideaPlaceholder: "Например: показывать, в каком корпусе кабинет",
-    ideaPublic: "Идею увидят все, кто пользуется приложением. Имя не показывается",
+    ideaPublic: "Имя не показывается",
     ideaSend: "Предложить",
     ideaSent: "Идея опубликована",
     ideaLimit: "На сегодня идей хватит. Завтра можно еще",
@@ -329,7 +332,7 @@ const languages = {
     favorites: "Favorites",
     star: "Add to favorites",
     unstar: "Remove from favorites",
-    lessonNo: n=>"Class "+n,
+    lessonNo: n=>"Lesson "+n,
     pdfOpen: "Open PDF",
     degraded: "Part of the timetable could not be read",
     discard: "Discard unsaved changes?",
@@ -364,9 +367,9 @@ const languages = {
     contactHint: "question or bug",
     ideas: "Ideas for the bot",
     ideasHint: "suggest or vote",
-    ideasLead: "Suggest what to improve and support other people’s ideas. I work on the most popular ones",
+    ideasLead: "Suggest an improvement or back someone else’s idea. I work on the popular ones",
     ideaPlaceholder: "For example: show which building a room is in",
-    ideaPublic: "Everyone who uses the app will see your idea. Your name is not shown",
+    ideaPublic: "Your name is not shown",
     ideaSend: "Suggest",
     ideaSent: "Idea posted",
     ideaLimit: "That’s enough ideas for today. You can add more tomorrow",

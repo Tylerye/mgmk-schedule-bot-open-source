@@ -1,9 +1,10 @@
 import { longDate, state, words, findTask, today, nowTime, fold, dateLabel, haptic } from "../model.js";
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented, showToast } from "../ui.js";
-import { back, closeSheet, dirty, push, Sheet } from "../nav.js";
+import { back, closeSheet, dirty, push, redraw, Sheet } from "../nav.js";
 import { act, actSeries, refreshAttachmentConflict, render, requestId, say } from "../app.js";
 import { attachments, draftThumb, healPhoto, pickFiles, storedPhoto, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
+import { OwlEmpty } from "../preview.js";
 
 let filter = "active";
 // The mark changes at once and the server confirms it in the background; a
@@ -36,7 +37,125 @@ function toggle(item, after) {
   });
   send(id, group, finishing, dismiss);
 }
+// Preview (design A): an explicit "Done" button with a label instead of the
+// circle, and a swipe to the left that asks to delete at once.
+const REVEAL = 96;
+const en = () => state.data.lang === "en";
+const taskHintKey = "mgmk.hint.task";
+const taskHintSeen = () => { try { return localStorage.getItem(taskHintKey) === "1"; } catch { return true; } };
+function learnTaskSwipe() { try { localStorage.setItem(taskHintKey, "1"); } catch { /* Optional. */ } }
+let openRow = null;
+function closeOpenRow() { if (openRow) { openRow.style.transform = ""; openRow.closest(".task-swipe")?.classList.remove("open"); openRow = null; } }
+function swipeToDelete(row, slide, onOpen) {
+  let start = null, dx = 0, swiped = false;
+  slide.addEventListener("pointerdown", e => {
+    if (!e.isPrimary || (e.pointerType === "mouse" && e.button !== 0)) return;
+    if (openRow && openRow !== slide) closeOpenRow();
+    start = { x: e.clientX, y: e.clientY, base: openRow === slide ? -REVEAL : 0, moving: false };
+  });
+  slide.addEventListener("pointermove", e => {
+    if (!start) return;
+    const mx = e.clientX - start.x, my = e.clientY - start.y;
+    if (!start.moving) {
+      if (Math.abs(mx) < 10 && Math.abs(my) < 10) return;
+      if (Math.abs(my) > Math.abs(mx)) { start = null; return; }
+      start.moving = true;
+      slide.setPointerCapture(e.pointerId);
+      row.classList.add("swiping");
+    }
+    dx = Math.min(0, Math.max(-REVEAL * 1.25, start.base + mx));
+    slide.style.transform = "translateX(" + dx + "px)";
+  });
+  const end = () => {
+    const gesture = start; start = null;
+    if (!gesture?.moving) return;
+    row.classList.remove("swiping");
+    swiped = true; setTimeout(() => { swiped = false; }, 0);
+    const open = dx < -REVEAL / 2;
+    slide.style.transform = open ? "translateX(" + -REVEAL + "px)" : "";
+    row.classList.toggle("open", open);
+    openRow = open ? slide : null;
+    if (open) { haptic("select"); learnTaskSwipe(); document.querySelector(".task-hint")?.remove(); onOpen(); }
+  };
+  slide.addEventListener("pointerup", end);
+  slide.addEventListener("pointercancel", end);
+  slide.addEventListener("click", e => {
+    if (swiped) { e.stopPropagation(); e.preventDefault(); return; }
+    if (openRow === slide) { e.stopPropagation(); e.preventDefault(); closeOpenRow(); }
+  }, true);
+}
+// Homework a teacher gave the group (preview). Done and hidden live on this
+// device only; the task itself belongs to the teacher.
+const teacherDoneKey = "mgmk.thw.done", teacherHiddenKey = "mgmk.thw.hidden";
+const readSet = key => { try { return new Set(JSON.parse(localStorage.getItem(key)) ?? []); } catch { return new Set(); } };
+const writeSet = (key, set) => { try { localStorage.setItem(key, JSON.stringify([...set].slice(-300))); } catch { /* Optional. */ } };
+export function teacherTasks() {
+  if (!state.data.preview) return [];
+  const done = readSet(teacherDoneKey), hidden = readSet(teacherHiddenKey);
+  return (state.data.teacherHomework ?? []).filter(item => !hidden.has(item.id)).map(item => ({ id: "t:" + item.id, raw: item.id,
+    subject: item.subject, text: item.text, date: item.date, done: done.has(item.id), teacher: item.teacher, fromTeacher: true, media: [] }));
+}
+function flipTeacher(key, id, on) {
+  const set = readSet(key);
+  if (on) set.add(id); else set.delete(id);
+  writeSet(key, set);
+  redraw({ all: true });
+}
+function toggleTeacher(item) {
+  flipTeacher(teacherDoneKey, item.raw, !item.done);
+  haptic("success");
+  showToast(words()[!item.done ? "doneToast" : "reopenToast"], words().undo, () => flipTeacher(teacherDoneKey, item.raw, item.done));
+}
+function hideTeacher(item) {
+  closeOpenRow();
+  flipTeacher(teacherHiddenKey, item.raw, true);
+  showToast(en() ? "Hidden on this device" : "Скрыто на этом устройстве", words().undo, () => flipTeacher(teacherHiddenKey, item.raw, false));
+}
+export function openTeacherTask(item) {
+  push(parent => {
+    const w = words(), backButton = button(null, "back", back);
+    backButton.append(icon("back"), make("span", w.back));
+    const by = make("p", null, "task-teacher");
+    by.append(icon("cap"), make("span", (en() ? "From " : "Задал(а) ") + item.teacher));
+    parent.append(backButton, LargeTitle(item.subject, null, item.date ? dateLabel(item.date) : w.noDeadline), by, Card(make("p", item.text, "task-text")));
+  });
+}
+function PreviewTaskRow(item) {
+  const w = words(), row = make("div", null, "task-swipe"), slide = make("div", null, "task-row task-slide");
+  const link = button(null, "task-open", () => item.fromTeacher ? openTeacherTask(item) : openTask(item.id)), main = make("span", null, "task-main");
+  main.append(make("b", item.subject), make("small", item.text, item.fromTeacher ? "teacher-text" : ""));
+  if (item.fromTeacher) { const by = make("span", null, "task-by"); by.append(icon("cap"), make("span", item.teacher)); main.append(by); }
+  if (item.uncertainDate) main.append(make("small", en() ? "Check date in PDF" : "Сверь дату с PDF"));
+  if (uploading(item)) main.append(make("small", words().uploading(state.upload.index, state.upload.total)));
+  link.append(main);
+  if (item.media?.length) link.append(make("small", String(item.media.length), "attachment-count"));
+  slide.append(link);
+  if (state.data.settings) {
+    const done = taskButton(item, button(null, "done-pill" + (item.done ? " on" : ""), () => item.fromTeacher ? toggleTeacher(item) : toggle(item)));
+    done.append(icon("check"), make("span", item.done ? (en() ? "Undo" : "Вернуть") : (en() ? "Done" : "Готово")));
+    done.setAttribute("aria-label", w[item.done ? "reopenTask" : "markDone"] + " · " + item.subject);
+    slide.append(done);
+    // One gesture: the swipe itself asks "Delete?"; cancel slides the row back.
+    let asking = false;
+    const ask = async () => {
+      if (item.fromTeacher) { hideTeacher(item); return; }
+      if (asking || uploading(item)) return;
+      asking = true;
+      try {
+        if (await confirmAction(w.sure, w.remove)) { closeOpenRow(); await act({ action: "hw:remove:" + item.id }, null); }
+        else closeOpenRow();
+      } finally { asking = false; }
+    };
+    const remove = taskButton(item, button(null, "task-delete", ask));
+    remove.append(icon("trash"), make("span", item.fromTeacher ? (en() ? "Hide" : "Скрыть") : w.remove));
+    row.append(remove);
+    swipeToDelete(row, slide, ask);
+  }
+  row.append(slide);
+  return row;
+}
 function TaskRow(item) {
+  if (state.data.preview) return PreviewTaskRow(item);
   const row = make("div", null, "task-row");
   if (state.data.settings) {
     const check = taskButton(item, button(null, "check" + (item.done ? " on" : ""), () => toggle(item)));
@@ -45,7 +164,7 @@ function TaskRow(item) {
     row.append(check);
   }
   const link = button(null, "task-open", () => openTask(item.id)), main = make("span", null, "task-main");
-  main.append(make("b", item.subject), make("small", item.text));
+  main.append(make("b", item.subject), make("small", item.text, item.fromTeacher ? "teacher-text" : ""));
   if (item.uncertainDate) main.append(make("small", state.data.lang === "en" ? "Check date in PDF" : "Сверь дату с PDF"));
   if (uploading(item)) main.append(make("small", words().uploading(state.upload.index, state.upload.total)));
   link.append(main);
@@ -68,7 +187,7 @@ function homeworkWarning(parent) {
 }
 
 export function study(parent) {
-  const w = words(), tasks = state.data.homework, date = today();
+  const w = words(), tasks = [...state.data.homework, ...teacherTasks()], date = today();
   const add = state.data.settings ? button(null, "pill-button", () => editTask()) : null;
   add?.append(icon("plus"), make("span", w.record));
   parent.append(LargeTitle(w.study, add));
@@ -88,9 +207,15 @@ export function study(parent) {
     for (const key of [...groups.keys()].sort((a,b) => (a || "9999").localeCompare(b || "9999"))) {
       content.append(SectionHeader(key ? dateLabel(key) : w.noDeadline), Card(...groups.get(key).map(item => TaskRow(item))));
     }
-    if (!groups.size) content.append(EmptyState(w.emptyHomework));
+    if (!groups.size) content.append(state.data.preview ? OwlEmpty(EmptyState(w.emptyHomework)) : EmptyState(w.emptyHomework));
   }
-  paint(); parent.append(chips, content);
+  paint(); parent.append(chips);
+  if (state.data.preview && state.data.settings && tasks.length && !taskHintSeen()) {
+    const hint = button(null, "task-hint", () => { learnTaskSwipe(); hint.remove(); });
+    hint.append(icon("back"), make("span", en() ? "Swipe a task left to delete it" : "Смахни задание влево, чтобы удалить"), icon("close"));
+    parent.append(hint);
+  }
+  parent.append(content);
 }
 export function openHomeworkDay(date) {
   push(parent => {

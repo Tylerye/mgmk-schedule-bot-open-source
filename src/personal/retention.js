@@ -1,3 +1,4 @@
+import { dateInTimezone } from "../dates.js";
 import { rowidCandidates, rowidStart, walkRows } from "../rowid-retention.js";
 import { purgeAccountStatements } from "./privacy.js";
 import { pruneMiniAppUsage } from "./miniapp-usage.js";
@@ -75,6 +76,11 @@ async function pruneInactive(store, now, ownerId) {
   return profiles;
 }
 
+export function pruneTeacherIndexes(now) {
+  const cutoff = dateInTimezone(new Date(now - 14 * DAY), "Europe/Minsk");
+  return ["DELETE FROM settings WHERE key>=? AND key<?", "teacher-index:0000-01-01", "teacher-index:" + cutoff];
+}
+
 export async function maintainPersonalRecords(store, { now = Date.now(), enabled = false, dryRun = true, ownerId } = {}) {
   if (!enabled || dryRun) return { ...await retentionCandidates(store, now), applied: false };
   const stats = {};
@@ -89,5 +95,6 @@ export async function maintainPersonalRecords(store, { now = Date.now(), enabled
   }
   await seedLegacyProfiles(store, now);
   await store.run(...pruneMiniAppUsage(new Date(now)));
+  await store.run(...pruneTeacherIndexes(now));
   return { ...stats, profiles: await pruneInactive(store, now, ownerId), bounded: true, applied: true };
 }

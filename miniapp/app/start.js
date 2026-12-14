@@ -23,7 +23,7 @@ export function timing(stage, start, end = performance.now()) {
 
 const authorization = () => "tma " + initData;
 
-export async function api(route, body, { form, blob, compact, mediaSync, timeout = form ? 90000 : blob ? 45000 : 12000 } = {}) {
+export async function api(route, body, { form, blob, compact, mediaSync, timeout = form ? 90000 : blob ? 45000 : route === "teacher-hw" ? 30000 : 12000 } = {}) {
   const controller = typeof AbortSignal.timeout === "function" ? null : new AbortController();
   const timer = controller && setTimeout(() => controller.abort(), timeout);
   const sending = route === "media" && performance.now();
@@ -36,7 +36,7 @@ export async function api(route, body, { form, blob, compact, mediaSync, timeout
       body: form ?? JSON.stringify(body ?? {}), signal: controller?.signal ?? AbortSignal.timeout(timeout) });
     if (!response.ok) {
       const error = Object.assign(new Error("api"), { status: response.status });
-      if (route.startsWith("media") && [409, 502].includes(response.status))
+      if ((route.startsWith("media") && [409, 502].includes(response.status)) || (route === "teacher-hw" && response.status === 400))
         error.reason = (await response.json().catch(() => null))?.reason;
       throw error;
     }

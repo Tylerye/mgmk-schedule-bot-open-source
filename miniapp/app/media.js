@@ -15,17 +15,17 @@ export function pickFiles(kind, multiple, onPick) {
 }
 // The viewer may reuse a full photo, never a thumbnail.
 const photoUrls = new Map();
-// Background previews start one at a time, at most eight in a rolling minute.
+// Limit background requests, with room for one album of oversized originals.
 // A viewer can start a queued photo immediately or use a download in progress.
 let previewQueue = Promise.resolve(), quietUntil = 0;
 const previewStarts = [];
 const previewsPerMinute = 8;
-async function previewSlot(isQueued) {
+async function previewSlot(isQueued, maxStarts = previewsPerMinute) {
   while (isQueued()) {
     if (typeof state !== "undefined" && state.upload?.total) { await new Promise(resolve => setTimeout(resolve, 250)); continue; }
     const now = Date.now();
     while (previewStarts.length && now - previewStarts[0] >= 60000) previewStarts.shift();
-    const wait = Math.max(quietUntil - now, previewStarts.length >= previewsPerMinute ? previewStarts[0] + 60000 - now : 0);
+    const wait = Math.max(quietUntil - now, previewStarts.length >= maxStarts ? previewStarts[0] + 60000 - now : 0);
     if (wait <= 0) return;
     await new Promise(resolve => setTimeout(resolve, wait));
   }
@@ -33,14 +33,14 @@ async function previewSlot(isQueued) {
 const memoryPhotoKey = (item, file) => file.key ?? item.id + ":" + file.index;
 const thumbKey = file => "thumb:" + file.key;
 async function unpackThumbs(blob, count) {
-  // One big-endian uint32 length per requested photo, then consecutive JPEGs.
+  // Big-endian lengths. The high bit marks a bounded original, safe to reuse in the viewer.
   let offset = count * 4;
-  if (blob.size < offset || blob.size > offset + count * 48 * 1024) return [];
+  if (blob.size < offset || blob.size > offset + count * 2 * 1024 * 1024) return [];
   const lengths = new DataView(await blob.slice(0, offset).arrayBuffer()), result = [];
   for (let i = 0; i < count; i++) {
-    const length = lengths.getUint32(i * 4);
-    if (length > 48 * 1024 || offset + length > blob.size) return [];
-    result.push(length ? blob.slice(offset, offset + length, "image/jpeg") : null);
+    const raw = lengths.getUint32(i * 4), full = raw >= 0x80000000, length = raw & 0x7fffffff;
+    if (length > (full ? 2048 : 192) * 1024 || offset + length > blob.size) return [];
+    result.push(length ? { full, blob: blob.slice(offset, offset + length, "image/jpeg") } : null);
     offset += length;
   }
   return offset === blob.size ? result : [];
@@ -48,7 +48,7 @@ async function unpackThumbs(blob, count) {
 
 async function loadThumbs(item, entries) {
   await Promise.all(entries.map(async e => {
-    const local = await devicePhoto(e.file.key) ?? await devicePhoto(e.key);
+    const local = await devicePhoto(e.key) ?? await devicePhoto(e.file.key);
     if (local) { e.cached = true; e.finish(local); }
   }));
   const pending = () => entries.filter(e => !e.cached && e.active());
@@ -59,7 +59,7 @@ async function loadThumbs(item, entries) {
     if (!missing.length) return;
     const files = missing.map(({ file }) => ({ index: file.index, key: file.key }));
     previewStarts.push(Date.now());
-    const batch = () => api("thumbs", { itemId: String(item.id), files }, { blob: true, timeout: 15000 });
+    const batch = () => api("thumbs", { itemId: String(item.id), files, album: true, large: true }, { blob: true, timeout: 25000 });
     let data;
     for (;;) {
       try { data = await batch(); break; }
@@ -73,12 +73,19 @@ async function loadThumbs(item, entries) {
     }
     const blobs = await unpackThumbs(data, files.length);
     missing.forEach((entry, i) => {
-      if (blobs[i] && entry.active()) void keepPhoto(entry.key, blobs[i]);
-      entry.finish(blobs[i]);
+      const part = blobs[i];
+      if (part && entry.active()) {
+        if (part.full) seedPhoto(entry.file.key, part.blob);
+        else void keepPhoto(entry.key, part.blob);
+      }
+      entry.finish(part?.blob);
     });
   }).catch(error => {
     if (error?.status === 429) quietUntil = Date.now() + 30000;
-    for (const entry of pending()) entry.finish(null);
+    for (const entry of pending()) {
+      if ([403, 404, 409, 429].includes(error?.status)) entry.fail(error);
+      else entry.finish(null);
+    }
   });
 }
 
@@ -87,15 +94,20 @@ function previewUrl(item, first) {
   if (known) return known.promise;
   const entries = [];
   for (const file of [first, ...photosOf(item)]) {
-    if (!file.thumb || !file.key || photoUrls.has(file.key) || photoUrls.has(thumbKey(file))) continue;
+    if (!file.key || photoUrls.has(file.key) || photoUrls.has(thumbKey(file))) continue;
     const key = thumbKey(file);
     const entry = { item: item.id, file, key, active: () => photoUrls.get(key) === entry };
-    entry.promise = new Promise(resolve => { entry.finish = resolve; }).then(blob => {
+    entry.promise = new Promise((resolve, reject) => { entry.finish = resolve; entry.fail = reject; }).then(blob => {
       if (!entry.active()) return null;
       if (blob) return URL.createObjectURL(blob);
       photoUrls.delete(key);
       return photoUrl(item, file.index, false, true);
+    }, error => {
+      if (entry.active()) photoUrls.delete(key);
+      throw error;
     });
+    // A draft may render only a subset of the preloaded album.
+    void entry.promise.catch(() => {});
     entry.cancel = () => entry.finish(null);
     photoUrls.set(key, entry);
     entries.push(entry);
@@ -115,7 +127,7 @@ function photoUrl(item, index, wanted = false, fullOnly = false) {
     return known.promise;
   }
   const entry = { item: item.id, wanted, queued: false };
-  if (!wanted && !fullOnly && file.thumb && file.key) return previewUrl(item, file);
+  if (!wanted && !fullOnly && file.key && (file.thumb || photosOf(item).length > 1)) return previewUrl(item, file);
   let resolvePhoto, rejectPhoto;
   const pending = new Promise((resolve, reject) => { resolvePhoto = resolve; rejectPhoto = reject; });
   const active = () => photoUrls.get(key) === entry;
@@ -155,7 +167,7 @@ function photoUrl(item, index, wanted = false, fullOnly = false) {
     if (entry.wanted) { entry.promote(); return; }
     previewQueue = previewQueue.then(async () => {
       while (isQueued()) {
-        await previewSlot(isQueued);
+        await previewSlot(isQueued, fullOnly && file.key ? 12 : previewsPerMinute);
         if (!isQueued()) return;
         previewStarts.push(Date.now());
         await fetchPhoto(true);
@@ -179,7 +191,7 @@ function releasePhoto(key, entry) {
 // on screen are kept and only those gone from the list are released.
 export function prunePhotos(homework) {
   const keys = new Set((homework ?? []).flatMap(item => photosOf(item).flatMap(file =>
-    file.thumb ? [memoryPhotoKey(item, file), thumbKey(file)] : [memoryPhotoKey(item, file)])));
+    file.key ? [memoryPhotoKey(item, file), thumbKey(file)] : [memoryPhotoKey(item, file)])));
   for (const [key, entry] of photoUrls) if (!keys.has(key)) releasePhoto(key, entry);
 }
 

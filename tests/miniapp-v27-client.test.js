@@ -23,6 +23,8 @@ test("index.html preloads every static module of the app", async () => {
   const preloaded = new Set([...html.matchAll(/<link rel="modulepreload" href="\.\/([^"]+)">/gu)].map(match => match[1]));
   const modules = await staticImports("app.js");
   modules.delete("app.js");
+  modules.add("winter.js");
+  modules.add("screens/teacher.js");
   // The launch module is loaded directly by a script tag before app.js.
   assert.ok(html.includes('type="module" src="./start.js"'));
   modules.delete("start.js");

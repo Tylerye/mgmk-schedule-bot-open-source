@@ -1,5 +1,5 @@
 import { state, initData, webApp, words, haptic, today, untilNextMinute, lessonsOf } from "./model.js";
-import { startNav, showShell, hasOverlay, redraw, currentTab, invalidateRoot, push, switchTab } from "./nav.js";
+import { startNav, showShell, hasOverlay, redraw, currentTab, invalidateRoot, push, setTabs, switchTab } from "./nav.js";
 import { schedule, followNewDay } from "./screens/schedule.js";
 import { study, openHomeworkDay } from "./screens/study.js";
 import { find, clearDirectory } from "./screens/find.js";
@@ -11,24 +11,13 @@ import { drafts } from "./album-drafts.js";
 import { recoverAlbums, forgetPhotos, prunePhotos } from "./media.js";
 import { forgetDevicePhotos, pruneDevicePhotos } from "./device-photos.js";
 import { api, takeLaunch, timing, validAge } from "./start.js";
+import { applyScheme, snow, tabOrder, winterSeason, previewReady, loadPreview } from "./preview.js";
+import { openTeacherApply, TeacherWelcome, teacherGroups, teacherMode, teacherWeek } from "./preview.js";
 export { api, timing };
 
 const jsStart = performance.now();
-function applyScheme() {
-  const scheme = webApp?.colorScheme;
-  if (scheme === "light" || scheme === "dark") {
-    document.documentElement.style.colorScheme = scheme;
-  }
-  if (!webApp?.isVersionAtLeast?.("6.1")) return;
-  const rgb = /^rgb\(\s*(\d+)[, ]+\s*(\d+)[, ]+\s*(\d+)\s*\)$/u.exec(getComputedStyle(document.body).backgroundColor);
-  if (!rgb) return;
-  const hex = "#" + rgb.slice(1).map(channel => Number(channel).toString(16).padStart(2, "0")).join("");
-  try { webApp.setHeaderColor?.(hex); } catch { /* Older clients. */ }
-  try { webApp.setBackgroundColor?.(hex); } catch { /* Older clients. */ }
-  try { webApp.setBottomBarColor?.(hex); } catch { /* Older clients. */ }
-}
 applyScheme();
-webApp?.onEvent?.("themeChanged", applyScheme);
+webApp?.onEvent?.("themeChanged", () => applyScheme());
 
 const status = document.querySelector("#status"), progress = document.querySelector("#progress");
 let refreshing = false, foreground = false, notice = "loading", syncing = 0;
@@ -38,6 +27,8 @@ const page = new URLSearchParams(location.search);
 const policyOnly = page.get("policy") === "1";
 let openIdeasOnBootstrap = !policyOnly && page.get("open") === "ideas";
 let openIdeasAfterRender = false;
+// The bot's "I am a teacher" button opens the request at once (preview).
+let openTeacherOnBootstrap = !policyOnly && page.get("teacher") === "1", openTeacherAfterRender = false;
 const linkedDate = page.get("homework");
 let homeworkLink = !policyOnly && /^\d{4}-\d{2}-\d{2}$/u.test(linkedDate)
   && Number.isFinite(Date.parse(linkedDate)) && new Date(linkedDate).toISOString().slice(0,10) === linkedDate ? linkedDate : null;
@@ -74,21 +65,48 @@ function fadeNote() {
     render();
   }, 6000) };
 }
+// Preview: the teacher has own tabs; anyone may reorder and hide theirs.
+export const tabSet = teacher => teacher ? ["schedule", "groups", "find", "profile"]
+  : ["schedule", "study", "find", ...(state.data.ideas ? ["ideas"] : []), "profile"];
+function tabLayout() {
+  const en = state.lang === "en";
+  if (!state.data.preview) return [["schedule", "study", "find", "profile"]];
+  const teacher = teacherMode(), { order, hidden } = tabOrder(teacher ? "teacher" : "student", tabSet(teacher));
+  // The teacher's week starts loading with the app, not when a tab opens.
+  if (teacher) teacherWeek();
+  return [order.filter(name => !hidden.has(name)), teacher ? { schedule: en ? "Classes" : "Пары", groups: en ? "Groups" : "Группы" } : { ideas: en ? "Ideas" : "Идеи" }];
+}
 export function render(uploadOnly) {
   document.documentElement.lang = state.lang;
+  const preview = Boolean(state.data?.preview || (!state.data && teacherCover));
+  if (preview && !previewReady) {
+    progress.hidden = false;
+    void loadPreview().then(render, () => {
+      progress.hidden = true;
+      window.retryBoot();
+    });
+    return;
+  }
+  document.documentElement.classList.toggle("preview", preview);
+  document.documentElement.classList.toggle("winter", preview && winterSeason());
+  snow(preview && winterSeason());
   fadeNote();
   const policy = legalWords(state.lang);
-  status.textContent = state.flash || (notice === "deleted" || notice === "deleting" ? policy[notice] : words()[notice]) || "";
+  status.textContent = state.flash || (notice === "no-group" && teacherCover ? "" : notice === "deleted" || notice === "deleting" ? policy[notice] : words()[notice]) || "";
   status.hidden = !status.textContent;
   progress.hidden = !(state.pending || state.upload || foreground || syncing);
   const all = renderedData !== state.data;
   const changed = all || renderedPending !== state.pending || renderedFlash !== state.flash;
+  if (state.data) setTabs(...tabLayout());
   showShell(Boolean(state.data), {all:all || uploadOnly === true, sheet:changed && uploadOnly !== true, paint:changed || uploadOnly === true});
   if (state.data || notice !== "loading" || policyOnly) document.documentElement.setAttribute("data-painted", "1");
   if (homeworkAfterRender) {
     const date = homeworkAfterRender;
     homeworkAfterRender = null;
     switchTab("study", { root: true, then: () => openHomeworkDay(date) });
+  } else if (openTeacherAfterRender) {
+    openTeacherAfterRender = false;
+    switchTab("profile", { root: true, then: openTeacherApply });
   } else if (openIdeasAfterRender) {
     openIdeasAfterRender = false;
     switchTab("profile", { root: true, then: () => push(ideasScreen) });
@@ -96,7 +114,7 @@ export function render(uploadOnly) {
   renderedData = state.data; renderedPending = state.pending; renderedFlash = state.flash;
   if (policyOnly || (!state.data && notice !== "loading" && webApp)) {
     const host = document.querySelector("#content");
-    const cover = policyOnly || consentPolicy || ["consent", "deleting", "deleted"].includes(notice) ? Screen() : host;
+    const cover = policyOnly || consentPolicy || ["consent", "deleting", "deleted"].includes(notice) || (notice === "no-group" && teacherCover) ? Screen() : host;
     if (cover !== host) host.append(cover);
     if (policyOnly || consentPolicy) {
       if (consentPolicy) cover.append(button(words().back, "secondary", () => { consentPolicy = false; render(); }));
@@ -114,6 +132,12 @@ export function render(uploadOnly) {
       return;
     }
     if (notice === "deleting") cover.append(button(policy.remove, "secondary", eraseAccount));
+    // Preview: a newcomer picks a role; a teacher sees the request status.
+    if (notice === "no-group" && teacherCover) {
+      TeacherWelcome(cover, teacherCover.teacher);
+      if (teacherCover.teacher?.status !== "pending" && openTeacherOnBootstrap) { openTeacherOnBootstrap = false; setTimeout(openTeacherApply, 0); }
+      return;
+    }
     if (notice === "no-group") cover.append(LargeTitle(words().choose));
     cover.append(button(words().close, "primary", () => webApp.close()));
   }
@@ -302,7 +326,7 @@ async function clearAccountCache() {
   try {
     for (const name of Object.keys(localStorage)) {
       if (name.startsWith("mgmk.split." + viewer + ".") || name.startsWith("mgmk.directory." + viewer + ".")
-        || name.startsWith("mgmk.directory.v2.") || name.startsWith("mgmk.detail.") || ["mgmk.app.v0","mgmk.app.v1","mgmk.motion","mgmk.demo.now","mgmk.ideas.notice"].includes(name))
+        || name.startsWith("mgmk.directory.v2.") || name.startsWith("mgmk.detail.") || ["mgmk.app.v0","mgmk.app.v1","mgmk.motion","mgmk.demo.now","mgmk.ideas.notice","mgmk.theme","mgmk.snow","mgmk.scene","mgmk.sceneChoice","mgmk.tabs.student","mgmk.tabs.teacher","mgmk.hint.task","mgmk.preview.seen","mgmk.teacher.week","mgmk.teacher.list","mgmk.teacher.groups","mgmk.thw.done","mgmk.thw.hidden"].includes(name))
         localStorage.removeItem(name);
     }
   } catch { /* Storage is optional. */ }
@@ -311,7 +335,10 @@ async function clearAccountCache() {
     soon((async () => { await key; await keyStore(store => store.delete("cache")); })().catch(() => {}), 800),
   ]);
 }
+export function acceptBootstrap(result) { applyBootstrap(result); render(); }
 function applyBootstrap(result) {
+  if (teacherOnly(result)) result = { ...result, status: "ready", group: { id: "", label: "" }, homework: [], subjects: [], mediaLimits: {}, settings: null, week: { days: [] } };
+  teacherCover = result.status === "no-group" && result.preview ? result : null;
   if (result.status === "ready") {
     accept(result); notice = null;
     void recoverAlbums();
@@ -319,6 +346,8 @@ function applyBootstrap(result) {
     homeworkLink = null;
     openIdeasAfterRender = !homeworkAfterRender && openIdeasOnBootstrap && Boolean(state.data.ideas);
     openIdeasOnBootstrap = false;
+    openTeacherAfterRender = openTeacherOnBootstrap && Boolean(state.data.preview) && !state.data.teacher;
+    openTeacherOnBootstrap = false;
   } else {
     state.data = null; discardCache(); notice = result.status;
     if (notice === "consent") {
@@ -328,6 +357,9 @@ function applyBootstrap(result) {
     state.lang = result.lang === "en" ? "en" : "ru";
   }
 }
+// A confirmed teacher without a student group still gets the teacher tabs.
+const teacherOnly = result => result.status === "no-group" && result.preview && result.teacher?.status === "approved";
+let teacherCover = null;
 let bootDate, minute, timer, dateRefreshPending = false, paintedDate = today();
 async function refresh(quiet = false, rollover = false) {
   if (policyOnly || consent || notice === "deleted" || notice === "deleting" || refreshing || state.pending || state.upload || syncing) return;
@@ -365,7 +397,7 @@ async function refresh(quiet = false, rollover = false) {
   if (quiet) render();
 }
 
-startNav({ schedule, study, find, profile });
+startNav({ schedule, study, find, profile, groups: parent => teacherGroups(parent), ideas: parent => ideasScreen(parent, true) });
 // The modules ran. The guard still waits for the first screen.
 document.documentElement.dataset.started = "1";
 if (policyOnly) {

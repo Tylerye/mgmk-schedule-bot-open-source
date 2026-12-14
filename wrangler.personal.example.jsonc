@@ -11,6 +11,7 @@
   "vars": {
     "ADMIN_USER_ID": "REPLACE_WITH_OWNER_ID",
     "PERSONAL_MINIAPP": "off",
+    "MINIAPP_PREVIEW": "off",
     "PERSONAL_IDEAS": "off",
     "PERSONAL_HOMEWORK_REMINDERS": "off",
     "MINIAPP_URL": "https://example.invalid/app/",

@@ -9,7 +9,7 @@ class Element {
     this.children = [];
     this.dataset = {};
     this.style = { setProperty() {} };
-    this.classList = { add: value => { this.className = ((this.className ?? "") + " " + value).trim(); }, toggle() {} };
+    this.classList = { add: value => { this.className = ((this.className ?? "") + " " + value).trim(); }, remove: value => { this.className = (this.className ?? "").split(" ").filter(name => name && name !== value).join(" "); }, toggle() {} };
   }
   append(...children) { this.attach(children); this.children.push(...children); }
   prepend(...children) { this.attach(children); this.children.unshift(...children); }
@@ -42,6 +42,9 @@ globalThis.localStorage = { getItem: key => values.get(key), setItem: (key, valu
 // opening the independent homework screen.
 const bundle = await build({
   stdin: { contents: `
+    export {assignmentDate} from "./miniapp/app/assignment-date.js";
+    export {assignSheet, teacherWeek} from "./miniapp/app/screens/teacher.js";
+    export {today} from "./miniapp/app/model.js";
     export {schedule} from "./miniapp/app/screens/schedule.js";
     export {DayPager} from "./miniapp/app/screens/day.js";
     export {ideasScreen} from "./miniapp/app/screens/ideas.js";
@@ -53,14 +56,14 @@ const bundle = await build({
   plugins: [{ name: "day-renderer", setup(builder) {
     builder.onResolve({ filter: /^(\.\.\/(nav|app)|\.\/(study|find))\.js$/ }, args => ({ path: args.path, namespace: "stub" }));
     builder.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: args.path === "./study.js"
-      ? "export function openTask() {}"
+      ? "export function openTask() {} export function openTeacherTask() {} export function teacherTasks() { return []; }"
       : args.path === "./find.js" ? "export function groupPicker() {}"
-      : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {} export async function api(route, body) { return globalThis.wallApi?.(body) ?? { ok: true, ideas: [] }; } export function say() {}"
-      : "export const lowMotion=()=>true; export function closeSheet() {} export function invalidateRoot() {} export function Sheet(_, draw) { draw(globalThis.testSheet); } export function back() {} export function push() {} export function switchTab() {}",
+      : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {} export async function api(route, body) { return globalThis.wallApi?.(body) ?? { ok: true, ideas: [] }; } export function say() {} export function accept() {} export function acceptBootstrap() {} export function render() {} export function tabSet() { return []; } export function requestId() { return \"r\"; }"
+      : "export const lowMotion=()=>true; export function closeSheet() {} export function invalidateRoot() {} export function Sheet(_, draw) { globalThis.testSheet.paint = draw; draw(globalThis.testSheet); } export function dirty() {} export function back() {} export function push() {} export function switchTab() {} export function redraw(opts) { const sheet = globalThis.testSheet; if (opts?.sheet && sheet?.paint) { sheet.replaceChildren(); sheet.paint(sheet); } }",
     }));
   } }],
 });
-const { schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const { assignmentDate, assignSheet, teacherWeek, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const byClass = (node, name) => node.findAll(element => element.className?.split(" ").includes(name));
 const lesson = (number, start, end, subject = "Физика") => ({ type: "lesson", number, start, end, subject, variants: [] });
 const day = (date, events = [], extra = {}) => ({ date, source: "pdf", events, ...extra });
@@ -293,4 +296,119 @@ test("idea filters count zeroes, remember selection locally and follow new and m
   assert.deepEqual(counts(), ["0", "2", "2"]);
   assert.deepEqual(nodes("idea-text").map(el => el.text), ["Idea 2", "New idea"]);
   assert.deepEqual(nodes("idea-vote").map(el => el.disabled), [false, false]);
+});
+
+test("assignment dates: seven chips, Monday grid, month boundary, inclusive day 30 and markers", () => {
+  state.lang = "ru";
+  let selected = null;
+  const picker = assignmentDate("2026-12-14", "2026-12-14", ["2026-12-16", "2027-01-13"], value => { selected = value; });
+  const week = () => byClass(picker, "due-week")[0].children;
+  assert.equal(week().length, 8);
+  assert.deepEqual(week().slice(0, 3).map(el => el.text), ["Сегодня", "Завтра", "ср, 16 дек"]);
+  assert.match(week()[2].className, /has-class/u);
+  week()[1].click();
+  assert.equal(selected, "2026-12-15");
+  week()[7].click();
+  const grid = () => byClass(picker, "due-grid")[0];
+  assert.deepEqual(grid().children.slice(0, 7).map(el => el.text), ["Пн","Вт","Ср","Чт","Пт","Сб","Вс"]);
+  assert.equal(grid().children[8].dataset.date, "2026-12-01");
+  const find = value => grid().findAll(el => el.dataset.date === value)[0];
+  assert.equal(find("2026-12-13").disabled, true);
+  assert.equal(find("2026-12-14").disabled, false);
+  assert.equal(byClass(picker, "due-prev")[0].disabled, true);
+  byClass(picker, "due-next")[0].click();
+  assert.equal(byClass(picker, "due-next")[0].disabled, true);
+  assert.equal(find("2027-01-14").disabled, true);
+  assert.match(find("2027-01-13").className, /has-class/u);
+  find("2027-01-13").click();
+  assert.equal(selected, "2027-01-13");
+  assert.equal(grid(), undefined);
+  assert.equal(week()[7]["aria-pressed"], "true");
+});
+
+test("curator assignment keeps its textarea and last primary button and explains HTTP errors", async t => {
+  const prior = state.data;
+  state.lang = "ru";
+  state.data = { preview: true, teacher: { status: "approved", key: "test|aa", curator: "8Са" } };
+  globalThis.testSheet = new Element("div");
+  let failure = { status: 400, reason: "lesson" };
+  globalThis.wallApi = body => {
+    if (body.op === "options") return { lessons: [{ group: "8Са", subject: "ПРОИЗВ.ОБУЧ", date: today(), start: "09:00" }] };
+    if (body.op === "add") {
+      assert.equal(body.group, "8Са");
+      assert.equal(body.subject, "ПРОИЗВ.ОБУЧ");
+      assert.equal(body.date, today());
+      throw failure;
+    }
+    return { days: [] };
+  };
+  t.after(() => { state.data = prior; delete globalThis.wallApi; delete globalThis.testSheet; });
+  teacherWeek();
+  await new Promise(resolve => setImmediate(resolve));
+  assignSheet();
+  const sheet = globalThis.testSheet;
+  assert.match(sheet.text, /Загружаем/u);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(sheet.text, /Производственное обучение/u);
+  assert.doesNotMatch(sheet.text, /Студенты группы увидят/u);
+  const field = sheet.findAll(el => el.tagName === "textarea")[0];
+  const send = byClass(sheet, "primary")[0];
+  field.value = "№ 1";
+  field.input();
+  byClass(sheet, "due-other")[0].click();
+  byClass(sheet, "due-week")[0].children[0].click();
+  assert.equal(field.value, "№ 1");
+  assert.equal(sheet.lastChild, send);
+  assert.equal(send.text, "Выдать группе");
+  await send.click();
+  assert.match(byClass(sheet, "assign-error")[0].text, /предмет/u);
+  failure = { status: 400, reason: "date" };
+  await send.click();
+  assert.match(byClass(sheet, "assign-error")[0].text, /срок/u);
+  failure = { status: 504 };
+  await send.click();
+  assert.equal(byClass(sheet, "assign-error")[0].text, "Не получилось (код 504)");
+  failure = { name: "TimeoutError" };
+  await send.click();
+  assert.match(byClass(sheet, "assign-error")[0].text, /30 секунд/u);
+});
+
+test("each assignment opens with fresh options, no week or curator fallback on HTTP failure or empty options", async t => {
+  const prior = state.data;
+  state.lang = "ru";
+  state.data = { preview: true, teacher: { status: "approved", key: "fresh|aa", curator: "8Са" } };
+  t.after(() => { state.data = prior; delete globalThis.wallApi; delete globalThis.testSheet; });
+  let calls = 0;
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  globalThis.wallApi = body => {
+    if (body.op !== "options") return { days: [{ date: today(), events: [
+      { type: "lesson", start: "08:15", groups: ["8Са"], subject: "ПРОИЗВ.ОБУЧ" }] }] };
+    calls++;
+    if (calls === 1) throw { status: 503 };
+    if (calls === 2) return { lessons: [] };
+    return { lessons: [{ group: "9Са", subject: "Физика", date: today(), start: "10:00" }] };
+  };
+  teacherWeek();
+  await tick();
+  assert.equal(calls, 0);
+  assert.equal(teacherWeek().days[0].events[0].subject, "ПРОИЗВ.ОБУЧ");
+  const open = async () => {
+    const sheet = globalThis.testSheet = new Element("div");
+    assignSheet({ group: "8Са" });
+    assert.match(sheet.text, /Загружаем/u);
+    await tick();
+    return sheet;
+  };
+  const failed = await open();
+  assert.match(failed.text, /код 503/u);
+  assert.doesNotMatch(failed.text, /ПРОИЗВ|Выдать группе/u);
+  byClass(failed, "secondary")[0].click();
+  await tick();
+  assert.match(failed.text, /нет предметов/u);
+  assert.doesNotMatch(failed.text, /ПРОИЗВ|Выдать группе/u);
+  const sheet = await open();
+  assert.match(sheet.text, /9Са.*Физика/u);
+  assert.doesNotMatch(sheet.text, /8Са|ПРОИЗВ/u);
+  await open();
+  assert.equal(calls, 4);
 });

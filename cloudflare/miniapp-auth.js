@@ -26,3 +26,11 @@ export async function miniAppIdentity(authorization, botToken, now = Date.now())
     return Number.isSafeInteger(id) && id > 0 ? id : null;
   } catch { return null; }
 }
+
+// The username from init data that miniAppIdentity has already verified.
+export function miniAppUsername(authorization) {
+  try {
+    const name = JSON.parse(new URLSearchParams(String(authorization).slice(4)).get("user"))?.username;
+    return typeof name === "string" && /^[A-Za-z0-9_]{3,32}$/u.test(name) ? name : null;
+  } catch { return null; }
+}

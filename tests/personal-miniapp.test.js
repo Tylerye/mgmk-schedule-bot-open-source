@@ -65,10 +65,10 @@ test("Telegram initData authenticates the signed identity and enforces length an
   }
 });
 
-test("v2.8 gates a first entry and deletes the authenticated account across both Workers", async () => {
+async function withAccountWorkers(check, preview = "owner") {
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
-  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook",
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook", MINIAPP_PREVIEW: preview, TEACHER_BRANDED_MENU: "true",
     WORKER_PUBLIC_ORIGIN: "https://example.invalid", DRIVE_FOLDER_ID: "fixture_schedule_folder" };
   const telegram = [];
   const outboundService = async request => {
@@ -77,7 +77,7 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     return Response.json({ ok: true, result: true });
   };
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
-    { ...base, name: "main", script: mainScript, bindings, d1Databases: { DB: "legacy" }, serviceBindings: { PERSONAL: "personal" } },
+    { ...base, name: "main", script: mainScript, bindings, outboundService, d1Databases: { DB: "legacy" }, serviceBindings: { PERSONAL: "personal" } },
     { ...base, name: "personal", script: personalScript, bindings, outboundService, d1Databases: { DB: "personal" }, serviceBindings: { SELF: "personal", LEGACY: "main" } },
   ] }));
   try {
@@ -95,6 +95,133 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
       headers: { "x-telegram-bot-api-secret-token": "privacy-test-hook" }, body: JSON.stringify(body) });
     const chat = id => ({ id, type: "private" });
     const data = (id, text) => ({ message_id: 7, chat: chat(id), from: { id }, text });
+    await check({ main, personal, db, mainDb, app, webhook, chat, data, telegram });
+  } finally { await mf.dispose(); }
+}
+
+test("curator can only assign personal lessons in the group and receives one immediate copy", () =>
+  withAccountWorkers(async ({ main, personal, db, mainDb, app, telegram }) => {
+    await app("consent", { version: privacyVersion });
+    const instant = Date.parse("2026-12-14T03:29:00+03:00");
+    await Promise.all([main, personal].map(w => w.fetch("http://local/test/time?at=" + instant)));
+    const api = body => main.fetch("http://local/app/api/teacher-hw", { method: "POST",
+      headers: { authorization: signed(owner, instant) }, body: JSON.stringify(body) });
+    const seat = { status: "approved", key: "иванов|аа", label: "Иванов А. А.", curator: "8Са" };
+    await mainDb.prepare("INSERT INTO teacher_settings VALUES('apply:100',?)").bind(JSON.stringify(seat)).run();
+    const lesson = await sampleSchedule("8Са", "2026-12-14");
+    for (const e of [...lesson.lessons, ...lesson.timeline]) for (const v of e.variants ?? []) if (v.subject === "МАТЕМАТИКА") v.subject = "Производственное обучение";
+    await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES(?,?,1,'{}',1,'ready')").bind(lesson.date, lesson.date).run();
+    await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,?,1)").bind(lesson.date, lesson.date).run();
+    await db.prepare("INSERT INTO snapshots(dataset_id,group_id,hash,payload) VALUES(?,?,?,?)")
+      .bind(lesson.date, "8СА", lesson.hash, JSON.stringify(lesson)).run();
+    const meters = () => Promise.all([main, personal].map(w => w.fetch("http://local/test/meters").then(r => r.json())));
+    let prev = await meters();
+    async function run(body) {
+      const start = Date.now();
+      const response = await api(body);
+      const current = await meters();
+      console.log("Curator", body.op, response.status, Date.now() - start, "ms",
+        current.map((x, i) => [x.reads - prev[i].reads, x.writes - prev[i].writes]));
+      assert.equal(current[1].writes, prev[1].writes);
+      prev = current;
+      return response;
+    }
+    const opts = await (await run({ op: "options" })).json();
+    const task = { op: "add", group: seat.curator, subject: "ПРОИЗВ.ОБУЧ", text: "№\t1\nА < Б", date: "2026-12-15" };
+    const added = await run(task);
+    assert.equal(added.status, 200);
+    assert.ok(opts.lessons.some(l => l.group === task.group && l.subject === "Производственное обучение"));
+    const { item } = await added.json();
+    assert.equal(item.subject, "Производственное обучение");
+    assert.ok(opts.lessons.every(l => l.subject === item.subject));
+    assert.equal((await run(task)).status, 200);
+    for (let i = 0; i < 30 && !telegram.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(telegram.length, 1);
+    assert.equal(telegram[0].chat_id, owner);
+    assert.match(telegram[0].text, /<blockquote>№ 1\nА &lt; Б<\/blockquote>\nОтправлено группе 8Са$/u);
+    const button = telegram[0].reply_markup.inline_keyboard[0][0];
+    assert.equal(button.style, "primary");
+    assert.ok(button.icon_custom_emoji_id);
+    assert.equal(button.text, "Открыть в приложении");
+    assert.equal(telegram[0].disable_notification, false);
+    assert.equal(item.text, "№ 1\nА < Б");
+    await db.prepare("INSERT INTO users(user_id,language,sound) VALUES(100,'en',0) ON CONFLICT(user_id) DO UPDATE SET language='en',sound=0").run();
+    await db.prepare("INSERT INTO users(user_id,group_id) VALUES(801,'8СА'),(802,'8СА')").run();
+    const other = await run({ ...task, text: "Second" });
+    assert.equal(other.status, 200);
+    assert.equal((await run({ ...task, text: "Second" })).status, 200);
+    assert.deepEqual(telegram.slice(1).map(m => m.chat_id).sort(), [100, 801]);
+    const receipt = telegram.slice(1).find(m => m.chat_id === owner);
+    assert.equal(receipt.disable_notification, true);
+    assert.match(receipt.text, /New homework[\s\S]*Sent to group 8Са$/u);
+    assert.equal(receipt.reply_markup.inline_keyboard[0][0].text, "Open in the app");
+    const student = telegram.find(m => m.chat_id === 801);
+    assert.match(student.text, /<blockquote>Second<\/blockquote>$/u);
+    assert.equal((await run({ op: "edit", id: item.id, text: "№ 2", date: task.date })).status, 200);
+    for (const [invalid, reason] of [[{ subject: "Физика" }, "lesson"], [{ date: "2026-12-13" }, "date"]]) {
+      const bad = await run({ ...task, ...invalid });
+      assert.equal(bad.status, 400);
+      assert.deepEqual(await bad.json(), { ok: false, reason });
+    }
+    assert.equal((await run({ ...task, group: "9Са", curator: "9Са" })).status, 400);
+    await mainDb.prepare("UPDATE teacher_settings SET value=? WHERE key='apply:100'").bind(JSON.stringify({ ...seat, key: "тестов|аа" })).run();
+    assert.equal((await run(task)).status, 400);
+  }, "owner,801"));
+
+test("teacher without group: cold add, cached options, edit, language and bot start", () =>
+  withAccountWorkers(async ({ main, personal, db, mainDb, app, webhook, data }) => {
+    await app("consent", { version: privacyVersion });
+    const teacherNow = Date.parse("2026-12-14T03:29:00+03:00");
+    const clock = time => Promise.all([main, personal].map(w => w.fetch("http://local/test/time?at=" + time)));
+    await clock(teacherNow);
+    const teacherApp = (path, body) => main.fetch("http://local/app/api/" + path, { method: "POST",
+      headers: { authorization: signed(owner, teacherNow) }, body: JSON.stringify(body) });
+    await mainDb.prepare("INSERT INTO teacher_settings VALUES('apply:100',?)")
+      .bind(JSON.stringify({ status: "approved", key: "иванов|аа", label: "Иванов А. А." })).run();
+    const lesson = await sampleSchedule("8Са", "2026-12-14");
+    await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES(?,?,1,'{}',1,'ready')").bind(lesson.date, lesson.date).run();
+    await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,?,1)").bind(lesson.date, lesson.date).run();
+    await db.prepare("INSERT INTO snapshots(dataset_id,group_id,hash,payload) VALUES(?,?,?,?)")
+      .bind(lesson.date, "8СА", lesson.hash, JSON.stringify(lesson)).run();
+    const costs = async () => Promise.all([main, personal].map(w => w.fetch("http://local/test/meters").then(r => r.json())));
+    let prev = await costs();
+    async function meter(label) {
+      const current = await costs();
+      console.log(label, current.map((x, i) => [x.reads - prev[i].reads, x.writes - prev[i].writes]));
+      if (label.startsWith("cached")) assert.equal(current[1].reads - prev[1].reads, 2);
+      if (label.includes("add") || label.includes("cached")) assert.equal(current[1].writes, prev[1].writes);
+      prev = current;
+    }
+    const add = { op: "add", group: "8Са", subject: "МАТЕМАТИКА", text: "№ 42", date: lesson.date };
+    const cold = await teacherApp("teacher-hw", add);
+    await meter("cold add");
+    assert.equal(cold.status, 200);
+    const issued = (await cold.json()).item;
+    const opts = await teacherApp("teacher-hw", { op: "options" });
+    assert.ok((await opts.json()).lessons.some(l => l.group === add.group && l.subject === add.subject));
+    await meter("cached options");
+    assert.equal((await teacherApp("teacher-hw", { op: "edit", id: issued.id, text: "№ 43", date: lesson.date })).status, 200);
+    await meter("cached edit");
+    assert.equal((await teacherApp("teacher-hw", { ...add, text: "№ 44" })).status, 200);
+    await meter("cached add");
+    for (const lang of ["en", "ru"]) {
+      const result = await teacherApp("action", { action: "lang:" + lang, requestId: "teacher_lang_" + lang });
+      await meter("language " + lang);
+      assert.equal(result.status, 200);
+      const view = await result.json();
+      assert.equal(view.status, "no-group");
+      assert.equal(view.teacher.status, "approved");
+      assert.equal(view.lang, lang);
+      const card = await webhook({ update_id: lang === "en" ? 6001 : 6002, message: data(owner, "/start") });
+      const botReply = await card.json();
+      assert.match(botReply.text, lang === "en" ? /Schedule · /u : /Расписание · /u);
+      assert.equal(botReply.reply_markup.inline_keyboard[1][0].text, lang === "en" ? "Today" : "Сегодня");
+      await meter("bot " + lang);
+    }
+  }));
+
+test("v2.8 gates a first entry and deletes the authenticated account across both Workers", () =>
+  withAccountWorkers(async ({ main, personal, db, mainDb, app, webhook, chat, data, telegram }) => {
     for (const action of ["rating:5", "rating:update-20261123:1", "rating:later", "miniapp:no"]) {
       const answer = await webhook({ update_id: 987, callback_query: { id: "tap", from: { id: owner },
         data: "personal:" + action, message: { chat: chat(owner), message_id: 8 } } });
@@ -110,13 +237,18 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(await db.prepare("SELECT 1 FROM privacy_accounts WHERE user_id=?").bind(owner).first(), null);
     const prompt = await webhook({ update_id: 1, message: data(owner, "/start") }).then(r => r.json());
     assert.equal(prompt.method, "sendMessage");
+    assert.equal(prompt.parse_mode, "HTML");
+    assert.match(prompt.text, /<tg-emoji.*<b>О боте и данных<\/b>/u);
+    for (const word of ["Telegram ID", "Cloudflare", "GitHub", "PDF", "/delete"]) assert.ok(prompt.text.includes(word));
     assert.deepEqual(prompt.reply_markup.inline_keyboard, [
       [{ text: "Политика", url: "https://example.invalid/app/?policy=1&lang=ru" }],
       [{ text: "Согласен", callback_data: `privacy:agree:${privacyVersion}:start`, style: "primary" }],
     ]);
     assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(owner).first(), null);
     assert.equal((await app("consent", { version: 5 })).status, 409);
-    assert.equal((await app("consent", { version: choice.version })).status, 200);
+    const firstLaunch = await app("consent", { version: choice.version }).then(r => r.json());
+    assert.equal(firstLaunch.status, "no-group");
+    assert.equal(firstLaunch.preview, true);
     const proof = await db.prepare("SELECT consent_version,consented_at FROM privacy_accounts WHERE user_id=?").bind(owner).first();
     assert.equal(proof.consent_version, privacyVersion);
     assert.ok(proof.consented_at > 0);
@@ -144,19 +276,41 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     await mainDb.prepare("INSERT INTO attention_members(chat_id,user_id,name,active,observed_at) VALUES('group',?,'Example',1,0),('group',?,'Other',1,0)")
       .bind(String(owner), String(other)).run();
     assert.equal((await app("delete", { confirm: false })).status, 400);
+    const homework = { group: "8Са", id: "uuid", date: "2026-12-14", text: "example" };
+    const seat = { status: "approved", key: "test|aa", label: "Test" };
+    for (const [key, value] of [["apply:100", seat], ["apply:200", seat], ["thwt:100:uuid", homework],
+      ["thw:8СА:2026-12-14:uuid", homework], ["thwt:100:marker", {}], ["thwt:1000:marker", {}],
+      ["thw:8СА:2026-12-14:other", { ...homework, id: "other" }]]) {
+      await mainDb.prepare("INSERT INTO teacher_settings VALUES(?,?)").bind(key, JSON.stringify(value)).run();
+    }
+    await db.prepare("INSERT INTO settings(key,value) VALUES('thw-preview:test','100'),('thw-preview:other','300')").run();
     const removed = await app("delete", { confirm: true, userId: other });
     assert.deepEqual(await removed.json(), { deleted: true });
+    assert.equal(await db.prepare("SELECT value FROM settings WHERE key='thw-preview:test'").first(), null);
+    assert.ok(await db.prepare("SELECT value FROM settings WHERE key='thw-preview:other'").first());
     assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(owner).first(), null);
     assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key=?").bind(`homework:${owner}`).first(), null);
     assert.ok(await db.prepare("SELECT 1 FROM settings WHERE key=?").bind(`homework:${other}`).first());
     assert.equal(await mainDb.prepare("SELECT 1 FROM attention_members WHERE user_id=?").bind(String(owner)).first(), null);
     assert.ok(await mainDb.prepare("SELECT 1 FROM attention_members WHERE user_id=?").bind(String(other)).first());
     assert.equal((await app("bootstrap?v=1").then(r => r.json())).status, "consent");
+    const settings = key => mainDb.prepare("SELECT value FROM teacher_settings WHERE key=?").bind(key).first();
+    for (const key of ["apply:100", "thwt:100:uuid", "thwt:100:marker", "thw:8СА:2026-12-14:uuid"])
+      assert.equal(await settings(key), null);
+    assert.ok(await settings("thwt:1000:marker"));
+    assert.ok(await settings("thw:8СА:2026-12-14:other"));
+    assert.ok(await settings("apply:200"));
+    const restarted = await webhook({ update_id: 21, message: data(owner, "/start") }).then(r => r.json());
+    assert.match(restarted.text, /О боте и данных/u);
+    const after = await app("consent", { version: choice.version }).then(r => r.json());
+    assert.equal(after.status, "no-group");
+    assert.equal(after.teacher, undefined);
     const confirm = await webhook({ update_id: 2, message: data(old, "/delete") }).then(r => r.json());
     assert.equal(confirm.reply_markup.inline_keyboard[0][0].callback_data, "privacy:delete");
     const done = await webhook({ update_id: 3, callback_query: { id: "delete-test", from: { id: old },
       message: { message_id: 7, chat: chat(old) }, data: "privacy:delete" } }).then(r => r.json());
     assert.equal(done.method, "answerCallbackQuery");
+    assert.equal(await settings("apply:200"), null);
     assert.equal(telegram[0].method, "sendMessage");
     assert.equal(telegram.at(-1).method, "editMessageText");
     assert.equal(telegram.at(-1).message_id, 7);
@@ -164,8 +318,7 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(old).first(), null);
     assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key=?").bind(`appday:${old}`).first(), null);
     assert.equal(await db.prepare("SELECT value FROM settings WHERE key='appusers:2026-12-05'").first("value"), "1");
-  } finally { await mf.dispose(); }
-});
+  }));
 
 test("owner gets the first blue web_app button and the rest of the menu is plain", async () => {
   const config = { PERSONAL_MINIAPP: "all", ADMIN_USER_ID: String(owner), MINIAPP_URL: appUrl };
@@ -493,6 +646,31 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   uploadMode.value = "success";
   delete entries[0].s;
   await reset({ items: [{ ...seed, media: entries }] });
+  for (const entry of entries.slice(4)) delete entry.s;
+  await reset({ items: [{ ...seed, media: entries }] });
+  const beforeMixed = await meters(personal);
+  const mixed = await api("thumbs", { itemId: "11", files: keys, album: true });
+  const header = new DataView(await mixed.arrayBuffer());
+  for (let i = 0; i < 10; i++) assert.equal(header.getUint32(i * 4), i === 0 || i >= 4 ? 0x80000000 + 10 : 4);
+  const afterMixed = await meters(personal);
+  assert.equal(afterMixed.reads - beforeMixed.reads, 5);
+  assert.equal(afterMixed.writes, beforeMixed.writes);
+  // Fresh IDs exercise getFile retries independently of the isolate cache.
+  entries[7].id = "retry_7";
+  entries[9].id = "retry_9";
+  await reset({ items: [{ ...seed, media: entries }] });
+  const freshKeys = (await ok(await api("bootstrap?v=1", {}))).homework[0].media.map(({ index, key }) => ({ index, key }));
+  uploadMode.failOnce = new Set(["retry_7", "retry_9"]);
+  const beforeRecovery = await meters(personal);
+  const recovered = await api("thumbs", { itemId: "11", files: freshKeys, album: true, large: true });
+  const sizes = new DataView(await recovered.arrayBuffer());
+  assert.equal(uploadMode.failOnce.size, 0);
+  for (let i = 0; i < 10; i++) assert.equal(sizes.getUint32(i * 4),
+    i === 9 ? 0x80000000 + 1048577 : i === 0 || i >= 4 ? 0x80000000 + 10 : 4);
+  const afterRecovery = await meters(personal);
+  assert.equal(afterRecovery.reads - beforeRecovery.reads, 5);
+  assert.equal(afterRecovery.writes, beforeRecovery.writes);
+  delete uploadMode.failOnce;
   const beforeLegacy = traffic.length;
   assert.deepEqual([...new Uint8Array(await (await thumbs([keys[0]])).arrayBuffer())], [0,0,0,0]);
   assert.equal(traffic.length, beforeLegacy);
@@ -711,10 +889,11 @@ async function instrumented(entry) {
       const path = new URL(request.url).pathname;
       if (path === "/test/time") { instant = Number(new URL(request.url).searchParams.get("at")); return new Response(); }
       if (path === "/test/meters") return Response.json(count);
-      if (path === "/test/idea-tick" || path === "/miniapp/ideas") {
+      if (path === "/test/idea-tick" || path === "/miniapp/ideas" || path === "/app/api/teacher-hw") {
         const waits = [], calls = [];
         const context = { waitUntil(task) { waits.push(task); } };
         const target = { ...env, DB: wrap(env.DB), PERSONAL_MINIAPP: mode, PERSONAL_IDEAS: ideasMode ?? env.PERSONAL_IDEAS,
+          MINIAPP_USER: { limit: async ({key}) => ({ success: !limited && Boolean(key) }) },
           SELF: { fetch(url) { calls.push(new URL(url).pathname); return Response.json({}); } } };
         let response;
         if (path === "/test/idea-tick") await worker.scheduled({ scheduledTime: instant }, target, context);
@@ -752,8 +931,12 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     }
     if (method === "getFile") {
       const id = new URLSearchParams(await request.text()).get("file_id");
+      if (uploadMode.failOnce?.delete(id)) return Response.json({ ok: false }, { status: 503 });
+      if (uploadMode.failOnce && id === "retry_9") return Response.json({ ok: true,
+        result: { file_path: "photos/large.jpg", file_size: 1048577 } });
       return Response.json({ ok: true, result: { file_path: id === "private_thumb" ? "photos/tiny.jpg" : "photos/test.jpg" } });
     }
+    if (method === "large.jpg") return new Response(new Uint8Array(1048577));
     if (method === "tiny.jpg") return new Response(uploadMode.value === "huge"
       ? new Uint8Array(50000) : new Uint8Array([255,216,255,217]));
     if (method === "test.jpg") return new Response("mock bytes");

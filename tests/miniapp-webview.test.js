@@ -10,6 +10,20 @@ import { transform } from "esbuild";
 const app = new URL("../miniapp/app/", import.meta.url);
 const bootSource = await readFile(new URL("boot-guard.js", app), "utf8");
 
+test("only teacher homework gets 30 seconds in the legacy WebView timer path", async () => {
+  const script = (await readFile(new URL("start.js", app), "utf8")).replace(/^import .*$/gmu, "").replaceAll("export ", "");
+  const waits = [];
+  const api = runInNewContext(script + "\napi", {
+    state: { lang: "ru" }, initData: "", location: { search: "" }, URLSearchParams, performance, AbortSignal: {}, AbortController,
+    setTimeout(fn, ms) { waits.push(ms); return 1; }, clearTimeout() {},
+    fetch: async (_, init) => JSON.parse(init.body).op === "edit" ? Response.json({ reason: "date" }, { status: 400 }) : Response.json({ ok: true }),
+  });
+  await api("teacher-hw", { op: "add" });
+  await api("directory", {});
+  assert.deepEqual(waits, [30000, 12000]);
+  await assert.rejects(api("teacher-hw", { op: "edit" }), { status: 400, reason: "date" });
+});
+
 test("launch starts one signed bootstrap before screens, never for policy or expired sessions", async () => {
   const html = await readFile(new URL("index.html", app), "utf8");
   assert.match(html, /telegram-web-app\.js[\s\S]*type="module" src="\.\/start\.js"[\s\S]*type="module" src="\.\/app\.js"/u);
@@ -107,12 +121,13 @@ test("homework and ideas links open once after the first eligible ready bootstra
   ].join("\n");
   const launch = search => {
     const calls = [], ideasScreen = () => {}, state = { data: null, lang: "ru" };
-    const document = { documentElement: { setAttribute() {} }, querySelector: () => ({ append() {} }) };
+    const document = { documentElement: { setAttribute() {}, classList: { toggle() {} } }, querySelector: () => ({ append() {} }) };
     const handlers = runInNewContext(script, {
-      URLSearchParams, location: { search }, state, document, ideasScreen,
+      URLSearchParams, location: { search }, state, document, ideasScreen, snow() {}, winterSeason: () => false,
+      setTabs() {}, tabLayout: () => [[]], openTeacherApply() {},
       notice: "loading", syncing: 0, foreground: false, consentPolicy: false, renderedData: undefined,
       renderedPending: undefined, renderedFlash: undefined, status: {}, progress: {}, webApp: null,
-      recoverAlbums() {}, accept: result => { state.data = result; }, words: () => ({}), legalWords: () => ({}),
+      previewReady: true, recoverAlbums() {}, accept: result => { state.data = result; }, words: () => ({}), legalWords: () => ({}),
       fadeNote() {}, discardCache() {}, Screen: () => ({}), renderLegal() {},
       showShell: ready => calls.push(ready ? "ready" : "waiting"),
       switchTab: (name, { root, then }) => { assert.equal(root, true); calls.push(name); then(); },
@@ -238,7 +253,7 @@ test("a missing versioned module restarts once, never on an ordinary file error 
     runInNewContext(bootSource, {
       URL, window, navigator: { language: "ru" },
       location: { href: "https://example.invalid/app/", origin: "https://example.invalid", reload() { reloads++; } },
-      document: { documentElement: { setAttribute() {}, getAttribute: () => "1", lang: "ru" }, getElementById() {},
+      document: { documentElement: { getAttribute: () => "1", lang: "ru" }, getElementById() {},
         createElement: () => ({ setAttribute() {} }), body: { append: el => messages.push(el.textContent) } },
       sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
       fetch: async (url, opts) => { assert.equal(opts.method, "HEAD"); return { status }; },

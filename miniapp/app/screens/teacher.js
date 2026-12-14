@@ -1,0 +1,466 @@
+import { subjectId, subjectLabel } from "../subjects.js";
+import { assignmentDate } from "../assignment-date.js";
+import { dateLabel, haptic, nowTime, state, today, webApp, words } from "../model.js";
+import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, make, SectionHeader, showToast } from "../ui.js";
+import { closeSheet, dirty, redraw, Sheet } from "../nav.js";
+import { acceptBootstrap, api, say } from "../app.js";
+import { DayPager } from "./day.js";
+import { applyScheme, owl, saveTheme } from "../winter.js";
+
+// Preview: "Я преподаватель". The teacher picks themself from the college PDF,
+// optionally the curator group, and the owner confirms it in the bot. After
+// that the teacher has own tabs: Classes, Groups, Search, Profile, and can
+// give homework to the groups from their own classes.
+const en = () => state.lang === "en";
+const fold = value => String(value).toLowerCase().replace(/ё/gu, "е").replace(/[^a-zа-я0-9]/gu, "");
+export const teacherOf = () => state.data?.preview ? state.data.teacher ?? null : null;
+export const teacherMode = () => teacherOf()?.status === "approved";
+
+const store = {
+  get(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* Optional. */ } },
+};
+
+// Light or dark in one tap, next to the day title.
+export function ThemeButton() {
+  const dark = () => (document.documentElement.dataset.scheme ?? webApp?.colorScheme) === "dark";
+  const el = button(null, "theme-quick", () => {
+    saveTheme(dark() ? "light" : "dark");
+    applyScheme();
+    el.replaceChildren(icon(dark() ? "sun" : "moon"));
+  });
+  el.setAttribute("aria-label", en() ? "Light or dark" : "Светлая или темная");
+  el.append(icon(dark() ? "sun" : "moon"));
+  return el;
+}
+
+// A newcomer without a student group: pick the role. A teacher who already
+// sent a request sees its status here.
+export function TeacherWelcome(parent, teacher) {
+  parent.classList.add("welcome");
+  const close = () => webApp?.close?.();
+  if (teacher?.status === "pending") {
+    parent.append(owl(112, true), make("h1", en() ? "Request under review" : "Заявка на проверке"),
+      make("p", en() ? "The owner will check the profile. The bot will write to the chat once it is confirmed"
+        : "Владелец посмотрит профиль и подтвердит. Бот напишет в чат, как только это случится", "welcome-lead"));
+    const card = make("div", null, "welcome-card");
+    card.append(icon("cap"), make("div"));
+    card.lastChild.append(make("b", teacher.label), make("small", teacher.curator ? (en() ? "Curator of " : "Куратор ") + teacher.curator : (en() ? "Not a curator" : "Без кураторства")));
+    parent.append(card, button(en() ? "Change the request" : "Изменить заявку", "secondary", openTeacherApply), button(en() ? "Close" : "Закрыть", "link welcome-close", close));
+    return;
+  }
+  parent.append(owl(112), make("h1", en() ? "Hi! Who are you?" : "Привет! Кто вы?"),
+    make("p", en() ? "MGMK timetable: classes, rooms and changes in one place" : "Расписание МГМК: пары, кабинеты и замены в одном месте", "welcome-lead"));
+  const role = (title, hint, iconName, action, main) => {
+    const el = button(null, "role-card" + (main ? " main" : ""), action);
+    const text = make("span");
+    text.append(make("b", title), make("small", hint));
+    el.append(make("span", null, "role-icon"), text, icon("chevron", "icon row-chevron"));
+    el.firstChild.append(icon(iconName));
+    return el;
+  };
+  parent.append(role(en() ? "I am a teacher" : "Я преподаватель", en() ? "Find yourself in the college timetable" : "Найдите себя в расписании колледжа", "cap", openTeacherApply, true),
+    role(en() ? "I am a student" : "Я студент", en() ? "Choose the group in the bot chat" : "Группа выбирается в чате с ботом", "tab-study", close, false));
+}
+
+export function TeacherEntry() {
+  const item = teacherOf();
+  if (item?.status === "pending") {
+    const box = make("div", null, "teacher-pending");
+    const text = make("div");
+    text.append(make("b", en() ? "Request under review" : "Заявка на проверке"),
+      make("p", item.label + (item.curator ? (en() ? " · curator " : " · куратор ") + item.curator : "")),
+      make("p", en() ? "The bot will write once the owner confirms" : "Как только владелец подтвердит, бот пришлет сообщение"));
+    box.append(owl(64, true), text);
+    return box;
+  }
+  if (item?.status === "approved") {
+    const card = make("div", null, "teacher-card");
+    const text = make("div");
+    text.append(make("small", en() ? "Teacher · MGMK" : "Преподаватель · МГМК"), make("b", item.label),
+      make("span", item.curator ? (en() ? "Curator of " : "Куратор ") + item.curator : (en() ? "Not a curator" : "Без кураторства")));
+    card.append(owl(56), text);
+    return card;
+  }
+  // Students do not see "I am a teacher" in their profile. Teachers come from
+  // the newcomer role choice or the bot's invitation button.
+  return null;
+}
+
+let teachers = null, groups = null;
+const listCache = { teacher: "mgmk.teacher.list", group: "mgmk.teacher.groups" };
+async function list(kind) {
+  const saved = store.get(listCache[kind]);
+  if (saved?.items?.length && Date.now() - saved.at < 6 * 3600000) return saved.items;
+  const items = (await api("directory", { kind })).items ?? [];
+  store.set(listCache[kind], { at: Date.now(), items });
+  return items;
+}
+const loadGroups = () => groups ? Promise.resolve(groups) : list("group").then(items => (groups = items));
+const collator = new Intl.Collator("ru", { numeric: true });
+
+// The whole list, by first letter. It grows with the page: no inner scroll in
+// the sheet, so a drag up the list never turns into closing the sheet.
+export function openTeacherApply() {
+  if (teacherOf()?.status === "approved") return;
+  let q = "", picked = null, curator = null, curatorQ = "", sending = false, failed = false;
+  Sheet(en() ? "I am a teacher" : "Я преподаватель", parent => {
+    if (!picked) {
+      parent.append(make("p", en() ? "Find yourself in the college timetable" : "Найдите себя в расписании колледжа", "sheet-lead"));
+      const input = make("input", null, "teacher-search");
+      input.placeholder = en() ? "Surname" : "Фамилия";
+      input.value = q;
+      const box = make("div", null, "teacher-list");
+      const fill = () => {
+        if (failed) { box.replaceChildren(Banner(words().offline)); return; }
+        if (!teachers) { box.replaceChildren(EmptyState(words().loading)); return; }
+        const found = teachers.filter(t => fold(t.label).includes(fold(q))).sort((a, b) => collator.compare(a.label, b.label));
+        if (!found.length) { box.replaceChildren(EmptyState(en() ? "Not found. Write to the author" : "Нет в списке — напишите автору")); return; }
+        const parts = [];
+        let letter = null, section = null;
+        for (const t of found) {
+          const first = t.label[0].toUpperCase();
+          if (first !== letter) { letter = first; parts.push(make("h3", letter, "letter")); section = make("div", null, "teacher-group"); parts.push(section); }
+          section.append(ListRow(t.label, () => { picked = t; redraw({ sheet: true }); }));
+        }
+        box.replaceChildren(...parts);
+      };
+      input.addEventListener("input", () => { q = input.value; fill(); });
+      parent.append(input, box);
+      fill();
+      if (!teachers && !failed) list("teacher").then(items => { teachers = items; }, () => { failed = true; }).finally(fill);
+      return;
+    }
+    const who = make("div", null, "teacher-who");
+    who.append(icon("cap"), make("b", picked.label));
+    who.append(button(en() ? "Change" : "Изменить", "link", () => { picked = null; redraw({ sheet: true }); }));
+    parent.append(who);
+    parent.append(CuratorPicker(() => curator, value => { curator = value; }, () => curatorQ, value => { curatorQ = value; }));
+    parent.append(make("p", en() ? "Only the bot owner sees the request and confirms it after checking the profile"
+      : "Заявку увидит только владелец бота. Посмотрит профиль и подтвердит", "card-note"));
+    const send = button(en() ? "Send request" : "Отправить заявку", "primary", async () => {
+      if (sending) return;
+      sending = true; send.disabled = true;
+      try {
+        const result = await api("teacher", { key: picked.id, label: picked.label, curator });
+        haptic("success");
+        closeSheet(true);
+        acceptBootstrap(result);
+        redraw({ all: true });
+      } catch { sending = false; send.disabled = false; say(words().failed); }
+    });
+    parent.append(send);
+  });
+}
+
+// Curator group: "No" or "Yes", then every group in natural order (2Са
+// before 10Са) in one grid, with a search on top to narrow it down.
+function CuratorPicker(getValue, setValue, getQuery, setQuery) {
+  const box = make("section", null, "curator");
+  let asking = false;
+  const draw = () => {
+    const value = getValue();
+    box.replaceChildren(make("h3", en() ? "Are you a curator?" : "Вы куратор группы?"));
+    const pair = make("div", null, "curator-pair");
+    const option = (label, hint, on, action) => {
+      const el = button(null, "curator-option" + (on ? " on" : ""), action);
+      el.setAttribute("aria-pressed", String(on));
+      el.append(make("b", label), make("small", hint));
+      return el;
+    };
+    pair.append(option(en() ? "No" : "Нет", en() ? "only my classes" : "только мои пары", !value && !asking, () => { asking = false; setValue(null); draw(); }),
+      option(en() ? "Yes" : "Да", value || (en() ? "pick the group" : "выберу группу"), Boolean(value || asking), () => { asking = true; draw(); }));
+    box.append(pair);
+    if (!value && !asking) return;
+    if (value) {
+      const chosen = make("div", null, "curator-chosen");
+      chosen.append(icon("check"), make("b", (en() ? "Curator of " : "Куратор ") + value),
+        button(en() ? "Change" : "Изменить", "link", () => { setValue(null); asking = true; draw(); }));
+      box.append(chosen);
+      return;
+    }
+    const input = make("input", null, "teacher-search");
+    input.placeholder = en() ? "Find a group, e.g. 8S" : "Найти группу, например 8С";
+    input.value = getQuery();
+    const grid = make("div", null, "course-list");
+    const fill = () => {
+      if (!groups) { grid.replaceChildren(EmptyState(words().loading)); return; }
+      const q = fold(getQuery());
+      const found = groups.filter(g => !q || fold(g.label).includes(q)).sort((a, b) => collator.compare(a.label, b.label));
+      if (!found.length) { grid.replaceChildren(make("p", en() ? "No such group" : "Такой группы нет", "teacher-more")); return; }
+      const chips = make("div", null, "course-grid");
+      chips.append(...found.map(g => Chip(g.label, false, () => { setValue(g.label); setQuery(""); asking = false; haptic("select"); draw(); })));
+      grid.replaceChildren(chips);
+    };
+    input.addEventListener("input", () => { setQuery(input.value); fill(); });
+    box.append(input, grid);
+    fill();
+    if (!groups) loadGroups().catch(() => { groups = []; }).finally(fill);
+  };
+  draw();
+  return box;
+}
+
+// The teacher's own week from the student PDFs. The last copy shows at once,
+// the fresh one replaces it quietly.
+const cursor = {};
+let week = null, weekKey = null, loading = null, loadFailed = false, failedAt = 0;
+const weekStore = "mgmk.teacher.week";
+// Called on boot too, so the week is on its way before the tab opens. A
+// failure is retried after half a minute, not on every redraw.
+export function teacherWeek() {
+  const item = teacherOf();
+  if (!item?.key) return null;
+  if (weekKey !== item.key) {
+    weekKey = item.key;
+    const saved = store.get(weekStore);
+    week = saved?.key === item.key ? saved.value : null;
+    loading = null;
+  }
+  if (!loading && (!week || week.fetched !== today()) && Date.now() - failedAt > 30000) {
+    loading = api("directory", { kind: "teacher", id: item.key, week: true })
+      .then(value => { week = { ...value, fetched: today() }; loadFailed = false; store.set(weekStore, { key: item.key, value: week }); },
+        () => { loadFailed = true; failedAt = Date.now(); })
+      .finally(() => { loading = null; redraw({ all: true }); });
+  }
+  return week;
+}
+const lessonsOf = data => (data?.days ?? []).flatMap(day => day.events.filter(e => e.type === "lesson" && e.groups?.length).map(e => ({ ...e, date: day.date })));
+// Group navigation can show a curator group even when it has no lessons.
+function taughtGroups(data) {
+  const item = teacherOf(), names = [...new Set(lessonsOf(data).flatMap(e => e.groups))].sort((a, b) => collator.compare(a, b));
+  if (item?.curator) { const at = names.indexOf(item.curator); if (at >= 0) names.splice(at, 1); names.unshift(item.curator); }
+  return names;
+}
+function TeacherTools() {
+  const box = make("div", null, "head-tools");
+  const give = button(null, "pill-button", () => assignSheet());
+  give.append(icon("plus"), make("span", en() ? "Homework" : "ДЗ"));
+  box.append(give, ThemeButton());
+  return box;
+}
+export function teacherSchedule(parent) {
+  const data = teacherWeek();
+  if (!data) { parent.append(LargeTitle(en() ? "Classes" : "Пары"), EmptyState(words()[loadFailed ? "offline" : "loading"])); return; }
+  parent.append(DayPager(data.days || [], cursor, { view: "teacher", now: true, action: TeacherTools }));
+}
+
+// Homework the teacher gave. The server keeps it per group; the list here is
+// the teacher's own, newest first.
+const hw = { items: null, loading: null, failed: false };
+function loadHomework(force = false) {
+  if (hw.loading || (hw.items && !force)) return;
+  hw.loading = api("teacher-hw", { op: "list" })
+    .then(result => { hw.items = result.items ?? []; hw.failed = false; }, () => { hw.failed = true; hw.items ??= []; })
+    .finally(() => { hw.loading = null; redraw(); });
+}
+function HomeworkCard(item) {
+  const row = make("div", null, "given");
+  // Tap the text to fix it or move the date.
+  const text = button(null, "given-open", () => assignSheet({ edit: item }));
+  const head = make("small");
+  head.append(make("b", item.group, "given-group"), " " + subjectLabel(item.subject) + " · " + (item.date ? dateLabel(item.date) : ""));
+  text.append(head, make("p", item.text));
+  const remove = button(null, "given-remove", async () => {
+    if (!await confirmAction(en() ? "Remove this homework for the group?" : "Убрать задание у группы?", en() ? "Remove" : "Убрать")) return;
+    try { const result = await api("teacher-hw", { op: "remove", id: item.id }); hw.items = result.items ?? hw.items.filter(i => i.id !== item.id); haptic("success"); redraw(); }
+    catch (error) { say(assignError(error)); }
+  });
+  remove.setAttribute("aria-label", en() ? "Remove" : "Убрать");
+  remove.append(icon("trash"));
+  row.append(text, remove);
+  return row;
+}
+
+// The list belongs to this sheet only. A directory week is a timetable,
+// not an authorization source. Never reuse a previous sheet's permissions.
+export function assignSheet(preset = {}) {
+  const editing = preset.edit ?? null, date = today();
+  const draft = editing ? { group: editing.group, subject: editing.subject, date: editing.date, text: editing.text }
+    : { group: preset.group ?? null, subject: null, date: null, text: "" };
+  let lessons = null, errorText = "", sending = false, closed = false, loading = false;
+  const subjectsOf = group => [...new Set(lessons.filter(e => e.group === group).map(e => e.subject))];
+  const datesOf = (group, subject) => [...new Set(lessons.filter(e =>
+    e.group === group && subjectId(e.subject) === subjectId(subject) && e.date >= date).map(e => e.date))].sort();
+  const fit = () => {
+    if (editing) return;
+    const subjects = subjectsOf(draft.group);
+    if (!subjects.includes(draft.subject)) draft.subject = subjects[0];
+    const dates = datesOf(draft.group, draft.subject);
+    if (!draft.date || draft.auto) { draft.date = dates.find(d => d > date) ?? date; draft.auto = true; }
+  };
+  async function load() {
+    loading = true;
+    errorText = "";
+    try {
+      const result = await api("teacher-hw", { op: "options" });
+      if (!Array.isArray(result.lessons)) throw new Error("options");
+      lessons = result.lessons;
+      if (!editing && lessons.length) {
+        const choices = lessons.filter(e => e.group === preset.group);
+        const pool = choices.length ? choices : lessons;
+        const time = nowTime();
+        const past = pool.filter(e => e.date === date && e.start <= time);
+        const base = past[past.length - 1] ?? pool.find(e => e.date >= date) ?? pool[0];
+        draft.group = base.group;
+        draft.subject = base.subject;
+      }
+    } catch (error) {
+      errorText = (en() ? "Could not load subjects" : "Не удалось загрузить предметы")
+        + (error?.status ? (en() ? " (code " : " (код ") + error.status + ")" : " · " + assignError(error));
+    } finally {
+      loading = false;
+      if (!closed) redraw({ sheet: true });
+    }
+  }
+  Sheet(editing ? (en() ? "Edit homework" : "Изменить ДЗ") : en() ? "Homework for a group" : "ДЗ группе", parent => {
+    if (errorText) {
+      parent.append(EmptyState(errorText), button(en() ? "Retry" : "Повторить", "secondary", () => {
+        void load();
+        redraw({ sheet: true });
+      }));
+      return;
+    }
+    if (!lessons) {
+      if (!loading) void load();
+      parent.append(EmptyState(en() ? "Loading groups and subjects…" : "Загружаем группы и предметы…"));
+      return;
+    }
+    if (!lessons.length) {
+      parent.append(EmptyState(en() ? "No subjects available for homework" : "Пока нет предметов для выдачи ДЗ"));
+      return;
+    }
+    const names = [...new Set(lessons.map(e => e.group))].sort((a, b) => collator.compare(a, b));
+    const curator = names.indexOf(teacherOf()?.curator);
+    if (curator > 0) names.unshift(names.splice(curator, 1)[0]);
+    if (editing) {
+      const match = subjectsOf(editing.group).find(s => subjectId(s) === subjectId(editing.subject));
+      if (!match) { parent.append(EmptyState(assignError({ status: 400, reason: "lesson" }))); return; }
+      draft.subject = match;
+    }
+    fit();
+    const pick = (title, items, current, choose, labelOf = v => v) => {
+      const section = make("section", null, "assign-pick");
+      const row = make("div", null, "assign-chips");
+      row.append(...items.map(value => Chip(labelOf(value), value === current, () => { choose(value); fit(); haptic("select"); redraw({ sheet: true }); })));
+      section.append(make("h3", title), row);
+      return section;
+    };
+    // The group and the subject of a given task stay; the date and text change.
+    if (editing) {
+      const fixed = make("div", null, "assign-fixed");
+      fixed.append(make("b", editing.group), make("span", subjectLabel(draft.subject)));
+      parent.append(fixed);
+    } else parent.append(pick(en() ? "Group" : "Группа", names, draft.group, value => { draft.group = value; draft.auto = true; }));
+    const subjects = editing ? [] : subjectsOf(draft.group);
+    if (subjects.length) parent.append(pick(en() ? "Subject" : "Предмет", subjects, draft.subject, value => { draft.subject = value; draft.auto = true; }, subjectLabel));
+    const dates = datesOf(draft.group, draft.subject);
+    parent.append(assignmentDate(date, draft.date, dates, value => { draft.date = value; draft.auto = false; }));
+    const text = make("textarea");
+    text.placeholder = en() ? "What to do: pages, exercises, a question" : "Что сделать: страницы, номера, вопрос";
+    text.maxLength = 1000;
+    text.value = draft.text;
+    text.addEventListener("input", () => { draft.text = text.value; dirty(Boolean(text.value.trim())); });
+    parent.append(text);
+    const label = editing ? (en() ? "Save" : "Сохранить") : en() ? "Give to the group" : "Выдать группе";
+    const feedback = make("p", null, "assign-error");
+    feedback.setAttribute("role", "alert");
+    feedback.hidden = true;
+    const explain = message => {
+      feedback.textContent = message;
+      feedback.hidden = false;
+      haptic("error");
+      send.scrollIntoView?.({ block: "nearest" });
+    };
+    const send = button(label, "primary", async () => {
+      if (sending) return;
+      if (!draft.text.trim() || !draft.group || !draft.subject || !draft.date) { explain(en() ? "Fill in the task and the date" : "Заполните задание и срок"); return; }
+      feedback.hidden = true;
+      sending = true; send.disabled = true;
+      try {
+        const result = editing
+          ? await api("teacher-hw", { op: "edit", id: editing.id, date: draft.date, text: draft.text.trim() })
+          : await api("teacher-hw", { op: "add", group: draft.group, subject: draft.subject, date: draft.date, text: draft.text.trim() });
+        hw.items = result.items ?? (editing ? (hw.items ?? []).map(i => i.id === editing.id ? result.item ?? i : i) : [...(hw.items ?? []), result.item]);
+        haptic("success");
+        dirty(false);
+        closeSheet(true);
+        showToast(editing ? (en() ? "Saved" : "Сохранено") : en() ? "Given to " + draft.group : "Выдано группе " + draft.group);
+        redraw({ all: true });
+      } catch (error) { sending = false; send.disabled = false; explain(assignError(error)); }
+    });
+    parent.append(feedback, send);
+  }, () => { closed = true; });
+}
+
+// Say what went wrong instead of a bare "failed".
+function assignError(error) {
+  const status = error?.status;
+  if (status === 400 && error.reason === "date") return en() ? "Choose a date from today through the next 30 days" : "Выберите срок на сегодня или на один из следующих 30 дней";
+  if (status === 400 && error.reason === "lesson") return en() ? "This group has no such subject now. Reopen the form" : "Этого предмета у группы сейчас нет. Откройте форму заново";
+  if (status === 400 && error.reason === "text") return en() ? "Check the text: up to 1000 characters" : "Проверьте текст задания: до 1000 символов";
+  if (status === 429) return en() ? "That is 20 tasks for today, the limit" : "На сегодня уже 20 заданий, это предел";
+  if (status === 403) return en() ? "Your teacher access is not confirmed" : "Доступ преподавателя не подтвержден";
+  if (status === 409) return en() ? "The task has changed. Open it again" : "Задание уже изменилось. Откройте его еще раз";
+  if (status === 503) return en() ? "Your timetable is loading slowly. Try again in a minute" : "Ваше расписание долго загружается. Попробуйте через минуту";
+  if (error?.name === "TimeoutError" || error?.name === "AbortError")
+    return en() ? "No response within 30 seconds" : "Нет ответа за 30 секунд";
+  return status ? (en() ? "Could not finish (code " : "Не получилось (код ") + status + ")"
+    : (en() ? "No response from the server" : "Нет ответа от сервера");
+}
+// Groups: the groups from the teacher's own classes, the curator group first.
+// A group shows the homework given to it and its own day, as students see it.
+let groupPick = null;
+const groupCursor = {};
+const groupWeeks = new Map();
+export function teacherGroups(parent) {
+  const item = teacherOf();
+  if (!item) return;
+  const data = teacherWeek();
+  const names = taughtGroups(data);
+  const give = button(null, "pill-button", () => assignSheet({ group: groupPick }));
+  give.append(icon("plus"), make("span", en() ? "Homework" : "ДЗ"));
+  parent.append(LargeTitle(en() ? "Groups" : "Группы", names.length ? give : null, en() ? "From your classes" : "По вашим парам"));
+  if (!names.length) { parent.append(EmptyState(data ? (en() ? "No groups in this week’s classes" : "На этой неделе групп в парах нет") : words()[loadFailed ? "offline" : "loading"])); return; }
+  if (!names.includes(groupPick)) groupPick = names[0];
+  const row = make("div", null, "group-switch");
+  for (const name of names) {
+    const chip = Chip(name, name === groupPick, () => { groupPick = name; groupCursor.date = undefined; redraw(); });
+    if (name === item.curator) chip.classList.add("mine");
+    row.append(chip);
+  }
+  parent.append(row);
+  if (groupPick === item.curator) {
+    const hours = make("div", null, "curator-hours");
+    hours.append(owl(44), make("div"));
+    hours.lastChild.append(make("b", en() ? "You are the curator" : "Вы куратор этой группы"),
+      make("span", en() ? "Curator hour Mon 14:35–15:20 · information hour Thu 11:00–11:20" : "Кураторский час пн 14:35–15:20 · информационный чт 11:00–11:20"));
+    parent.append(hours);
+  }
+  loadHomework();
+  const given = (hw.items ?? []).filter(i => i.group === groupPick).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+  parent.append(SectionHeader(en() ? "Homework given" : "Выданные задания"));
+  if (given.length) parent.append(Card(...given.map(HomeworkCard)));
+  else {
+    const empty = make("div", null, "given-empty");
+    const add = button(en() ? "Give homework" : "Выдать ДЗ", "link", () => assignSheet({ group: groupPick }));
+    empty.append(make("span", hw.items ? (en() ? "Nothing given to " + groupPick + " yet" : "Группе " + groupPick + " пока ничего не задано") : words().loading), add);
+    parent.append(empty);
+  }
+  const host = make("div", null, "group-day");
+  parent.append(host);
+  const shown = groupWeeks.get(groupPick);
+  if (shown?.days) host.append(DayPager(shown.days, groupCursor, { heading: groupPick }));
+  else host.append(EmptyState(shown?.failed ? words().offline : words().loading));
+  if (!shown || (shown.fetched !== today() && !shown.loading)) {
+    const name = groupPick;
+    groupWeeks.set(name, { ...shown, loading: true });
+    loadGroups().then(all => {
+      const match = all.find(g => fold(g.label) === fold(name));
+      if (!match) throw new Error("unknown group");
+      return api("directory", { kind: "group", id: match.id, week: true });
+    }).then(value => { groupWeeks.set(name, { days: value.days ?? [], fetched: today() }); },
+      () => { groupWeeks.set(name, { ...groupWeeks.get(name), loading: false, failed: true, fetched: today() }); })
+      .finally(() => redraw());
+  }
+}

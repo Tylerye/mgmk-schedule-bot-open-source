@@ -41,10 +41,10 @@ function BackButton() {
   return el;
 }
 
-export function ideasScreen(parent) {
+export function ideasScreen(parent, root = false) {
   const w = words();
   listHost = make("div", null, "idea-wall");
-  parent.append(BackButton(), LargeTitle(w.ideas, null, w.ideasLead), Composer(), listHost);
+  parent.append(...(root ? [] : [BackButton()]), LargeTitle(w.ideas, null, w.ideasLead), Composer(), listHost);
   paintList();
   // The screen is also redrawn when a short note appears; that must not refetch.
   if (!wall.loading && Date.now() - wall.loadedAt > 30000) void load();

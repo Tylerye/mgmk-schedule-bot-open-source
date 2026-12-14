@@ -4,6 +4,7 @@ import { settingsScreen } from "./profile.js";
 import { invalidateRoot, push, switchTab } from "../nav.js";
 import { DayPager } from "./day.js";
 import { IdeasNotice } from "./ideas.js";
+import { teacherMode, teacherSchedule, ThemeButton } from "../preview.js";
 const cursor = {};
 const noticeKey = "homework_reminder_v1";
 const localKey = noticeKey + "." + webApp?.initDataUnsafe?.user?.id;
@@ -48,9 +49,34 @@ export function followNewDay(previous) {
   if (cursor.date === previous) cursor.date = null;
   invalidateRoot("schedule");
 }
+// Preview: one card about what changed, once per device.
+const previewSeenKey = "mgmk.preview.seen";
+function PreviewNotice() {
+  if (!state.data.preview) return null;
+  try { if (localStorage.getItem(previewSeenKey)) return null; } catch { return null; }
+  const en = state.lang === "en", box = make("aside", null, "idea-notice preview-notice"), text = make("div", null, "idea-notice-text");
+  const mark = make("span", null, "idea-notice-mark");
+  mark.append(icon("star"));
+  text.append(make("strong", en ? "Lots of new things" : "Много нового"),
+    make("p", en ? "Theme, snow, pictures in the Now card, your own tabs and Done in Study" : "Тема, снег, картинки в карточке, свои вкладки и «Готово» в учебе"));
+  const dismiss = () => { try { localStorage.setItem(previewSeenKey, "1"); } catch { /* Optional. */ } box.remove(); };
+  const open = button(en ? "Look" : "Посмотреть", "primary idea-notice-go", () => { dismiss(); switchTab("profile", { root: true, then: () => push(settingsScreen) }); });
+  const close = button(null, "idea-notice-close", dismiss);
+  close.setAttribute("aria-label", words().close);
+  close.append(icon("close"));
+  box.append(mark, text, open, close);
+  return box;
+}
+function HeadTools() {
+  const box = make("div", null, "head-tools");
+  if (state.data.group?.label) box.append(make("span", state.data.group.label, "group-chip"));
+  box.append(ThemeButton());
+  return box;
+}
 export function schedule(parent) {
   if (cursor.group !== state.data.group.id) { cursor.group = state.data.group.id; cursor.date = null; }
-  const notice = reminderNotice() ?? IdeasNotice();
+  if (teacherMode()) { teacherSchedule(parent); return; }
+  const notice = PreviewNotice() ?? reminderNotice() ?? IdeasNotice();
   if (notice) parent.append(notice);
-  parent.append(DayPager(state.data.week.days, cursor, { own: true }));
+  parent.append(DayPager(state.data.week.days, cursor, { own: true, ...(state.data.preview && { action: HeadTools }) }));
 }

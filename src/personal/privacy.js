@@ -42,6 +42,7 @@ const settingNames = ["homework", "miniapp-v17", "rating-20261120-v1", "rating-u
 function accountRows(id, ownerId) {
   return [
     ["cards", "user_id=?", id],
+    ["settings", "key>=? AND key<? AND value=?", "thw-preview:", "thw-preview;", String(id)],
     ["inbox", "user_id=? AND status='pending'", id],
     ["inbox", "user_id=? AND status='uploading'", id],
     ...["jobs", "operations"].map(table => [table, "id>=? AND id<? AND user_id=?", `${id}:`, `${id};`, id]),

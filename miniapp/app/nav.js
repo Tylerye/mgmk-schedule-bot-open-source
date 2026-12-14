@@ -2,15 +2,17 @@ import { atLeast, haptic, state, webApp, words } from "./model.js";
 import { button, confirmAction, icon, make, Screen } from "./ui.js";
 
 const host = document.querySelector("#content"), island = document.querySelector("#island"), railGroup = document.querySelector("#rail-group");
-const buttons = [...island.querySelectorAll("button")], glider = island.querySelector(".glider");
-const initialTab = buttons[0].dataset.tab;
+let buttons = [...island.querySelectorAll("button")];
+const glider = island.querySelector(".glider"), pool = new Map(buttons.map(el => [el.dataset.tab, el]));
+const firstTab = () => buttons[0].dataset.tab;
 island.style.setProperty("--tabs", buttons.length);
+let tabLabels = {};
 const tabs = new Map();
 // Only the active tab can have a forward path. Repaint screens instead of
 // reattaching nodes that might still be running their exit animation.
 const ahead = [];
 function clearForward() { ahead.length = 0; }
-let active = initialTab, requested = active, roots, modal, overlayBack;
+let active = firstTab(), requested = active, roots, modal, overlayBack;
 let origin = 0, slot = 0;
 // On a wide window the tabs stand in a side rail; the glider moves and drags down.
 const rail = matchMedia("(min-width:720px)");
@@ -84,7 +86,7 @@ export function redraw({ all = false, sheet = false } = {}) {
 }
 function selectButton(name) {
   buttons.forEach(el => {
-    const label = el.querySelector("span"), text = words()[el.dataset.tab];
+    const label = el.querySelector("span"), text = tabLabels[el.dataset.tab] ?? words()[el.dataset.tab];
     if (label.textContent !== text) label.textContent = text;
     if (el.dataset.tab === name && !el.hasAttribute("aria-current")) el.setAttribute("aria-current", "page");
     else if (el.dataset.tab !== name && el.hasAttribute("aria-current")) el.removeAttribute("aria-current");
@@ -128,7 +130,7 @@ function restoreTab() {
   selectButton(active);
 }
 export function switchTab(name, { root = false, quiet = false, then } = {}) {
-  if (hasOverlay() || state.pending || !roots[name]) return restoreTab();
+  if (hasOverlay() || state.pending || !roots[name] || index(name) < 0) return restoreTab();
   clearForward();
   requested = name;
   const same = active === name;
@@ -236,9 +238,14 @@ export function modalLayer(el, onBackdrop) {
   host.setAttribute("inert", "");
   island.setAttribute("inert", "");
   const viewport = window.visualViewport;
+  // With the keyboard open the field and the main button under it both stay
+  // in view, so "Save" never hides behind the keyboard.
   const keepVisible = () => {
     const field = document.activeElement;
-    if (el.contains(field) && field.matches("textarea,input")) field.scrollIntoView({ block: "nearest" });
+    if (!el.contains(field) || !field.matches("textarea,input")) return;
+    const action = [...el.querySelectorAll("button.primary")].pop();
+    if (action && action.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_PRECEDING) action.scrollIntoView({ block: "nearest" });
+    field.scrollIntoView({ block: "nearest" });
   };
   const resize = () => {
     layer.style.top = (viewport?.offsetTop ?? 0) + "px";
@@ -297,6 +304,11 @@ function slideOut(el, done) {
     { duration, easing: "cubic-bezier(.4,0,.8,.4)", fill: "forwards" }).onfinish = once;
   shade?.animate([{ opacity: getComputedStyle(shade).opacity }, { opacity: 0 }], { duration, fill: "forwards" });
 }
+// A list scrolled inside the sheet scrolls back up before the sheet moves.
+function scrolled(target, body) {
+  for (let el = target; el && el !== body.parentElement; el = el.parentElement) if (el.scrollTop > 0) return true;
+  return false;
+}
 // The sheet follows the finger down from its header, or from its content when
 // that is scrolled to the top. A short flick or a quarter of the height closes it.
 function dragToClose(el, head, body, own) {
@@ -311,14 +323,14 @@ function dragToClose(el, head, body, own) {
     const target = e.target, inHead = head.contains(target) && !target.closest("button");
     const inBody = body.contains(target) && !target.closest("input,textarea,.free-list,.thumbs");
     drag = e.touches.length === 1 && (inHead || inBody)
-      ? { x: e.touches[0].clientX, y: e.touches[0].clientY, head: inHead, active: false, dy: 0, samples: [] } : null;
+      ? { x: e.touches[0].clientX, y: e.touches[0].clientY, head: inHead, target, active: false, dy: 0, samples: [] } : null;
   }, { passive: true });
   el.addEventListener("touchmove", e => {
     if (!drag || e.touches.length !== 1) return;
     const touch = e.touches[0], dx = touch.clientX - drag.x, dy = touch.clientY - drag.y;
     if (!drag.active) {
       if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-      if (Math.abs(dx) > Math.abs(dy) || dy < 0 || (!drag.head && body.scrollTop > 0)) { drag = null; return; }
+      if (Math.abs(dx) > Math.abs(dy) || dy < 0 || (!drag.head && scrolled(drag.target, body))) { drag = null; return; }
       drag.active = true; drag.y = touch.clientY;
       el.getAnimations().forEach(a => a.cancel());
     }
@@ -350,6 +362,33 @@ function dragToClose(el, head, body, own) {
   head.onpointerup = e => { if (start !== undefined && e.clientY - start > 50) closeSheet(); start = undefined; };
   head.onpointercancel = () => { start = undefined; };
 }
+// Which tabs stand in the bar and in what order (teacher tabs, the
+// student's own order). A new set starts the screens over.
+const tabIcons = {
+  groups: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="3.5"/><path d="M3 19.5c.8-3.3 3.1-5 6-5s5.2 1.7 6 5"/><path d="M15.5 5.6a3.4 3.4 0 0 1 0 6.8M17.5 14.8c1.9.6 3.1 2.2 3.5 4.7"/></svg>',
+  ideas: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>'
+};
+export function setTabs(names, labels = {}) {
+  tabLabels = labels;
+  if (names.length === buttons.length && names.every((name, i) => buttons[i].dataset.tab === name)) return;
+  for (const name of names) if (!pool.has(name)) {
+    const el = make("button");
+    el.type = "button"; el.dataset.tab = name;
+    el.innerHTML = (tabIcons[name] ?? "") + "<span></span>";
+    pool.set(name, el);
+  }
+  buttons.forEach(el => el.remove());
+  buttons = names.map(name => pool.get(name));
+  island.append(...buttons);
+  island.style.setProperty("--tabs", buttons.length);
+  island.classList.toggle("crowded", buttons.length > 4);
+  clearForward();
+  for (const [name, {panel}] of tabs) if (!names.includes(name)) { panel.remove(); tabs.delete(name); }
+  if (!names.includes(active)) { active = firstTab(); const next = tabs.get(active); if (next) shown(next.panel, true); }
+  requested = active;
+  at = index(active);
+  measure();
+}
 export function showShell(available, options) {
   island.hidden = !available;
   document.body.classList.toggle("shell", available);
@@ -358,7 +397,7 @@ export function showShell(available, options) {
     clearForward();
     closeSheet(true);
     overlayBack?.();
-    tabs.clear(); host.replaceChildren(); active = requested = initialTab;
+    tabs.clear(); host.replaceChildren(); active = requested = firstTab();
   } else {
     getTab(active);
     selectButton(requested);
