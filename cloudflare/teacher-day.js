@@ -8,6 +8,9 @@ export { previewTeacherCard };
 
 const zone = "Europe/Minsk";
 const botId = env => Number(env.BOT_TOKEN?.split(":", 1)[0]);
+// While the old pilot runs, its seats keep their pilot cards. Once it is off,
+// an approved pilot teacher gets the same Personal autocard as everyone else.
+const pilotActive = env => env.TEACHERS_ENABLED === "true";
 
 async function requestCard(env, item, command = {}) {
   const { userId, key, label, curator } = item;
@@ -22,8 +25,8 @@ async function requestCard(env, item, command = {}) {
 export async function publishApprovedTeachers(env) {
   if (env.TEACHER_AUTOCARDS !== "true" || env.PERSONAL_ENABLED !== "true" || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return;
   const { results } = await env.DB.prepare("SELECT key,value FROM teacher_settings WHERE key>='apply:' AND key<'apply;' "
-    + "AND json_extract(value,'$.status')='approved' AND NOT EXISTS(SELECT 1 FROM teacher_users "
-    + "WHERE user_id=json_extract(teacher_settings.value,'$.userId')) ORDER BY key").all();
+    + "AND json_extract(value,'$.status')='approved'" + (pilotActive(env) ? " AND NOT EXISTS(SELECT 1 FROM teacher_users "
+    + "WHERE user_id=json_extract(teacher_settings.value,'$.userId'))" : "") + " ORDER BY key").all();
   const items = results.map(row => {
     const item = JSON.parse(row.value);
     return row.key === "apply:" + item.userId && item.key && item.label
@@ -90,7 +93,7 @@ export async function teacherDayReply(env, update, now = new Date()) {
   const retry = "Не получилось загрузить расписание. Попробуйте через минуту";
   const auto = tap?.data.startsWith("tcard:");
   if ((auto || !tap) && env.TEACHER_AUTOCARDS === "true" && item.userId === id
-    && !await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(id).first()) {
+    && !(pilotActive(env) && await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(id).first())) {
     try {
       if (auto && !["full", "compact"].includes(nav.action)) return answer();
       const handled = await requestCard(env, item, auto

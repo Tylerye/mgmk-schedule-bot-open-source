@@ -68,7 +68,7 @@ test("Telegram initData authenticates the signed identity and enforces length an
 async function withAccountWorkers(check, preview = "owner") {
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
-  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook", MINIAPP_PREVIEW: preview, TEACHER_BRANDED_MENU: "true",
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", TEACHERS_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook", MINIAPP_PREVIEW: preview, TEACHER_BRANDED_MENU: "true",
     WORKER_PUBLIC_ORIGIN: "https://example.invalid", DRIVE_FOLDER_ID: "fixture_schedule_folder" };
   const telegram = [];
   const outboundService = async request => {
@@ -923,7 +923,7 @@ async function instrumented(entry) {
 test("workerd Mini App isolates accounts and writes daily usage only on the first student open", async () => {
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
-  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, MINIAPP_FILE_SIGNING_SECRET: fileKey, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_REMINDERS: "owner" };
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", TEACHERS_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, MINIAPP_FILE_SIGNING_SECRET: fileKey, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_REMINDERS: "owner" };
   const traffic = [], uploadMode = { value: "success" };
   async function telegram(request) {
     const method = new URL(request.url).pathname.split("/").at(-1);

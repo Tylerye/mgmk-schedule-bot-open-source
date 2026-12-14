@@ -24,7 +24,7 @@ test("Main passes only confirmed non-pilot accounts and authenticates a teacher 
     JSON.stringify({ userId: id === 104 ? 105 : id, status: id === 103 ? "pending" : "approved",
       key: "иванов|аа", label: "Иванов А.А.", first: "private" }));
   const requests = [];
-  const env = { DB: sqliteAdapter(db), TEACHER_AUTOCARDS: "true", PERSONAL_ENABLED: "true", MINIAPP_PREVIEW: "all",
+  const env = { DB: sqliteAdapter(db), TEACHERS_ENABLED: "true", TEACHER_AUTOCARDS: "true", PERSONAL_ENABLED: "true", MINIAPP_PREVIEW: "all",
     PERSONAL_MINIAPP: "all", MINIAPP_URL: "https://example.invalid/app/", PERSONAL_SHARED_SECRET: "fixture", BOT_TOKEN: "99:fixture",
     PERSONAL: { fetch: async (url, opts) => {
       assert.equal(new URL(url).pathname, "/teacher-card");
@@ -32,6 +32,12 @@ test("Main passes only confirmed non-pilot accounts and authenticates a teacher 
     } } };
   await publishApprovedTeachers(env);
   assert.deepEqual(requests.map(r => r.userId), [101]);
+  // With the old pilot switched off, its approved seat moves to the same autocard.
+  requests.length = 0;
+  await publishApprovedTeachers({ ...env, TEACHERS_ENABLED: "false" });
+  assert.deepEqual(requests.map(r => r.userId), [101, 102]);
+  requests.length = 0;
+  await publishApprovedTeachers(env);
   assert.equal(requests[0].first, undefined);
   const chat = { type: "private", id: 101 }, from = { id: 101 };
   assert.equal((await teacherDayReply(env, { message: { from, chat, text: "/start" } }, at("07:00"))).queued, true);

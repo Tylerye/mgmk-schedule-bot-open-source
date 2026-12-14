@@ -397,7 +397,14 @@ function DayHeader(date, heading, preliminary, action) {
   const relative = shift === 0 ? w.today : shift === 1 ? w.tomorrow : shift === -1 ? w.yesterday : null;
   const dayMonth = format({ day: "numeric", month: "long" }).format(noon(date));
   text.append(make("h1", heading || capital(format({ weekday: "long" }).format(noon(date)))));
-  const hint = make("p", heading ? capital(longDate(date)) : [dayMonth, relative?.toLowerCase()].filter(Boolean).join(" · "), "title-hint");
+  // One line on every width: a narrow header shortens the month, then the date
+  // gives way (ellipsis); the tag never wraps under it.
+  const hint = make("p", null, "title-hint" + (preliminary ? " with-tag" : ""));
+  const line = month => heading ? capital(longDate(date)) : [month, relative?.toLowerCase()].filter(Boolean).join(" · ");
+  const when = make("span", null, "hint-date");
+  when.append(make("span", line(dayMonth), "hint-long"));
+  if (preliminary && !heading) when.append(make("span", line(format({ day: "numeric", month: "short" }).format(noon(date))), "hint-short"));
+  hint.append(when);
   if (preliminary) hint.append(make("span", w.plan, "tag"));
   text.append(hint);
   box.append(text);

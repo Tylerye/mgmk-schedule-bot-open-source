@@ -66,7 +66,7 @@ function setup(t) {
   for (const id of [1, 2, 5]) sql.prepare("INSERT INTO teacher_settings VALUES(?,?)").run("apply:" + id,
     JSON.stringify({ ...teacher, userId: id, status: id === 5 ? "pending" : "approved" }));
   const env = {
-    DB: db, MINIAPP_PREVIEW: "owner,test_2,3,4,5", ADMIN_USER_ID: "1", MINIAPP_USER: { limit: () => ({ success: true }) },
+    DB: db, TEACHERS_ENABLED: "true", MINIAPP_PREVIEW: "owner,test_2,3,4,5", ADMIN_USER_ID: "1", MINIAPP_USER: { limit: () => ({ success: true }) },
     PERSONAL_ENABLED: "true", PERSONAL_MINIAPP: "all", PERSONAL_SHARED_SECRET: "fixture", BOT_TOKEN: token,
     PERSONAL: { fetch: async (target, options) => {
       const body = JSON.parse(options.body);

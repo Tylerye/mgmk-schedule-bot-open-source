@@ -102,6 +102,12 @@ img,nav { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none
 .title-text { min-width:0 }
 .title h1 { font-size:32px; line-height:1.15; font-weight:800; letter-spacing:-.035em; overflow-wrap:anywhere }
 .title-hint { margin-top:2px; color:var(--hint); font-size:15px; font-weight:500 }
+.title-hint.with-tag { display:flex; align-items:center; gap:var(--s2); white-space:nowrap }
+.title-hint.with-tag > .hint-date { min-width:0; overflow:hidden; text-overflow:ellipsis }
+.title-hint.with-tag .tag { flex:none; margin-left:0 }
+.hint-short { display:none }
+.day-title > .title-text:has(.with-tag) { flex:1; container-type:inline-size }
+@container (max-width:230px) { .with-tag .hint-long { display:none } .with-tag .hint-short { display:inline } }
 .tag { display:inline-block; margin-left:var(--s2); padding:1px var(--s2); border-radius:var(--r-full); background:var(--tint); color:var(--link); font-size:12px; font-weight:700; vertical-align:1px }
 .section-title { margin:var(--s5) var(--s1) var(--s2); font-size:13px; font-weight:700; color:var(--hint); text-transform:uppercase; letter-spacing:.08em }
 .spec-title { margin:var(--s5) var(--s1) var(--s2); font-size:16px; font-weight:750; color:var(--ink); line-height:1.3; letter-spacing:-.01em }
@@ -617,6 +623,9 @@ button:focus:not(:focus-visible) { outline:none }
 .card .task-swipe { margin-inline:calc(-1 * var(--s4)) }
 .card .task-slide { padding-inline:var(--s4) }
 .task-swipe.swiping .task-slide { transition:none }
+/* Full-width rows stay inside the rounded card; the red action exists only while a row moves. */
+.card:has(.task-swipe) { overflow:hidden; isolation:isolate }
+.task-swipe:not(.swiping):not(.open) .task-delete { visibility:hidden; transition:visibility 0s 220ms }
 .task-delete { position:absolute; inset:0 0 0 auto; width:96px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; background:#e5484d; color:#fff; font-size:13px; font-weight:700 }
 .task-delete .icon { width:20px; height:20px }
 .done-pill { flex:none; display:inline-flex; align-items:center; gap:5px; min-height:36px; padding:0 12px 0 10px; border-radius:var(--r-full); background:color-mix(in srgb,var(--accent) 18%,transparent); color:inherit; font-size:14px; font-weight:700 }
@@ -681,7 +690,11 @@ button:focus:not(:focus-visible) { outline:none }
 .winter .lesson::after,.winter .soft::after { content:""; position:absolute; right:-9px; top:-9px; width:46px; height:46px; pointer-events:none;
   background:color-mix(in srgb,var(--hint) 16%,transparent); -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7'/%3E%3Cpath d='M9.5 3.8 12 6l2.5-2.2M9.5 20.2 12 18l2.5 2.2M3.6 10.1l3.2-.9-.7-3.2M17.9 18l-.7-3.2 3.2-.9M3.6 13.9l3.2.9-.7 3.2M17.9 6l-.7 3.2 3.2.9'/%3E%3C/svg%3E") center/contain no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7'/%3E%3Cpath d='M9.5 3.8 12 6l2.5-2.2M9.5 20.2 12 18l2.5 2.2M3.6 10.1l3.2-.9-.7-3.2M17.9 18l-.7-3.2 3.2-.9M3.6 13.9l3.2.9-.7 3.2M17.9 6l-.7 3.2 3.2.9'/%3E%3C/svg%3E") center/contain no-repeat; transform:rotate(12deg) }
 .winter .lesson.active::after,.winter .soft.active::after { background:color-mix(in srgb,var(--accent) 34%,transparent) }
-.winter .lesson.active::before,.winter .soft.active::before { content:""; position:absolute; left:14px; width:min(42%,170px); top:-1px; height:10px; pointer-events:none; background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='14' viewBox='0 0 120 14' preserveAspectRatio='none'%3E%3Cpath d='M2 7Q6 1 16 3T36 2T58 3T80 2T102 3T118 6Q120 9 114 9Q108 13 102 9Q94 12 86 9Q78 14 70 9Q60 12 52 9Q44 13 36 9Q28 12 20 9Q12 13 6 9Q0 10 2 7Z' fill='%23fffaf3'/%3E%3Cpath d='M8 5Q30 2 60 3T112 5' fill='none' stroke='%23fff' stroke-width='1.2' opacity='.9'/%3E%3C/svg%3E") center/100% 100% no-repeat; opacity:.95 }
+/* The active card shows its snow cap above the border, so it does not clip:
+   the corner snowflake is turned in the drawing and cut along the rounded corner instead. */
+.winter .lesson.active,.winter .soft.active { overflow:visible }
+.winter .lesson.active::after,.winter .soft.active::after { transform:none; -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'%3E%3Cg transform='rotate(12 12 12)'%3E%3Cpath d='M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7'/%3E%3Cpath d='M9.5 3.8 12 6l2.5-2.2M9.5 20.2 12 18l2.5 2.2M3.6 10.1l3.2-.9-.7-3.2M17.9 18l-.7-3.2 3.2-.9M3.6 13.9l3.2.9-.7 3.2M17.9 6l-.7 3.2 3.2.9'/%3E%3C/g%3E%3C/svg%3E") center/contain no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'%3E%3Cg transform='rotate(12 12 12)'%3E%3Cpath d='M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7'/%3E%3Cpath d='M9.5 3.8 12 6l2.5-2.2M9.5 20.2 12 18l2.5 2.2M3.6 10.1l3.2-.9-.7-3.2M17.9 18l-.7-3.2 3.2-.9M3.6 13.9l3.2.9-.7 3.2M17.9 6l-.7 3.2 3.2.9'/%3E%3C/g%3E%3C/svg%3E") center/contain no-repeat; clip-path:inset(9px 9px 0 0 round 0 16.5px 0 0) }
+.winter .lesson.active::before,.winter .soft.active::before { content:""; position:absolute; z-index:2; left:14px; width:min(42%,170px); top:-5px; height:11px; pointer-events:none; filter:drop-shadow(0 1px 1px rgb(0 0 0 / .18)); background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='14' viewBox='0 0 120 14' preserveAspectRatio='none'%3E%3Cpath d='M2 7Q6 1 16 3T36 2T58 3T80 2T102 3T118 6Q120 9 114 9Q108 13 102 9Q94 12 86 9Q78 14 70 9Q60 12 52 9Q44 13 36 9Q28 12 20 9Q12 13 6 9Q0 10 2 7Z' fill='%23fffaf3'/%3E%3Cpath d='M8 5Q30 2 60 3T112 5' fill='none' stroke='%23fff' stroke-width='1.2' opacity='.9'/%3E%3C/svg%3E") center/100% 100% no-repeat; opacity:.95 }
 .lite.winter #island::before,.lite .winter #island::before { animation:none }
 @media (prefers-reduced-motion: reduce) { .winter #island::before { animation:none } }
 @media (min-width:720px) {

@@ -184,7 +184,7 @@ async function handle(request, env, route, mark = () => {}, context) {
   mark("auth");
   // Enrollment is revocable. Check each authenticated request, including a
   // signed download, against the same indexed seat used by the bot.
-  if (String(id) !== String(env.ADMIN_USER_ID)
+  if (String(id) !== String(env.ADMIN_USER_ID) && env.TEACHERS_ENABLED === "true"
     && await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(id).first()) return fail(403);
   mark("main");
   const ideas = ideasAllowed(env.PERSONAL_IDEAS, id, env.ADMIN_USER_ID);
