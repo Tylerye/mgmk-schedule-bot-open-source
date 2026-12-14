@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
-import { TEACHERS } from "../teachers.js";
 
 const prefix = "owner:alert:";
 export const ownerAlertDailyLimit = 20;
-const scopes = ["personal", "main", "teachers"];
+const scopes = ["personal", "main"];
 const labels = {
   document: "структура таблицы",
   columns: "столбцы",
@@ -13,27 +12,20 @@ const labels = {
   empty: "пустой блок",
   label: "название группы",
   bell: "урок без времени",
-  teacher_missing: "строка не найдена",
-  teacher_duplicate: "найдено несколько строк",
-  teacher_bell: "урок без времени",
   extract: "ошибка извлечения текста",
   download: "PDF не скачался",
   main_parse: "ошибка разбора 8Са",
-  teacher_parse: "ошибка разбора учительского PDF",
   personal_parse: "ошибка разбора расписаний групп",
   upload: "ошибка публикации",
 };
-const teacherCodes = ["teacher_missing", "teacher_duplicate", "teacher_bell"];
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const byKey = (a, b) => a.localeCompare(b);
 
 function validEvent(event, scope) {
   if (!event || !Object.hasOwn(labels, event.code)) return false;
-  if (teacherCodes.includes(event.code)) {
-    if (scope !== "teachers" || !TEACHERS.some(teacher => teacher.id === event.id)) return false;
-  } else if (event.id !== undefined && (scope !== "personal" || typeof event.id !== "string"
+  if (event.id !== undefined && (scope !== "personal" || typeof event.id !== "string"
     || !/^\d{1,3}\p{L}{1,6}$/u.test(event.id))) return false;
-  if (!["bell", "teacher_bell"].includes(event.code)) return event.number === undefined;
+  if (event.code !== "bell") return event.number === undefined;
   return Number.isInteger(event.number) && event.number > 0 && event.number <= 99;
 }
 
@@ -47,15 +39,15 @@ export function validParserAlert(body) {
 }
 
 function eventText({ code, id, number }) {
-  const subject = teacherCodes.includes(code) ? TEACHERS.find(t => t.id === id)?.name : id;
+  const subject = id;
   return [subject, number && `${number}-й урок без времени` || labels[code]].filter(Boolean).join(" — ");
 }
 
 export function parserAlertText(report) {
   const date = report.date.slice(8) + "." + report.date.slice(5, 7);
   if (report.recovered) return `${date}: разбор восстановился${report.groups ? `. Опубликовано ${report.groups}/${report.groups}` : ""}.`;
-  const name = report.scope === "teachers" ? "Учительский PDF" : report.scope === "main" ? "PDF 8Са" : "Расписания групп";
-  const broken = new Set(report.events.filter(event => event.id && !["bell", "teacher_bell"].includes(event.code)).map(event => event.id)).size;
+  const name = report.scope === "main" ? "PDF 8Са" : "Расписания групп";
+  const broken = new Set(report.events.filter(event => event.id && event.code !== "bell").map(event => event.id)).size;
   const count = report.scope === "personal" && broken && report.groups ? ` (${broken} из ${report.groups} групп)` : "";
   const status = report.published ? "опубликовано с замечаниями" : "публикация остановлена";
   const examples = report.events.slice(0, 10).map(eventText);

@@ -6,19 +6,12 @@ import { deletionReply } from "./account-privacy.js";
 export function pilotAllowed(id) {
   return Number.isSafeInteger(id) && id > 0;
 }
-export async function relayPersonalUpdate(env, update, teacherAccounts = [], { teacher, deferPrivacy = false } = {}) {
+export async function relayPersonalUpdate(env, update, { deferPrivacy = false } = {}) {
   if (env.PERSONAL_ENABLED !== "true" || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return null;
   const collected = collectPersonalUpdate(update, Number(env.BOT_TOKEN?.split(":", 1)[0]));
   if (!collected || !pilotAllowed(collected.userId)) return null;
   if (/^diagnostics(?::\d+)?$/u.test(collected.action) && String(collected.userId) !== String(env.ADMIN_USER_ID)) return null;
   const from = update.callback_query?.from ?? update.message?.from;
-  // The owner's existing teacher-preview /start is routed before this relay.
-  // Explicit /student and personal: buttons provide an independent owner entry.
-  if (String(collected.userId) !== String(env.ADMIN_USER_ID)) {
-    const reserved = teacherAccounts.some(t => String(t.userId ?? "") === String(from.id));
-    if (reserved || (env.TEACHERS_ENABLED === "true"
-      && (teacher ?? Boolean(await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(from.id).first())))) return null;
-  }
   const preview = previewAllowed(env.MINIAPP_PREVIEW, collected.userId, from.username, env.ADMIN_USER_ID);
   const response = await env.PERSONAL.fetch("https://personal.internal/inbox", {
     method: "POST", headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}`, "content-type": "application/json" }, body: JSON.stringify({ ...collected,

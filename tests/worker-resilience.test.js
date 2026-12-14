@@ -273,14 +273,13 @@ test("minute dispatcher starts every bounded lane without database work or blind
     assert.ok(calls.every(c => c.options.method === "POST" && c.options.redirect === "manual"
       && !c.options.headers.authorization && !!c.options.headers["x-maintenance-signature"] && c.options.signal));
     calls.length = 0;
-    await dispatchMaintenance({ ...env, TEACHERS_ENABLED: "true" }, new Date("2026-11-19T09:01:00+03:00"));
-    assert.equal(calls.length, 10);
+    await dispatchMaintenance(env, new Date("2026-11-19T09:01:00+03:00"));
+    assert.equal(calls.length, 4);
     assert.ok(calls.some(c => c.path.endsWith('/source-probe')));
     assert.ok(calls.every(c => !c.path.endsWith("source")));
     calls.length = 0;
-    await assert.rejects(dispatchMaintenance({ ...env, TEACHERS_ENABLED: "true" }, new Date("2026-11-19T20:15:00+03:00")));
+    await assert.rejects(dispatchMaintenance(env, new Date("2026-11-19T20:15:00+03:00")));
     assert.ok(calls.some(c => c.path.endsWith("/source")));
-    assert.ok(calls.some(c => c.path.endsWith("/teacher-source")));
     calls.length = 0;
     await assert.rejects(dispatchMaintenance({}), /origin/);
     assert.equal(calls.length, 0);

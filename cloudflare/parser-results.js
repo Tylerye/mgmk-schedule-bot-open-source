@@ -27,7 +27,7 @@ export async function drainParserResults(database) {
     for (const job of rows.results) {
       const newer = await database.prepare(
         "SELECT 1 FROM parse_jobs WHERE schedule_date = ? AND status = 'complete' AND created_at > ? "
-        + "AND COALESCE(json_extract(source_json,'$.audience'),'students') != 'teachers' LIMIT 1",
+        + "AND COALESCE(json_extract(source_json,'$.audience'),'students') = 'students' LIMIT 1",
       ).bind(job.schedule_date, job.created_at).first();
       if (job.status !== "complete" && !newer) {
         let payload;

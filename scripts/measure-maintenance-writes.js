@@ -5,7 +5,6 @@ import {readFile,readdir,writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {relative} from 'node:path';
 import {EMPTY_STATE} from '../src/state-shape.js';
-import {TEACHER_ACCOUNTS} from '../cloudflare/teachers.js';
 const ref=process.argv[3];
 if(ref&&!/^[a-f0-9]{7,40}$/u.test(ref))throw Error('Expected local commit ID');
 const wrapper=`import worker from './cloudflare/worker.js';
@@ -27,7 +26,7 @@ const bundle=(await build({stdin:{contents:wrapper,resolveDir:process.cwd()},bun
  plugins:ref?[{name:'baseline',setup(b){b.onLoad({filter:/[\\/](cloudflare|src)[\\/].*\.js$/},args=>({contents:execFileSync('git',['show',`${ref}:${relative(process.cwd(),args.path).replaceAll('\\','/')}`],{encoding:'utf8'}),loader:'js'}));}}]:[]})).outputFiles[0].text;
 let telegram=0,lanes=0,drive=0;
 const mf=new Miniflare(convertV4MiniflareOptions({name:'measure',modules:true,script:bundle,compatibilityDate:'2026-09-14',compatibilityFlags:['nodejs_compat','global_fetch_strictly_public'],d1Databases:{DB:'maintenance-measure'},
- bindings:{WORKER_PUBLIC_ORIGIN:'https://worker.measure-fixture.net',MAINTENANCE_SIGNING_SECRET:'x'.repeat(32),HEALTH_READ_SECRET:'health-test',BOT_TOKEN:'123456789:fake',PARSER_SHARED_SECRET:'local-test',TEACHERS_ENABLED:'true',OWNER_PREVIEW_ENABLED:'true',PERSONAL_ENABLED:'true',ADMIN_USER_ID:'100',LOG_LEVEL:'error'},
+ bindings:{WORKER_PUBLIC_ORIGIN:'https://worker.measure-fixture.net',MAINTENANCE_SIGNING_SECRET:'x'.repeat(32),HEALTH_READ_SECRET:'health-test',BOT_TOKEN:'123456789:fake',PARSER_SHARED_SECRET:'local-test',PERSONAL_ENABLED:'true',ADMIN_USER_ID:'100',LOG_LEVEL:'error'},
  outboundService:async request=>{const u=new URL(request.url);if(u.pathname.startsWith('/internal/maintenance/')){lanes++;return mf.dispatchFetch(request.url,{method:request.method,headers:request.headers});}
  if(u.hostname==='drive.google.com'){drive++;return new Response('data-id="abcdefghijklmnopqrstuv" data-tooltip="01.01.20 учащихся.pdf PDF"');}
  if(u.hostname==='api.telegram.org'){telegram++;return Response.json({ok:true,result:u.pathname.endsWith('getChatMember')?{status:'administrator',can_pin_messages:true}:{id:123456789,message_id:55}});}
@@ -39,8 +38,6 @@ try{
  const state=structuredClone(EMPTY_STATE);state.chatId='-300';
  await db.prepare('INSERT INTO app_state VALUES(1,?,?)').bind(JSON.stringify(state),'2026-11-12T04:00:00Z').run();
  await db.prepare("INSERT INTO attention_settings VALUES('setup:v1:-300','done')").run();
- await db.prepare("INSERT INTO teacher_settings VALUES('month:ноябрь 26','synthetic-month')").run();
- for(const [i,teacher]of TEACHER_ACCOUNTS.entries())await db.prepare('INSERT INTO teacher_users(teacher_id,user_id,enrolled_at) VALUES(?,?,?)').bind(teacher.id,teacher.sourceTeacherId?100:101+i,'2026-11-12T04:00:00Z').run();
  {const r=await mf.dispatchFetch('http://localhost/measure');if(!r.ok)throw Error((await r.text()).slice(0,1200));} // Warm-up excluded.
  telegram=0;lanes=0;drive=0;
  const minutes=[];for(let i=0;i<9;i++){const r=await mf.dispatchFetch('http://localhost/measure');if(!r.ok)throw Error((await r.text()).slice(0,1200));minutes.push(await r.json());}

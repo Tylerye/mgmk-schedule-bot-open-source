@@ -1,6 +1,5 @@
 import { collectPersonalUpdate } from "../src/personal/update.js";
 import { privacyVersion } from "../src/personal/privacy.js";
-import { withStateLock } from "./d1-store.js";
 import { eraseTeacherData } from "./teacher-homework.js";
 import { themedButton, themeIcon } from "../src/chat-theme.js";
 import { legalWords } from "../miniapp/app/legal.js";
@@ -73,7 +72,7 @@ function deletePrompt(env, language) {
     themedButton(copy.remove, { callback_data: "privacy:delete" }, "privacy", { branded, style: "danger" })]] } };
 }
 
-export async function telegramPrivacy(env, update, { teacher: enrolled, deferCallbacks = false } = {}) {
+export async function telegramPrivacy(env, update, { deferCallbacks = false } = {}) {
   const callback = update.callback_query, message = callback?.message ?? update.message;
   const from = callback?.from ?? message?.from;
   if (message?.chat?.type !== "private" || !Number.isSafeInteger(from?.id) || from.id <= 0
@@ -98,14 +97,11 @@ export async function telegramPrivacy(env, update, { teacher: enrolled, deferCal
         : !done || done.busy ? { text: en ? "Try deleting again in a minute" : "Попробуй удалить данные еще раз через минуту" } : {}) }) };
   }
   const action = collectPersonalUpdate(update, Number(env.BOT_TOKEN?.split(":", 1)[0]));
-  const teacherButton = callback?.data?.startsWith("teacher:");
-  if (!action && !command && !consent && !teacherButton) return {};
-  const teacher = env.TEACHERS_ENABLED === "true"
-    && (enrolled ?? Boolean(await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(from.id).first()));
-  if (deferCallbacks && callback && action && !teacher && !teacherButton) return { teacher, deferPrivacy: true };
+  if (!action && !command && !consent) return {};
+  if (deferCallbacks && callback && action) return { deferPrivacy: true };
   const entry = Boolean(command);
   const status = await accountRequest(env, "entry", { userId: from.id, channel: "bot", entry,
-    ...(consent && { accept: Number(consent[1]) }), legacy: teacher, lang: language });
+    ...(consent && { accept: Number(consent[1]) }), lang: language });
   if (!status) return { stop: failed() };
   if (status.deleting) return { stop: deletionReply(callback, from) };
   const notice = status.prompt ? privacyPrompt(env, from.id, status.lang, command || "start") : null;
@@ -115,37 +111,21 @@ export async function telegramPrivacy(env, update, { teacher: enrolled, deferCal
   if (consent && !status.accepted) return { stop: response("answerCallbackQuery", { callback_query_id: callback.id }) };
   const start = consent && { update_id: update.update_id,
     message: { ...message, text: "/" + consent[2], from } };
-  return { notice, update: start || update, teacher };
+  return { notice, update: start || update };
 }
 
-const prefix = (statement, key) => [statement, key + ":", key + ";"];
-
 export async function deleteMainAccount(database, id) {
-  const teacher = await database.prepare("SELECT teacher_id FROM teacher_users WHERE user_id=?").bind(id).first();
-  const batch = async () => {
-    await eraseTeacherData(database, id);
-    const actor = String(id);
-    const statements = [
-      ["UPDATE announcement_reminder_parts SET members=(SELECT json_group_array(value) FROM json_each(members) WHERE CAST(value AS TEXT)<>?) "
-        + "WHERE reminder_id IN (SELECT r.id FROM announcement_audience a JOIN announcement_reminders r ON r.request_id=a.request_id WHERE a.user_id=?)", actor, actor],
-      ...["attention_members", "announcement_audience", "recruitment_members"].map(table => [`DELETE FROM ${table} WHERE user_id=?`, actor]),
-      ...["attention_requests", "announcement_reminders", "recruitments", "event_reminders"].map(table =>
-        [`UPDATE ${table} SET actor_id='0' WHERE actor_id=?`, actor]),
-      ["DELETE FROM runtime_locks WHERE name IN (?,?,?)", `ingress:${id}:10`, `ingress:${id}:60`, `ingress:album:${id}:60`],
-    ];
-    if (teacher) {
-      const key = teacher.teacher_id;
-      statements.push(
-        ...["teacher_inbox", "teacher_publications", "teacher_notices"].map(table => [`DELETE FROM ${table} WHERE teacher_id=?`, key]),
-        ...["view", "render"].map(type => prefix("DELETE FROM teacher_settings WHERE key>=? AND key<?", `${type}:${key}`)),
-        ["DELETE FROM teacher_settings WHERE key=?", `maintenance:${key}`],
-        prefix("DELETE FROM teacher_settings WHERE key>=? AND key<?", `commands-v2:${key}`),
-        ["DELETE FROM teacher_users WHERE user_id=?", id],
-      );
-    }
-    await database.batch(statements.map(([sql, ...args]) => database.prepare(sql).bind(...args)));
-  };
-  // The teacher lane uses the same lease while it sends cards and writes receipts.
-  return teacher ? (await withStateLock(database, batch, { name: `teacher:${teacher.teacher_id}`, leaseMs: 60000 })).acquired
-    : (await batch(), true);
+  await eraseTeacherData(database, id);
+  const actor = String(id);
+  const statements = [
+    ["UPDATE announcement_reminder_parts SET members=(SELECT json_group_array(value) FROM json_each(members) WHERE CAST(value AS TEXT)<>?) "
+      + "WHERE reminder_id IN (SELECT r.id FROM announcement_audience a JOIN announcement_reminders r ON r.request_id=a.request_id WHERE a.user_id=?)", actor, actor],
+    ...["attention_members", "announcement_audience", "recruitment_members"].map(table => [`DELETE FROM ${table} WHERE user_id=?`, actor]),
+    ...["attention_requests", "announcement_reminders", "recruitments", "event_reminders"].map(table =>
+      [`UPDATE ${table} SET actor_id='0' WHERE actor_id=?`, actor]),
+    ["DELETE FROM runtime_locks WHERE name IN (?,?,?)", `ingress:${id}:10`, `ingress:${id}:60`, `ingress:album:${id}:60`],
+    ["DELETE FROM teacher_users WHERE user_id=?", id],
+  ];
+  await database.batch(statements.map(([sql, ...args]) => database.prepare(sql).bind(...args)));
+  return true;
 }

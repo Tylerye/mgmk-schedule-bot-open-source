@@ -6,16 +6,13 @@ export const clockQuery = "(SELECT owner FROM runtime_locks WHERE name='maintena
 const keys = { live: "lastReconcileSuccessAt", source: "lastSourcePollSuccessAt",
   queues: "lastQueuesSuccessAt", attention: "lastAttentionSuccessAt" };
 
-export function applyClocks(health, clocks, teachers = {}) {
+export function applyClocks(health, clocks) {
   for (const [lane, stamp] of Object.entries(clocks)) {
     const key = keys[lane];
-    const direct = key ? health[lane + "Stamp"] : teachers[lane];
+    if (!key) continue;
+    const direct = health[lane + "Stamp"];
     if (!direct || direct.tick !== stamp.anchor || direct.version !== stamp.version
-      || (key ? health[lane + "Error"] : direct.error)) continue;
-    if (!key) {
-      if (direct.at < stamp.at) direct.at = stamp.at;
-      continue;
-    }
+      || health[lane + "Error"]) continue;
     if (health[key] >= stamp.at) continue;
     health[key] = stamp.at;
     if (!health.lastCronCompletedAt || health.lastCronCompletedAt < stamp.at) health.lastCronCompletedAt = stamp.at;
@@ -26,17 +23,15 @@ export function applyClocks(health, clocks, teachers = {}) {
   }
 }
 
-export async function collectClock(env, lane, tick, context, status = null) {
+export async function collectClock(env, lane, tick, context) {
   const key = keys[lane];
   const version = env.CF_VERSION_METADATA?.id ?? "local";
   const now = Date.now();
-  const result = await (key
-    ? env.DB.prepare("SELECT json_extract(json,?) AS direct,json_extract(json,?) AS at,json_extract(json,?) AS error,"
-      + clockQuery + " AS clocks FROM app_state WHERE id=1").bind("$.health."+lane+"Stamp", "$.health."+key, "$.health."+lane+"Error")
-    : env.DB.prepare("SELECT value AS direct," + clockQuery + " AS clocks FROM teacher_settings WHERE key=?").bind("health:"+lane)).first();
+  if (!key) return null;
+  const result = await env.DB.prepare("SELECT json_extract(json,?) AS direct,json_extract(json,?) AS at,json_extract(json,?) AS error,"
+      + clockQuery + " AS clocks FROM app_state WHERE id=1").bind("$.health."+lane+"Stamp", "$.health."+key, "$.health."+lane+"Error").first();
   const direct = JSON.parse(result?.direct ?? "null");
-  if (!direct || direct.version !== version || result.error || direct.error
-    || (status && Object.entries(status).some(([k,v]) => direct[k] !== v))) return null;
+  if (!direct || direct.version !== version || result.error) return null;
   const previous = JSON.parse(result.clocks ?? "{}")[lane];
   const since = previous?.anchor === direct.tick && previous.version === version ? previous.at : null;
   const age = now - Math.max(Date.parse(result.at ?? direct.at), Date.parse(since) || 0);

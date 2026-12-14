@@ -68,7 +68,7 @@ test("Telegram initData authenticates the signed identity and enforces length an
 async function withAccountWorkers(check, preview = "owner") {
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
-  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", TEACHERS_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook", MINIAPP_PREVIEW: preview, TEACHER_BRANDED_MENU: "true",
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook", MINIAPP_PREVIEW: preview, TEACHER_BRANDED_MENU: "true",
     WORKER_PUBLIC_ORIGIN: "https://example.invalid", DRIVE_FOLDER_ID: "fixture_schedule_folder" };
   const telegram = [];
   const outboundService = async request => {
@@ -263,16 +263,10 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(await db.prepare("SELECT value FROM settings WHERE key='appusers:2026-12-05'").first("value"), "1");
     assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key='appday:100'").first(), null);
     assert.equal((await db.prepare("SELECT group_id FROM users WHERE user_id=?").bind(old).first()).group_id, "OLD");
-    const teacher = 400;
-    await mainDb.prepare("INSERT INTO teacher_users(teacher_id,user_id,enrolled_at) VALUES('fixture',?,'2026-12-07')").bind(teacher).run();
     const routes = ["bootstrap", "directory", "ideas", "action", "consent", "delete", "media", "file", "file-link", "thumbs"];
     for (const route of routes) {
-      assert.equal((await app(route, {}, teacher)).status, 403, route);
       assert.equal((await main.fetch("http://local/app/api/" + route, { method: "POST" })).status, 403, route);
     }
-    const teacherFile = await makeFileLink("http://local", shared, teacher, 1, 0, "fixture_file", now);
-    assert.equal((await main.fetch(teacherFile)).status, 403);
-    assert.equal(await db.prepare("SELECT 1 FROM privacy_accounts WHERE user_id=?").bind(teacher).first(), null);
     await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?,'OWNER')").bind(owner).run();
     await db.prepare("INSERT INTO settings(key,value) VALUES (?, '{}'),(?, '5'),(?, '{}')")
       .bind(`homework:${owner}`, `rating-20261120-v1:${owner}`, `homework:${other}`).run();
@@ -923,7 +917,7 @@ async function instrumented(entry) {
 test("workerd Mini App isolates accounts and writes daily usage only on the first student open", async () => {
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
-  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", TEACHERS_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, MINIAPP_FILE_SIGNING_SECRET: fileKey, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_REMINDERS: "owner" };
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, MINIAPP_FILE_SIGNING_SECRET: fileKey, BOT_TOKEN: token, MINIAPP_URL: appUrl, PERSONAL_HOMEWORK_REMINDERS: "owner" };
   const traffic = [], uploadMode = { value: "success" };
   async function telegram(request) {
     const method = new URL(request.url).pathname.split("/").at(-1);
@@ -961,7 +955,6 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     const [main, personal] = await Promise.all([mf.getWorker("main"), mf.getWorker("personal")]);
     const db = await mf.getD1Database("DB", "personal");
     const mainDb = await mf.getD1Database("DB", "main");
-    await mainDb.exec("CREATE TABLE teacher_users (user_id INTEGER NOT NULL UNIQUE)");
     for (const name of (await readdir("personal/migrations")).filter(name => name.endsWith(".sql")).sort()) {
       const sql = (await readFile("personal/migrations/" + name, "utf8")).replace(/--[^\n]*/gu, "").replace(/;\s*END;/giu, "__END__;");
       for (const part of sql.split(";")) if (part.trim()) await db.prepare(part.replaceAll("__END__", "; END;")).run();
@@ -1055,7 +1048,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     const empty = await student.json();
     const studentMain = v1Cost(await meters(main), studentMainBefore);
     const studentPersonal = v1Cost(await meters(personal), studentPersonalBefore);
-    assert.equal(studentMain.sql, 1);
+    assert.equal(studentMain.sql, 0);
     // Two new settings rows, their primary-key entries and the storage counter.
     assert.deepEqual([studentMain.writes, studentPersonal.writes], [0, 6]);
     const repeatStart = await meters(personal);

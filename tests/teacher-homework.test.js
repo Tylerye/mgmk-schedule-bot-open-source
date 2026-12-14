@@ -66,7 +66,7 @@ function setup(t) {
   for (const id of [1, 2, 5]) sql.prepare("INSERT INTO teacher_settings VALUES(?,?)").run("apply:" + id,
     JSON.stringify({ ...teacher, userId: id, status: id === 5 ? "pending" : "approved" }));
   const env = {
-    DB: db, TEACHERS_ENABLED: "true", MINIAPP_PREVIEW: "owner,test_2,3,4,5", ADMIN_USER_ID: "1", MINIAPP_USER: { limit: () => ({ success: true }) },
+    DB: db, MINIAPP_PREVIEW: "owner,test_2,3,4,5", ADMIN_USER_ID: "1", MINIAPP_USER: { limit: () => ({ success: true }) },
     PERSONAL_ENABLED: "true", PERSONAL_MINIAPP: "all", PERSONAL_SHARED_SECRET: "fixture", BOT_TOKEN: token,
     PERSONAL: { fetch: async (target, options) => {
       const body = JSON.parse(options.body);
@@ -125,8 +125,7 @@ test("one indexed group feed on preview only, includes day -7, respects aliases,
   assert.deepEqual((await bootstrap(4)).teacherHomework, []);
   assert.equal((await bootstrap(1)).teacherHomework, undefined);
   assert.equal((await bootstrap(6)).teacherHomework, undefined);
-  assert.equal(seen.length, 1);
-  assert.match(seen[0][0], /teacher_users/u);
+  assert.equal(seen.length, 0);
   const removed = await post(1, { op: "remove", id: item.id });
   assert.deepEqual(removed.data, { ok: true, items: [] });
   assert.deepEqual((await bootstrap(3)).teacherHomework, [{ id: "-7" }]);

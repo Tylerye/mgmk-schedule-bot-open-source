@@ -1,4 +1,4 @@
-import { collectClock, clockCollector, applyClocks } from "./maintenance-clock.js";
+import { collectClock, clockCollector } from "./maintenance-clock.js";
 import { bearerMatches, sameSecret } from "../src/secret-compare.js";
 import { admitInteractive } from "./ingress-admission.js";
 import { collectHomeworkMedia } from "../src/personal/homework-media.js";
@@ -18,8 +18,6 @@ import { drainParserResults, queueParserResult } from "./parser-results.js";
 import { AttentionStore, collectAttentionUpdate } from "../src/attention.js";
 import { attentionMaintenance, configuredChat, drainAttentionInbox } from "./attention-runtime.js";
 import { readJson, InputError } from "./request-json.js";
-import { collectTeacherUpdate, enqueueTeacherUpdate, teacherMaintenance, storeTeacherResult, TEACHER_ACCOUNTS, writeTeacherStatus } from "./teachers.js";
-import { discoverTeacherFiles } from "../src/source/teacher-drive.js";
 import { pilotAllowed, relayPersonalUpdate, relayPersonalSource } from "./personal-relay.js";
 import { dispatchTeacherBatch } from "./teacher-batch.js";
 import { studentAssignments } from "./teacher-homework.js";
@@ -264,16 +262,13 @@ async function routeWebhook(update, env, config, logger, context) {
   const privacy = env.PERSONAL_ENABLED === "true";
   const personalCallback = privacy && callbackChat?.type === "private" && callbackChat.id === actor?.id && !actor?.is_bot
     && typeof update.callback_query.data === "string" && update.callback_query.data.startsWith("personal:");
-  // The admission batch also reads teacher enrollment for the privacy gate.
-  const teacher = (personalCallback || privateMessage) && env.TEACHERS_ENABLED === "true" ? {} : undefined;
   if (Number.isSafeInteger(actor?.id) && actor.id>0 && !update.message?.new_chat_members && !update.message?.left_chat_member
-    && !await admitInteractive(env, actor.id, Date.now(), { album: attachment?.mediaGroup, teacher })) return json({ ok: true, limited: true });
-  const account = privacy ? await telegramPrivacy(env, update, { teacher: teacher?.enrolled,
+    && !await admitInteractive(env, actor.id, Date.now(), { album: attachment?.mediaGroup })) return json({ ok: true, limited: true });
+  const account = privacy ? await telegramPrivacy(env, update, {
     deferCallbacks: personalCallback && Boolean(env.PERSONAL && env.PERSONAL_SHARED_SECRET) && pilotAllowed(actor.id) }) : {};
   if (account.stop) return account.stop;
   update = account.update ?? update;
   const respond = result => result?.ok && account.notice ? account.notice : result;
-  const ownerPersonal = env.PERSONAL_ENABLED === "true" && String(actor?.id) === String(config.adminUserId);
   if (privacy && !update.callback_query && update.message?.chat?.type === "private") {
     const card = await teacherDayReply(env, update);
     if (card) {
@@ -286,24 +281,8 @@ async function routeWebhook(update, env, config, logger, context) {
       return account.notice;
     }
   }
-  if (ownerPersonal) {
-    const personal = await relayPersonalUpdate(env, update, TEACHER_ACCOUNTS, account);
-    if (personal) return respond(personal);
-  }
-  if (env.TEACHERS_ENABLED === "true") {
-    const teacherEntry = ownerPersonal && /^\/teacher(?:@\w+)?(?:\s|$)/iu.test(update.message?.text ?? "");
-    const teacherInput = teacherEntry ? { ...update, message: { ...update.message, text: "/start" } } : update;
-    const teacherUpdate = await collectTeacherUpdate(env.DB, teacherInput, env);
-    if (teacherUpdate) {
-      if (teacherEntry) teacherUpdate.welcome = false;
-      await enqueueTeacherUpdate(env.DB, teacherUpdate);
-      context.waitUntil(teacherMaintenance(env, config, logger, teacherUpdate.teacherId)
-        .catch(error => logger.warn("teacher_update_deferred", { error: error.message })));
-      return respond(json({ ok: true, queued: true }));
-    }
-  }
   if ((update.message?.chat ?? update.callback_query?.message?.chat)?.type === "private") {
-    const personal = ownerPersonal ? null : await relayPersonalUpdate(env, update, TEACHER_ACCOUNTS, account);
+    const personal = await relayPersonalUpdate(env, update, account);
     return respond(personal ?? json({ ok: true, ignored: true }));
   }
   const chatId = await configuredChat(env.DB);
@@ -445,8 +424,10 @@ async function handleJobRequest(request, env, pathname, context) {
   if (!match) return json({ ok: false }, 404);
   const job = await env.DB.prepare("SELECT * FROM parse_jobs WHERE id = ?").bind(match[1]).first();
   if (!job) return json({ ok: false, error: "job not found" }, 404);
+  const source = JSON.parse(job.source_json);
+  if (source.audience && source.audience !== "students") return json({ ok: false }, 403);
   if (request.method === "GET" && !match[2]) {
-    return json({ id: job.id, status: job.status, createdAt: job.created_at, personalEnabled: env.PERSONAL_ENABLED === "true", source: JSON.parse(job.source_json) });
+    return json({ id: job.id, status: job.status, createdAt: job.created_at, personalEnabled: env.PERSONAL_ENABLED === "true", source });
   }
   if (request.method !== "POST") return json({ ok: false }, 405);
   if (match[2] === "failure") {
@@ -458,11 +439,6 @@ async function handleJobRequest(request, env, pathname, context) {
   if (match[2] !== "result") return json({ ok: false }, 404);
   if (job.status === "complete") return json({ ok: true, duplicate: true });
   const payload = await readJson(request, 256 * 1024);
-  if (JSON.parse(job.source_json).audience === "teachers") {
-    if (env.TEACHERS_ENABLED !== "true") return json({ ok: false }, 403);
-    if (!await storeTeacherResult(env.DB, job, payload)) return json({ ok: false, error: "teacher result does not match job" }, 400);
-    return json({ ok: true });
-  }
   if (!await queueParserResult(env.DB, job, payload)) {
     return json({ ok: false, error: "result does not match job" }, 400);
   }
@@ -480,10 +456,6 @@ async function handleJobRequest(request, env, pathname, context) {
 
 // One lightweight Cron fans out to independent authenticated HTTP invocations.
 const MAINTENANCE_LANES = ["live", "source", "queues", "attention"];
-function maintenanceLanes(env) {
-  return env.TEACHERS_ENABLED === "true" ? [...MAINTENANCE_LANES, "teacher-source", ...TEACHER_ACCOUNTS.map(t => `teacher-${t.id}`)] : MAINTENANCE_LANES;
-}
-
 async function dispatchMaintenance(env, tick = new Date()) {
   const maintenanceOrigin = credentialOrigin(env.WORKER_PUBLIC_ORIGIN);
   const logger = createLogger(env.LOG_LEVEL || "info");
@@ -491,7 +463,7 @@ async function dispatchMaintenance(env, tick = new Date()) {
   // expressions were accepted by the API but did not fire independently.
   const policy = backgroundPolicy(tick);
   const fullSourcePoll = policy.run && (policy.night || tick.getUTCMinutes() % 2 === 0);
-  const lanes = policy.run ? maintenanceLanes(env).filter(lane => lane !== "teacher-source" || fullSourcePoll) : ["source"];
+  const lanes = policy.run ? MAINTENANCE_LANES : ["source"];
   const issued = Date.now();
   const clocks = clockCollector(env, issued);
   const results = await Promise.allSettled(lanes.map(async lane => {
@@ -518,87 +490,36 @@ async function handleMaintenance(request, env, pathname, context) {
   if (!await verifyMaintenance(request, env)) return json({ ok: false }, 403);
   const probe = pathname === "/internal/maintenance/source-probe";
   const lane = probe ? "source" : pathname.slice("/internal/maintenance/".length);
-  if (!maintenanceLanes(env).includes(lane)) return json({ ok: false }, 404);
+  if (!MAINTENANCE_LANES.includes(lane)) return json({ ok: false }, 404);
   if (request.method !== "POST") return json({ ok: false }, 405);
   const tick = Number(request.headers.get("x-maintenance-time"));
   const interval = Math.floor(tick / 60000);
   const stamp = { tick, version: env.CF_VERSION_METADATA?.id ?? "local" };
-  const teacher = lane.startsWith("teacher-");
-  const preview = teacher && TEACHER_ACCOUNTS.some(t => t.sourceTeacherId && "teacher-"+t.id === lane);
   const success = async (patch, force = false) => {
     const receipt = !force && await collectClock(env, lane, tick, context);
     if (receipt) return receipt;
     await patchHealth(env.DB, { ...patch, [lane+"Stamp"]: stamp }, { lane, tick });
   };
-  const combinedSourceLease = lane === "source" || lane === "teacher-source";
   const claim = async () => (await env.DB.prepare("INSERT INTO runtime_locks(name,owner,locked_until) VALUES(?,'maintenance',?) ON CONFLICT(name) DO UPDATE SET locked_until=excluded.locked_until WHERE runtime_locks.locked_until<excluded.locked_until").bind(`maintenance-admission:${lane}`, interval).run()).meta?.changes > 0;
-  // Idle probes only read current state and coalesce health. Claim the signed
-  // minute only when there is actual work, before its execution lease/API calls.
-  const deferredAdmission = ["live", "queues", "attention"].includes(lane)
-    || (lane.startsWith("teacher-") && lane !== "teacher-source");
-  if (!combinedSourceLease && !deferredAdmission && !await claim()) return json({ ok: true, duplicate: true });
-  const task = lane === "teacher-source" ? pollTeacherSource(env, configFromEnv(env), createLogger(env.LOG_LEVEL || "info"), interval)
-    : lane.startsWith("teacher-") ? teacherMaintenance(env, configFromEnv(env), createLogger(env.LOG_LEVEL || "info"), lane.slice(8), new Date(), null, interval)
-    : lane === "attention"
+  const task = lane === "attention"
     ? attentionMaintenance(env, configFromEnv(env), createLogger(env.LOG_LEVEL || "info"), claim).then(async result => {
       if (result?.duplicate) return result;
       return success({ lastAttentionSuccessAt: new Date().toISOString(), attentionError: null });
     })
-    : scheduled(env, lane, combinedSourceLease || lane === "live" ? interval : null, lane === "queues" ? claim : null, probe, { success, stamp });
+    : scheduled(env, lane, lane === "source" || lane === "live" ? interval : null, lane === "queues" ? claim : null, probe, { success, stamp });
   // Keep the claimed work alive if the caller disconnects. Never retry an
   // ambiguous dispatch inside the same tick; durable queues resume next minute.
   context.waitUntil(task.catch(() => {}));
   try {
     const result = await task;
     if (result?.duplicate) return json({ ok: true, duplicate: true });
-    if (teacher && (result?.acquired || result?.checked)) {
-      const status = { error: false, ...(lane === "teacher-source" ? result.value : {}) };
-      if (!preview) {
-        const receipt = await collectClock(env, lane, tick, context, status);
-        if (receipt) return json({ ok: true, lane, ...receipt });
-        Object.assign(status, stamp);
-      }
-      await writeTeacherStatus(env.DB, "health:"+lane, status);
-    }
     return json({ ok: true, lane, stamp: result?.stamp });
   }
   catch (error) {
-    if (teacher) await writeTeacherStatus(env.DB, "health:"+lane, { error: true, ...(preview ? {} : stamp) });
-    else await patchHealth(env.DB, { [lane+"Stamp"]: stamp, [lane+"Error"]: { at: new Date().toISOString(), event: lane } }, { lane, tick });
+    await patchHealth(env.DB, { [lane+"Stamp"]: stamp, [lane+"Error"]: { at: new Date().toISOString(), event: lane } }, { lane, tick });
     createLogger(env.LOG_LEVEL || "info").error("maintenance_failed", { lane, error: error.message });
     return json({ ok: false }, 503);
   }
-}
-
-async function pollTeacherSource(env, config, logger, interval = null) {
-  if (await sourceTickSeen(env.DB, "teacher-source", interval)) return { duplicate: true };
-  const files = await discoverTeacherFiles({ config, database: env.DB });
-  const readyFiles = async create => {
-    const documents = files.length ? (await env.DB.prepare(
-      "SELECT source_id,fingerprint FROM teacher_documents WHERE source_id IN (SELECT value FROM json_each(?))",
-    ).bind(JSON.stringify(files.map(file => file.id))).all()).results : [];
-    const fingerprints = new Map(documents.map(row => [row.source_id, row.fingerprint]));
-    const ready = [];
-    for (const file of files) {
-      if (fingerprints.get(file.id) === sourceFingerprint(file)) continue;
-      const job = await findParseJob(env.DB, file)
-        ?? (create ? await ensureParseJob(env.DB, file, new Date().toISOString()) : null);
-      if (!job) return [file];
-      const retryAt = Date.parse(job.updated_at) + (job.status === "failed" ? 300000 : 1200000);
-      if ((job.status === "pending" || (["failed", "dispatched"].includes(job.status) && retryAt < Date.now())) && job.attempts < 5)
-        ready.push(job);
-      if (ready.length === 2) break;
-    }
-    return ready;
-  };
-  if (!(await readyFiles(false)).length) return { checked: true, value: { files: files.length, dispatched: 0 } };
-  return withStateLock(env.DB, async () => {
-    const jobs = await readyFiles(true);
-    for (const job of jobs) await dispatchJob(env, job);
-    const dispatched = jobs.length;
-    logger.info("teacher_source_complete", { files: files.length, dispatched });
-    return { files: files.length, dispatched };
-  }, { name: "teacher-source", leaseMs: 180000, interval });
 }
 
 async function scheduled(env, lane = "all", interval = null, admit = null, probe = false, clock = null) {
@@ -760,14 +681,6 @@ export default {
       const stale = Boolean(state.chatId) && [state.health.lastSourcePollSuccessAt, state.health.lastReconcileSuccessAt,
         state.health.lastQueuesSuccessAt, state.health.lastAttentionSuccessAt]
         .some(value => !value || !Number.isFinite(Date.parse(value)) || now - Date.parse(value) > background.staleAfterMs);
-      let teachers;
-      if (env.TEACHERS_ENABLED === "true") {
-        const rows = (await env.DB.prepare("SELECT key,value FROM teacher_settings WHERE key LIKE 'health:teacher-%'").all()).results;
-        const health = Object.fromEntries(rows.map(r => [r.key.slice(7), JSON.parse(r.value)]));
-        applyClocks(state.health, store.clocks, health);
-        const lanes = maintenanceLanes(env).filter(l => l.startsWith("teacher-"));
-        teachers = { enabled: true, stale: lanes.some(l => !health[l]?.at || health[l]?.error || now - Date.parse(health[l].at) > background.staleAfterMs) };
-      }
       let personal;
       if (env.PERSONAL_ENABLED === "true") {
         personal = { enabled: true, ok: false };
@@ -789,10 +702,9 @@ export default {
         } catch { /* Readiness fails without exposing credentials or service errors. */ }
       }
       return json({
-        ok: !failure && !stale && !teachers?.stale && personal?.ok !== false && !personal?.degraded,
+        ok: !failure && !stale && personal?.ok !== false && !personal?.degraded,
         degraded: personal?.degraded === true,
         background,
-        ...(teachers ? { teachers } : {}),
         ...(personal ? { personal } : {}),
         stale,
         configured: Boolean(state.chatId),
@@ -804,7 +716,7 @@ export default {
         lastParserSuccessAt: state.health.lastParserSuccessAt,
         lastTelegramSuccessAt: state.health.lastTelegramSuccessAt,
         lastError: failure ? { at: failure.at, event: failure.event } : null,
-      }, failure || stale || teachers?.stale || personal?.ok === false || personal?.degraded ? 503 : 200);
+      }, failure || stale || personal?.ok === false || personal?.degraded ? 503 : 200);
     }
     if (request.method === "POST" && url.pathname === "/telegram/webhook") return await handleWebhook(request, env, config, logger, context);
     if (url.pathname === "/internal/personal/teacher-homework") {

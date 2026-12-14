@@ -54,21 +54,11 @@ test("runtime lock accounting preserves admission and avoids counting existing l
     const actual = await database.prepare("SELECT COUNT(*) AS n FROM runtime_locks").first("n");
     assert.equal(counted, actual);
 
-    await database.prepare("CREATE TABLE teacher_users(user_id INTEGER PRIMARY KEY)").run();
-    await database.prepare("INSERT INTO teacher_users VALUES(10)").run();
-    const teacher = {};
     const env = { DB, INTERACTIVE_TOTAL_LIMIT: 3, INTERACTIVE_USER_LIMIT: 1 };
-    assert.equal(await admitInteractive(env, 10, 180000, { teacher }), true);
-    assert.equal(teacher.enrolled, true);
-    const otherTeacher = {};
-    assert.equal(await admitInteractive(env, 11, 180001, { teacher: otherTeacher }), true);
-    assert.equal(otherTeacher.enrolled, false);
-    const knownOnDenial = {};
-    assert.equal(await admitInteractive(env, 10, 180002, { teacher: knownOnDenial }), false);
-    assert.equal(knownOnDenial.enrolled, true, "global check still returns routing before the user denial");
-    const globalDenial = {};
-    assert.equal(await admitInteractive(env, 12, 180003, { teacher: globalDenial }), false);
-    assert.equal(globalDenial.enrolled, undefined);
+    assert.equal(await admitInteractive(env, 10, 180000), true);
+    assert.equal(await admitInteractive(env, 11, 180001), true);
+    assert.equal(await admitInteractive(env, 10, 180002), false);
+    assert.equal(await admitInteractive(env, 12, 180003), false);
     assert.equal(await admitInteractive(env, 10, 180004), false, "local denial cache still applies");
     assert.deepEqual(admissions.splice(0).map(meta => Number(meta.changes > 0)),
       [1, 1, 1, 1, 1, 0, 0, 0], "user denial only charges the global counter");

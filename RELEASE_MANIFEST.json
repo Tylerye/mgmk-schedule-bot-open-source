@@ -4,11 +4,10 @@
     "tests/parser-font-size.test.js",
     "tests/parser-real.test.js",
     "tests/personal-parser.test.js",
-    "tests/teachers-parse.test.js",
-    "tests/teachers.test.js",
     "scripts/check-personal-source.js",
     "tests/fixtures/*"
   ],
+  "retiredPilotTestExclusions": 2,
   "syntheticAccounts": true,
   "productionCatalogIncluded": false
 }

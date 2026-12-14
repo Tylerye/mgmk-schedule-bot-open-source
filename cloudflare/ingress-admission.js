@@ -2,15 +2,14 @@ const caches = new WeakMap();
 const tableCount = "(SELECT COUNT(*) FROM runtime_locks)";
 const durableCount = "COALESCE((SELECT rows FROM security_storage_counts WHERE name='runtime_locks')," + tableCount + ")";
 
-function incrementAdmission(database, count, { name, slot, limit, teacherId }) {
+function incrementAdmission(database, count, { name, slot, limit }) {
   const capacity = `${count}<100000`;
   return database.prepare("INSERT INTO runtime_locks(name,owner,locked_until) SELECT ?, '1', ? WHERE " + capacity + " "
     + "ON CONFLICT(name) DO UPDATE SET owner=CASE WHEN runtime_locks.locked_until=excluded.locked_until "
     + "THEN CAST(CAST(runtime_locks.owner AS INTEGER)+1 AS TEXT) ELSE '1' END,locked_until=excluded.locked_until "
     + "WHERE runtime_locks.locked_until<excluded.locked_until OR "
-    + "(runtime_locks.locked_until=excluded.locked_until AND CAST(runtime_locks.owner AS INTEGER)<?)"
-    + (teacherId ? " RETURNING EXISTS(SELECT 1 FROM teacher_users WHERE user_id=?) AS enrolled" : ""))
-    .bind(name, slot, limit, ...(teacherId ? [teacherId] : []));
+    + "(runtime_locks.locked_until=excluded.locked_until AND CAST(runtime_locks.owner AS INTEGER)<?)")
+    .bind(name, slot, limit);
 }
 
 // Keep the decimal minute prefix readable by a rolling older Worker. The
@@ -56,7 +55,7 @@ async function admitAlbum(database, user, album, now) {
   return result.meta?.changes > 0 || Boolean(await recent());
 }
 
-export async function admitInteractive(env, id, now = Date.now(), { album, teacher } = {}) {
+export async function admitInteractive(env, id, now = Date.now(), { album } = {}) {
   let cache = caches.get(env.DB);
   if (!cache) {
     cache = new Map();
@@ -81,7 +80,7 @@ export async function admitInteractive(env, id, now = Date.now(), { album, teach
     [user, 10, positive(env.INTERACTIVE_BURST_LIMIT, 10)],
   ].map(([subject, period, limit]) => {
     const slot = Math.floor(now / (period * 1000));
-    return { name: `ingress:${subject}:${period}`, slot, period, limit, teacherId: teacher && subject === "all" ? id : null };
+    return { name: `ingress:${subject}:${period}`, slot, period, limit };
   });
   const batch = count => env.DB.batch([incrementAdmission(env.DB, count, rules[0]), userAdmission(env.DB, count, rules[1], rules[2])]);
   let results;
@@ -96,7 +95,6 @@ export async function admitInteractive(env, id, now = Date.now(), { album, teach
     if (!missingTable) throw error;
     results = await batch(tableCount);
   }
-  if (teacher && results[0]?.meta?.changes > 0) teacher.enrolled = Boolean(results[0].results?.[0]?.enrolled);
   const rejected = !results[0]?.meta?.changes ? rules[0] : !results[1]?.meta?.changes ? rules[1]
     : results[1].results?.[0]?.accepted === 1 ? null : rules[2];
   if (rejected) {

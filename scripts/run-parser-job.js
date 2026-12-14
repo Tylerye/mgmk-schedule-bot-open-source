@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extractPdf } from "../src/pdf/extract.js";
 import { parseGroupSchedule } from "../src/schedule/parse.js";
-import { parseTeacherSchedules } from "../src/schedule/teachers-parse.js";
 import { downloadDriveFile } from "../src/source/drive.js";
 import { createWorkerRequester } from "./worker-request.js";
 import { personalFingerprint, publishPersonalSource } from "./personal-upload.js";
@@ -17,12 +16,11 @@ const request = createWorkerRequester({ baseUrl: workerBaseUrl, sharedSecret });
 let personalUpload = null;
 const reports = [];
 let source, generation, scope, phase;
-const teacherIssues = [];
 
 async function run() {
   const job = await request(`/internal/jobs/${encodeURIComponent(jobId)}`, {}, { retryBusy: true });
   source = job.source;
-  scope = source.audience === "teachers" ? "teachers" : job.status === "complete" ? "personal" : "main";
+  scope = job.status === "complete" ? "personal" : "main";
   const personalEnabled = job.personalEnabled && job.source.audience === "students";
   generation = Date.parse(job.createdAt);
   if (job.status === "complete") {
@@ -51,12 +49,8 @@ async function run() {
     });
   }
   if (job.status === "complete") return;
-  phase = scope === "teachers" ? "teacher_parse" : "main_parse";
-  const teacherSchedules = scope === "teachers" ? parseTeacherSchedules(parsedPdf, {
-    expectedDate: job.source.scheduleDate, bells,
-    onIssue: ({ teacherId, ...issue }) => teacherIssues.push({ ...issue, id: teacherId }),
-  }) : null;
-  const schedule = teacherSchedules ? null : parseGroupSchedule(parsedPdf, {
+  phase = "main_parse";
+  const schedule = parseGroupSchedule(parsedPdf, {
     targetGroup: process.env.GROUP_NAME || "8Са",
     displayGroup: process.env.DISPLAY_GROUP_NAME || "8Са",
     expectedDate: job.source.scheduleDate,
@@ -75,21 +69,20 @@ async function run() {
     checkedAt: nowIso,
   };
   phase = "upload";
-  const skippedTeachers = teacherIssues.filter(issue => issue.code !== "teacher_bell").map(({ id, code }) => ({ teacherId: id, code }));
   const result = await request(`/internal/jobs/${encodeURIComponent(jobId)}/result`, {
     method: "POST",
-    body: JSON.stringify(teacherSchedules ? { teacherSchedules, skippedTeachers, document } : { schedule, document }),
+    body: JSON.stringify({ schedule, document }),
   }, { retryBusy: true });
   console.log(JSON.stringify({ event: result.queued ? "parse_job_result_stored" : "parse_job_complete", jobId,
-    date: schedule?.date ?? job.source.scheduleDate, lessons: schedule?.lessons.length, teachers: teacherSchedules?.length }));
-  reports.push({ date: source.scheduleDate, scope, generation, published: true, groups: 0, events: teacherIssues });
+    date: schedule?.date ?? job.source.scheduleDate, lessons: schedule?.lessons.length }));
+  reports.push({ date: source.scheduleDate, scope, generation, published: true, groups: 0, events: [] });
 }
 
 try {
   await run();
 } catch (error) {
   if (source && phase) reports.push({ date: source.scheduleDate, scope, generation, published: false, groups: 0,
-    events: [{ code: phase }, ...teacherIssues] });
+    events: [{ code: phase }] });
   try {
     await request(`/internal/jobs/${encodeURIComponent(jobId)}/failure`, {
       method: "POST",

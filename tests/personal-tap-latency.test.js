@@ -35,7 +35,7 @@ test("workerd measures a real webhook acknowledgement and precise Personal compl
     assert.equal(tap.response.callback_query_id, "10");
     assert.ok(tap.editMs > 0);
     assert.equal(result.d1.main.invocations["/telegram/webhook"], 1);
-    assert.equal(result.d1.main.calls, 1); // The three ingress checks share a batch and keep the teacher lookup.
+    assert.equal(result.d1.main.calls, 1); // The three ingress checks share a batch.
     assert.equal(result.d1.personal.invocations["/privacy/entry"], undefined);
     assert.equal(result.d1.personal.invocations["/inbox/:id"], undefined);
     assert.equal(result.d1.personal.invocations["/delivery/:id"], undefined);
@@ -126,7 +126,7 @@ for (const fault of ["429", "network"]) {
   });
 }
 
-test("workerd defers callback privacy without changing entry, teacher routing or deletion", async () => {
+test("workerd defers callback privacy without changing entry or deletion", async () => {
   const bench = await makeTapBench({ d1Ms: 1, telegramMs: 10 });
   const { db, mainDb } = bench;
   const message = (update_id, userId, text) => bench.webhook({ update_id,
@@ -167,11 +167,6 @@ test("workerd defers callback privacy without changing entry, teacher routing or
     assert.deepEqual((await bench.tap(28, "today")).response, { method: "answerCallbackQuery",
       callback_query_id: "28", text: "Удаляю твои данные, пару минут" });
     assert.equal(await db.prepare("SELECT 1 FROM inbox WHERE update_id=28").first(), null);
-
-    await mainDb.prepare("INSERT INTO teacher_users(teacher_id,user_id,enrolled_at) VALUES('fixture',102,'2026-12-07')").run();
-    assert.deepEqual((await bench.tap(29, "today", 0, 102)).response, { ok: true, ignored: true });
-    assert.ok(await account(102)); // The legacy teacher entry still runs in Personal.
-    assert.equal(await db.prepare("SELECT 1 FROM inbox WHERE update_id=29").first(), null);
   } finally { await bench.dispose(); }
 });
 

@@ -1,14 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pilotAllowed,relayPersonalUpdate} from '../cloudflare/personal-relay.js';
+import {pilotAllowed} from '../cloudflare/personal-relay.js';
 import {renderPersonal,words,settingsKeyboard} from '../src/personal/view.js';
 import {sampleSchedule} from './helpers/personal-fixture.js';
-test('public access, accepts valid IDs and still reserves teacher accounts',async()=>{
+test('public access, accepts valid IDs',async()=>{
  assert.equal(pilotAllowed(0),false);
  assert.equal(pilotAllowed(22),true);
  assert.equal(pilotAllowed(-22),false);
- const env={PERSONAL_ENABLED:'true',PERSONAL_SHARED_SECRET:'test',PERSONAL:{fetch(){throw Error('teacher must not be relayed')}}};
- assert.equal(await relayPersonalUpdate(env,{update_id:1,message:{from:{id:22,username:'teacher'},chat:{id:22,type:'private'},text:'/start'}},[{userId:22,username:'teacher'}]),null);
 });
 test('header has a blank line and service copy avoids sentence-ending periods or pin announcement control',async()=>{
  const s=await sampleSchedule();const r=renderPersonal(s,{language:'ru'},{now:new Date('2026-11-12T07:00:00+03:00')});

@@ -104,8 +104,8 @@ export async function sourceTickSeen(database, name, interval) {
 }
 
 export async function withStateLock(database, task, { name = "state", leaseMs = name === "state" ? 60_000 : 180_000, interval = null } = {}) {
-  const lane = name === 'state' ? 'live' : name.replace(/^teacher:/u, 'teacher-');
-  if (interval !== null && (!(['state', 'source', 'teacher-source'].includes(name) || name.startsWith('teacher:')) || !Number.isSafeInteger(interval) || interval < 0)) throw new Error('Invalid maintenance interval');
+  const lane = name === 'state' ? 'live' : name;
+  if (interval !== null && (!['state', 'source'].includes(name) || !Number.isSafeInteger(interval) || interval < 0)) throw new Error('Invalid maintenance interval');
   const token = crypto.randomUUID();
   const owner = interval === null ? token : JSON.stringify({ token, interval });
   const now = Date.now();
@@ -125,7 +125,7 @@ export async function withStateLock(database, task, { name = "state", leaseMs = 
   if (!(acquired.meta?.changes > 0)) return { acquired: false };
   try { return { acquired: true, value: await task() }; }
   finally {
-    const persistent = name === 'state' || name === 'source' || name === 'teacher-source' || name.startsWith('teacher:');
+    const persistent = name === 'state' || name === 'source';
     const owned = "(owner=? OR json_extract(CASE WHEN json_valid(owner) THEN owner ELSE '{}' END,'$.token')=?)";
     if (!persistent) await database.prepare('DELETE FROM runtime_locks WHERE name=? AND ' + owned).bind(name, owner, token).run();
     else await database.prepare("UPDATE runtime_locks SET owner=CASE WHEN json_type(CASE WHEN json_valid(owner) THEN owner ELSE '{}' END,'$.interval')='integer' THEN json_set(owner,'$.token','') ELSE '' END,locked_until=0 WHERE name=? AND " + owned).bind(name, owner, token).run();

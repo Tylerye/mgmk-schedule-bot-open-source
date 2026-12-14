@@ -16,28 +16,22 @@ async function setup(t) {
 }
 const correction = room => events.map((e,i) => i === 4 ? { ...e, room } : e);
 
-test("Main passes only confirmed non-pilot accounts and authenticates a teacher mode tap", async t => {
+test("Main passes only confirmed accounts and authenticates a teacher mode tap", async t => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  db.exec("CREATE TABLE teacher_settings(key TEXT PRIMARY KEY,value TEXT);CREATE TABLE teacher_users(user_id INTEGER UNIQUE);INSERT INTO teacher_users VALUES(102)");
+  db.exec("CREATE TABLE teacher_settings(key TEXT PRIMARY KEY,value TEXT)");
   for (const id of [101,102,103,104]) db.prepare("INSERT INTO teacher_settings VALUES(?,?)").run("apply:" + id,
     JSON.stringify({ userId: id === 104 ? 105 : id, status: id === 103 ? "pending" : "approved",
       key: "иванов|аа", label: "Иванов А.А.", first: "private" }));
   const requests = [];
-  const env = { DB: sqliteAdapter(db), TEACHERS_ENABLED: "true", TEACHER_AUTOCARDS: "true", PERSONAL_ENABLED: "true", MINIAPP_PREVIEW: "all",
+  const env = { DB: sqliteAdapter(db), TEACHER_AUTOCARDS: "true", PERSONAL_ENABLED: "true", MINIAPP_PREVIEW: "all",
     PERSONAL_MINIAPP: "all", MINIAPP_URL: "https://example.invalid/app/", PERSONAL_SHARED_SECRET: "fixture", BOT_TOKEN: "99:fixture",
     PERSONAL: { fetch: async (url, opts) => {
       assert.equal(new URL(url).pathname, "/teacher-card");
       requests.push(JSON.parse(opts.body)); return Response.json({ handled: true });
     } } };
   await publishApprovedTeachers(env);
-  assert.deepEqual(requests.map(r => r.userId), [101]);
-  // With the old pilot switched off, its approved seat moves to the same autocard.
-  requests.length = 0;
-  await publishApprovedTeachers({ ...env, TEACHERS_ENABLED: "false" });
   assert.deepEqual(requests.map(r => r.userId), [101, 102]);
-  requests.length = 0;
-  await publishApprovedTeachers(env);
   assert.equal(requests[0].first, undefined);
   const chat = { type: "private", id: 101 }, from = { id: 101 };
   assert.equal((await teacherDayReply(env, { message: { from, chat, text: "/start" } }, at("07:00"))).queued, true);
@@ -48,7 +42,7 @@ test("Main passes only confirmed non-pilot accounts and authenticates a teacher 
   assert.deepEqual(requests.at(-1).view, { mode: "full", date, messageId: 11 });
   tap.from = { id: 102 };
   assert.equal(await teacherDayReply(env, { callback_query: tap }, at("07:00")), null);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
 });
 
 test("a rejected edit never replaces the teacher's message or sends an alert", async t => {

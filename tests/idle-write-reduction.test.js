@@ -32,9 +32,9 @@ test('source lease also remembers completed ticks across ordinary calls and expi
     sqlite.prepare("UPDATE runtime_locks SET owner=?,locked_until=99 WHERE name='source'").run(JSON.stringify({token:'replacement',interval:99}));
   },{name:'source',interval:15});
   assert.equal(sqlite.prepare("SELECT locked_until FROM runtime_locks WHERE name='source'").get().locked_until,99,'old finally cannot release replacement');
-  sqlite.prepare("INSERT INTO runtime_locks VALUES('maintenance-admission:teacher-source','maintenance',20)").run();
-  assert.equal((await withStateLock(db,async()=>assert.fail('legacy replay'),{name:'teacher-source',interval:20})).acquired,false);
-  assert.equal((await withStateLock(db,async()=>{}, {name:'teacher-source',interval:21})).acquired,true);
+  sqlite.prepare("INSERT INTO runtime_locks VALUES('maintenance-admission:live','maintenance',20)").run();
+  assert.equal((await withStateLock(db,async()=>assert.fail('legacy replay'),{name:'state',interval:20})).acquired,false);
+  assert.equal((await withStateLock(db,async()=>{}, {name:'state',interval:21})).acquired,true);
 });
 
 test('unchanged standalone tap finishes inbox without revising jobs; newer tap supersedes pending old navigation',async t=>{

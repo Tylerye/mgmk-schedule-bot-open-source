@@ -113,7 +113,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"], outboundService };
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
     { ...base, name: "main", script: mainScript, d1Databases: { DB: "bench-main" }, serviceBindings: { PERSONAL: "personal" },
-      bindings: { ...shared, PERSONAL_ENABLED: "true", TEACHERS_ENABLED: "true", TELEGRAM_WEBHOOK_SECRET: "bench-hook" } },
+      bindings: { ...shared, PERSONAL_ENABLED: "true", TELEGRAM_WEBHOOK_SECRET: "bench-hook" } },
     { ...base, name: "personal", script: personalScript, d1Databases: { DB: "bench-personal" }, serviceBindings: { SELF: "personal", LEGACY: "main" },
       bindings: { ...shared, PERSONAL_DELIVERY_ENABLED: "true", PERSONAL_DAILY_WRITES: "45000",
         PERSONAL_BACKGROUND_WRITES: "30000", PERSONAL_SOURCE_WRITES: "35000" } },

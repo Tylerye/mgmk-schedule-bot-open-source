@@ -53,7 +53,6 @@ test("workerd isolates D1 and authenticated service bindings; staged data is inv
     assert.equal((await newDb.prepare("SELECT COUNT(*) count FROM inbox WHERE status='pending'").first()).count, 1);
     assert.equal((await newDb.prepare("SELECT COUNT(*) count FROM users").first()).count, 1);
     assert.equal((await oldDb.prepare("SELECT json FROM app_state").first()).json, snapshot);
-    assert.equal((await oldDb.prepare("SELECT COUNT(*) count FROM teacher_users").first()).count, 0);
     assert.ok(!(await oldDb.prepare("SELECT 1 FROM sqlite_master WHERE name='datasets'").first()));
   } finally { await mf.dispose(); }
 });

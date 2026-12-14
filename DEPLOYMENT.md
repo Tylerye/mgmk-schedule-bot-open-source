@@ -69,8 +69,7 @@ D1, второй Worker, общий PERSONAL_SHARED_SECRET и service bindings. 
 Это код действующего бота, а не полностью универсальный шаблон. Перед своим
 деплоем проверьте `MAINTENANCE_ORIGIN` в `cloudflare/worker.js`: он должен указывать
 на ваш Worker, иначе минутные запросы пойдут к исходному экземпляру.
-Проверьте также разрешённые учительские аккаунты в `src/teachers.js`, owner preview
-в `cloudflare/teachers.js`, права куратора в `src/attention.js` и названия группы
+Проверьте права куратора в `src/attention.js` и названия группы
 в parser workflow. Не копируйте чужие права доступа в свой экземпляр.
 
 Maintenance lanes должны оставаться отдельными HTTP invocations с собственными
@@ -92,7 +91,7 @@ Public liveness is GET /healthz with only {"alive":true}, without D1. GET /inter
 
 Set WORKER_PUBLIC_ORIGIN to the exact HTTPS origin of this Worker. Set MAINTENANCE_SIGNING_SECRET (at least 32 random characters), distinct from parser/webhook/health secrets. Maintenance uses origin/path/time/body-bound HMAC and durable minute admission; raw credentials are not transmitted. Redirects are rejected; workerd uses manual mode and rejects non-success statuses.
 
-Set CURATOR_USER_ID explicitly or leave empty. OWNER_PREVIEW_ENABLED defaults false; enabling it reserves preview for ADMIN_USER_ID. TEACHER_USER_IDS is a JSON object mapping existing teacher identifiers to verified numeric IDs for NEW enrollment. Existing enrolled seats remain authoritative; username alone never enrolls. Do not rename teacher identifiers or recreate seats.
+Set CURATOR_USER_ID explicitly or leave empty.
 
 HTTP state import is removed. The old import helper refuses before reading state or networking. Never repeat setup as a migration mechanism.
 
@@ -114,7 +113,7 @@ Release: verify tests/privacy/dependencies and both dry-run bundles; record curr
 
 The accounting migrations replace repeated table scans with durable counters and allocate job revisions monotonically. Queue caps include reopened rows. `maintainPersonalRecords` is opt-in and defaults to dry-run, with at most 100 eligible technical rows per apply; production cleanup is not enabled by this release. Send receipts, uncertain operations, users, schedules and message IDs are excluded. Detailed readiness also checks the personal service. Run `npm run check:deployment -- <explicit-config>` before release; it prints no private values.
 
-Teacher and group live maintenance run fresh read-only deadline probes before claiming a signed minute. Idle probes only coalesce health; commands, source revisions and due boundaries still acquire durable admission and execution leases before Telegram work. Idle ticks do not consume admission rows. CPU lanes remain separate. The student PDF source is checked every minute, including overnight. Between full polls, an unchanged file costs one state lookup and zero D1 writes. A change triggers a fresh check under the source lease. Teacher PDF discovery runs every two minutes from 06:30 until 20:00 Minsk time and every 15 minutes overnight. Daytime live cards, queues and attention still run every minute.
+Group live maintenance runs fresh read-only deadline probes before claiming a signed minute. Idle probes only coalesce health; commands, source revisions and due boundaries still acquire durable admission and execution leases before Telegram work. Idle ticks do not consume admission rows. CPU lanes remain separate. The student PDF source is checked every minute, including overnight. Between full polls, an unchanged file costs one state lookup and zero D1 writes. A change triggers a fresh check under the source lease. Daytime live cards, queues and attention still run every minute.
 
 Dataset activation creates fanout cursors only for groups with active subscribers. Every group snapshot remains available. A new/resumed subscription obtains current snapshots through its own durable onboarding jobs; a group that becomes empty after activation is still skipped by fanout recovery.
 Personal migration `0004_job_retention_index.sql` can be applied independently after 0003. It builds an index for eligible completed callbacks and commands and then removes the previous completion index. Existing Workers and the optimized Worker can run with either index. When upgrading an existing personal D1, check its schema and apply only the outstanding migration to that database.
@@ -130,6 +129,6 @@ Personal migration `0004_job_retention_index.sql` can be applied independently a
 
 В обоих Workers задайте одинаковый MINIAPP_PREVIEW. Значение off оставляет прежний интерфейс. Для ограниченного доступа укажите owner и числовые ID или имена Telegram через запятую. Значение all открывает интерфейс всем пользователям Mini App. Кабинет преподавателя требует отдельного подтверждения владельцем. При all уведомления о новых заданиях получают активные ученики соответствующей группы.
 
-Для отката верните прежнее значение в обеих конфигурациях. При смене режима сначала разверните Personal, затем Main. Данные заявок и заданий сохраняются. Настройка TEACHERS_ENABLED независима.
+Для отката верните прежнее значение в обеих конфигурациях. При смене режима сначала разверните Personal, затем Main. Данные заявок и заданий сохраняются.
 
-Для автокарточек преподавателей задайте в Main `TEACHER_AUTOCARDS=true` после обновления Personal. Нужны включенные Personal и Mini App, доступ к кабинету и подтвержденная заявка. Профили с ученической группой и участники прежнего пилота исключены. Флаг управляет постановкой новых карточек. Существующие сообщения, их живые обновления и уже поставленные задания сохраняются. Не отключайте прежний пилот до проверки доставки и закрепа.
+Для автокарточек преподавателей задайте в Main `TEACHER_AUTOCARDS=true` после обновления Personal. Нужны включенные Personal и Mini App, доступ к кабинету и подтвержденная заявка. Профили с ученической группой исключены. Флаг управляет постановкой новых карточек. Существующие сообщения, их живые обновления и уже поставленные задания сохраняются.

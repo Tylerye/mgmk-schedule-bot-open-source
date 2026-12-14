@@ -65,7 +65,7 @@ test('HTTP import is removed for every method and credential without database ac
 
 test('public liveness performs no database or background work', async () => {
  const w=await worker(); const DB={prepare(){assert.fail('public liveness must not access DB');}};
- const r=await w.fetch(new Request('https://worker.test/healthz'),{DB,TEACHERS_ENABLED:'true'},context);
+ const r=await w.fetch(new Request('https://worker.test/healthz'),{DB},context);
  assert.equal(r.status,200);assert.deepEqual(await r.json(),{alive:true});
 });
 

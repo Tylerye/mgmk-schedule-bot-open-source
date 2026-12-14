@@ -153,12 +153,11 @@ test("delivery edits the same card across repeated history toggles without chang
   assert.equal((await f.store.user(100)).pin_message_id, null);
 });
 
-test("pilot routing respects teacher reservations, group updates, owner ID and disabled flag", async () => {
+test("Personal routing respects group updates, owner ID and disabled flag", async () => {
   const routed = [], env = { PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: "test", ADMIN_USER_ID: "100", DB: { prepare() { return { bind() { return this; }, async first() { return { reserved: true }; } }; } },
     PERSONAL: { async fetch(url, options) { routed.push(JSON.parse(options.body)); return new Response("{}"); } } };
   assert.ok(pilotAllowed(100)); assert.ok(pilotAllowed(999));
   assert.ok(await relayPersonalUpdate(env, message(100, "/student")));
-  assert.equal(await relayPersonalUpdate({ ...env, TEACHERS_ENABLED: "true" }, message(200, "/start")), null);
   assert.ok(await relayPersonalUpdate(env, message(999, "/start")));
   const group = message(100, "/student"); group.message.chat.type = "group"; assert.equal(await relayPersonalUpdate(env, group), null);
   assert.equal(await relayPersonalUpdate({ ...env, PERSONAL_ENABLED: "false" }, message(100, "/student")), null);

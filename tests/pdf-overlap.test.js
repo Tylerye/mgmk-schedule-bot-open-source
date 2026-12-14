@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { renderMonospaceRow } from "../src/pdf/extract-inprocess.js";
-import { teacherRowText } from "../src/schedule/teachers-parse.js";
 
 // Coordinates of a real 04.12.2026 teacher PDF row: one cell typed in a 6pt
 // font inside an 8.5pt table. The extractor used to reject the whole PDF.
@@ -40,25 +39,4 @@ test("identical overlapping glyphs such as fake bold are merged, not shifted", (
     { text: "АБ¦", x: 5.2, width: 15 },
   ];
   assert.equal(renderMonospaceRow(row), "¦АБ¦");
-});
-
-test("teacher rows treat a lone dash as an empty slot, not a status", async () => {
-  const { parseTeacherSchedules } = await import("../src/schedule/teachers-parse.js");
-  const { TEACHERS } = await import("../src/teachers.js");
-  const nameCell = teacher => teacher.name.replace(/\./gu, "").padEnd(22);
-  const [dashed, ...others] = TEACHERS;
-  const lines = [
-    `¦${"".padEnd(22)}¦ ПЯТНИЦА 04.12.26`,
-    `¦${"".padEnd(22)}¦ 1 ¦ 2 ¦ 3 ¦`,
-    `¦${nameCell(dashed)}¦38Т¦ - ¦ - ¦`,
-    ...others.map(teacher => `¦${nameCell(teacher)}¦   ¦34Т¦   ¦`),
-  ];
-  const pitch = 5;
-  const rows = lines.map(line => ({ line, items: [{ text: line, x: 0, width: line.length * pitch }] }));
-  const pdf = { source: { name: "04.12.26 по преподавателям.pdf" }, text: lines.join(" "), pages: [{ pageNumber: 1, rows }] };
-  const bells = { friday: [1, 2, 3].map(number => ({ type: "lesson", number, start: "08:00", end: "08:45" })) };
-  const schedule = parseTeacherSchedules(pdf, { bells }).find(s => s.teacherId === dashed.id);
-  assert.deepEqual(schedule.lessons.map(l => l.group), ["38Т"]);
-  assert.equal(schedule.status, "");
-  assert.equal(teacherRowText(rows[2]).includes("38Т"), true);
 });
