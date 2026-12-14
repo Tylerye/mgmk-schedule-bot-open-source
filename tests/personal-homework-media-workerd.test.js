@@ -142,7 +142,7 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?,?),(200,?)").bind(owner, group, group).run();
     await db.prepare("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) SELECT user_id,2,? FROM users").bind(Date.now()).run();
     for (const id of [owner, 200]) for (const code of ["", "ru", "en"])
-      await db.prepare("INSERT INTO settings VALUES(?,?)").bind(`commands-v2:${id}:${code}`, JSON.stringify(`${code || "ru"}:0`)).run();
+      await db.prepare("INSERT INTO settings VALUES(?,?)").bind(`commands-v2:${id}:${code}`, JSON.stringify(`${code || "ru"}:0:d`)).run();
     await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES('sample',?,1,'{}',1,'ready')").bind(date).run();
     await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,'sample',1)").bind(date).run();
     await db.prepare("INSERT INTO snapshots(dataset_id,group_id,hash,payload) VALUES('sample',?,?,?)").bind(group, schedule.hash, JSON.stringify(schedule)).run();

@@ -240,10 +240,13 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(prompt.parse_mode, "HTML");
     assert.match(prompt.text, /<tg-emoji.*<b>О боте и данных<\/b>/u);
     for (const word of ["Telegram ID", "Cloudflare", "GitHub", "PDF", "/delete"]) assert.ok(prompt.text.includes(word));
-    assert.deepEqual(prompt.reply_markup.inline_keyboard, [
-      [{ text: "Политика", url: "https://example.invalid/app/?policy=1&lang=ru" }],
-      [{ text: "Согласен", callback_data: `privacy:agree:${privacyVersion}:start`, style: "primary" }],
-    ]);
+    const [[policyButton], [agreeButton]] = prompt.reply_markup.inline_keyboard;
+    assert.match(policyButton.text, /Политика$/u);
+    assert.equal(policyButton.url, "https://example.invalid/app/?policy=1&lang=ru");
+    assert.match(agreeButton.text, /Согласен$/u);
+    assert.equal(agreeButton.callback_data, `privacy:agree:${privacyVersion}:start`);
+    assert.equal(agreeButton.style, "primary");
+    assert.equal(prompt.reply_markup.inline_keyboard.length, 2);
     assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(owner).first(), null);
     assert.equal((await app("consent", { version: 5 })).status, 409);
     const firstLaunch = await app("consent", { version: choice.version }).then(r => r.json());

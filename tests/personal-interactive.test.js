@@ -46,7 +46,7 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     await db.prepare("INSERT INTO users(user_id,group_id,sound) VALUES(100,'8СА',0),(200,'8СА',1)").run();
     await db.prepare("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) SELECT user_id,2,? FROM users").bind(Date.now()).run();
     for (const code of ['', 'ru', 'en'])
-      await db.prepare("INSERT INTO settings VALUES(?,?)").bind(`commands-v2:100:${code}`, JSON.stringify(`${code || 'ru'}:0`)).run();
+      await db.prepare("INSERT INTO settings VALUES(?,?)").bind(`commands-v2:100:${code}`, JSON.stringify(`${code || 'ru'}:0:d`)).run();
     await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES('today',?,1,'{}',1,'ready')").bind(date).run();
     await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,'today',1)").bind(date).run();
     await db.prepare("INSERT INTO snapshots(dataset_id,group_id,hash,payload) VALUES('today','8СА',?,?)").bind(schedule.hash,JSON.stringify(schedule)).run();

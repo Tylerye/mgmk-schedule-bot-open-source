@@ -58,7 +58,7 @@ test('teacher deadlines skip idle writes but wake on commands, source correction
 });
 test('repeated language choice preserves epoch and only completed command scopes are deduplicated',async t=>{
  const f=await personalFixture();t.after(()=>f.close());await f.store.run("INSERT INTO users(user_id,language,epoch) VALUES(100,'ru',4)");
- for(const code of ['','ru','en'])await f.store.setSetting(`commands-v2:100:${code}`,`${code || 'ru'}:0`);
+ for(const code of ['','ru','en'])await f.store.setSetting(`commands-v2:100:${code}`,`${code || 'ru'}:0:d`);
  await enqueuePersonalUpdate(f.store,{update_id:1,userId:100,action:'lang:ru',messageId:77,acknowledged:true});await processPersonalInbox(f.store,await f.store.first('SELECT * FROM inbox WHERE update_id=1'),at('07:00'),{syncCommands:true});
  assert.equal((await f.store.user(100)).epoch,4);assert.equal((await f.store.first("SELECT COUNT(*) n FROM jobs WHERE kind='commands' AND status='pending'")).n,0);
  await enqueuePersonalUpdate(f.store,{update_id:2,userId:100,action:'lang:en',messageId:77,acknowledged:true});await processPersonalInbox(f.store,await f.store.first('SELECT * FROM inbox WHERE update_id=2'),at('07:01'),{syncCommands:true});
@@ -90,7 +90,7 @@ test('old private menus upgrade on activity and /app follows the configured audi
     assert.equal(reply.body.reply_markup.inline_keyboard.flat().some(button => button.web_app?.url === url), hasApp);
     assert.deepEqual(menus.map(call => call.body.language_code), ["", "en", "ru"]);
     assert.ok(menus.every(call => call.method === "setMyCommands" && call.body.scope.chat_id === id));
-    assert.deepEqual(menus[0].body.commands.map(command => command.command), hasApp ? ["start", "app"] : ["start"]);
+    assert.deepEqual(menus[0].body.commands.map(command => command.command), hasApp ? ["start", "app", "delete"] : ["start", "delete"]);
     assert.equal((await run(id, second)).length, 1, "already applied scopes need no job");
   }
   env.PERSONAL_MINIAPP = "all";

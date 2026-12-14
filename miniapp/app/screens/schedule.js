@@ -49,22 +49,39 @@ export function followNewDay(previous) {
   if (cursor.date === previous) cursor.date = null;
   invalidateRoot("schedule");
 }
-// Preview: one card about what changed, once per device.
-const previewSeenKey = "mgmk.preview.seen";
+// Preview: one card about what changed. Once closed or opened it never comes
+// back: the mark is kept on the device and in Telegram's cloud storage, so a
+// WebView that loses its local storage still remembers it.
+const previewSeenKey = "mgmk.preview.seen", previewCloudKey = "preview_seen_v1";
+let previewDismissed = false, previewLookup;
 function PreviewNotice() {
-  if (!state.data.preview) return null;
+  if (!state.data.preview || previewDismissed) return null;
   try { if (localStorage.getItem(previewSeenKey)) return null; } catch { return null; }
   const en = state.lang === "en", box = make("aside", null, "idea-notice preview-notice"), text = make("div", null, "idea-notice-text");
   const mark = make("span", null, "idea-notice-mark");
   mark.append(icon("star"));
   text.append(make("strong", en ? "Lots of new things" : "Много нового"),
     make("p", en ? "Theme, snow, pictures in the Now card, your own tabs and Done in Study" : "Тема, снег, картинки в карточке, свои вкладки и «Готово» в учебе"));
-  const dismiss = () => { try { localStorage.setItem(previewSeenKey, "1"); } catch { /* Optional. */ } box.remove(); };
+  const cloud = webApp?.isVersionAtLeast?.("6.9") && webApp.CloudStorage;
+  const dismiss = (remote = false) => {
+    previewDismissed = true;
+    try { localStorage.setItem(previewSeenKey, "1"); } catch { /* Session flag still holds. */ }
+    if (cloud && !remote) { try { cloud.setItem(previewCloudKey, "1", () => {}); } catch { /* Local mark only. */ } }
+    box.remove();
+  };
   const open = button(en ? "Look" : "Посмотреть", "primary idea-notice-go", () => { dismiss(); switchTab("profile", { root: true, then: () => push(settingsScreen) }); });
-  const close = button(null, "idea-notice-close", dismiss);
+  const close = button(null, "idea-notice-close", () => dismiss());
   close.setAttribute("aria-label", words().close);
   close.append(icon("close"));
   box.append(mark, text, open, close);
+  if (cloud) {
+    box.hidden = true;
+    previewLookup ??= new Promise(resolve => {
+      const timer = setTimeout(() => resolve(false), 1500);
+      cloud.getItem(previewCloudKey, (error, value) => { clearTimeout(timer); resolve(!error && value === "1"); });
+    }).catch(() => false);
+    previewLookup.then(seen => { if (seen || previewDismissed) dismiss(true); else box.hidden = false; });
+  }
   return box;
 }
 function HeadTools() {

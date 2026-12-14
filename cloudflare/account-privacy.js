@@ -2,7 +2,7 @@ import { collectPersonalUpdate } from "../src/personal/update.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 import { withStateLock } from "./d1-store.js";
 import { eraseTeacherData } from "./teacher-homework.js";
-import { themeIcon } from "../src/chat-theme.js";
+import { themedButton, themeIcon } from "../src/chat-theme.js";
 import { legalWords } from "../miniapp/app/legal.js";
 
 export async function accountRequest(env, action, input) {
@@ -38,21 +38,39 @@ export function privacyPrompt(env, chatId, lang, command) {
   const origin = env.WORKER_PUBLIC_ORIGIN?.replace(/\/$/u, "");
   const policy = origin && origin.startsWith("https://") ? `${origin}/app/?policy=1&lang=${lang}` : null;
   const branded = env.TEACHER_BRANDED_MENU === "true";
+  const icon = key => themeIcon(key, branded) + " ";
   const lines = lang === "en" ? [
-    "For your timetable I save your Telegram ID, group, language and settings. If you use homework, I also save tasks and file links",
-    "Telegram and Cloudflare run the bot outside Belarus. GitHub processes timetable PDFs there too",
-    "Delete your data in Profile settings or with /delete",
+    icon("group") + "For your timetable I save your Telegram ID, group, language and settings",
+    icon("homework") + "If you use homework, I also save tasks and file links",
+    icon("github") + "Telegram and Cloudflare run the bot outside Belarus. GitHub processes timetable PDFs there too",
+    icon("settings") + "Delete your data in Profile settings or with /delete",
+    "<i>Tap “I agree” to get started</i>",
   ] : [
-    "Для расписания запомню твой Telegram ID, группу, язык и настройки. Для ДЗ — задания и ссылки на файлы",
-    "Бот работает в Telegram и Cloudflare за пределами Беларуси. Там же GitHub разбирает PDF расписания",
-    "Удалить данные можно в настройках профиля или через /delete",
+    icon("group") + "Для расписания запомню твой Telegram ID, группу, язык и настройки",
+    icon("homework") + "Для ДЗ сохраню задания и ссылки на файлы",
+    icon("github") + "Бот работает в Telegram и Cloudflare за пределами Беларуси. Там же GitHub разбирает PDF расписания",
+    icon("settings") + "Удалить данные можно в настройках профиля или командой /delete",
+    "<i>Жми «Согласен», и начнем</i>",
   ];
   const title = themeIcon("privacy", branded) + " <b>" + copy.about + "</b>";
-  return response("sendMessage", { chat_id: chatId, parse_mode: "HTML", text: [title, ...lines].join("\n\n"), disable_notification: true,
-    reply_markup: { inline_keyboard: [
-      ...(policy ? [[{ text: copy.privacy.title, url: policy }]] : []),
-      [{ text: copy.agree, callback_data: `privacy:agree:${privacyVersion}:${command}`, style: "primary" }],
+  return response("sendMessage", { chat_id: chatId, parse_mode: "HTML", text: [title, lines.slice(0, 2).join("\n"), ...lines.slice(2)].join("\n\n"),
+    disable_notification: true, reply_markup: { inline_keyboard: [
+      ...(policy ? [[themedButton(copy.privacy.title, { url: policy }, "privacy", { branded })]] : []),
+      [themedButton(copy.agree, { callback_data: `privacy:agree:${privacyVersion}:${command}` }, "completed", { branded, style: "primary" })],
     ] } });
+}
+
+// /delete: what goes away, what stays in the chat, one red button.
+function deletePrompt(env, language) {
+  const branded = env.TEACHER_BRANDED_MENU === "true", en = language === "en";
+  const copy = legalWords(language);
+  const text = themeIcon("privacy", branded) + (en
+    ? " <b>Delete your data?</b>\n\nI’ll delete your profile, group, settings and homework\nThe bot will stop sending you the timetable"
+      + "\n\n<i>Messages in this chat stay. You can delete them in Telegram</i>"
+    : " <b>Удалить твои данные?</b>\n\nУдалю профиль, группу, настройки и ДЗ\nБот перестанет присылать расписание"
+      + "\n\n<i>Сообщения в этом чате останутся, их можно удалить в Telegram</i>");
+  return { text, parse_mode: "HTML", reply_markup: { inline_keyboard: [[
+    themedButton(copy.remove, { callback_data: "privacy:delete" }, "privacy", { branded, style: "danger" })]] } };
 }
 
 export async function telegramPrivacy(env, update, { teacher: enrolled, deferCallbacks = false } = {}) {
@@ -70,9 +88,7 @@ export async function telegramPrivacy(env, update, { teacher: enrolled, deferCal
     const status = await accountRequest(env, "delete-status", { userId: from.id });
     if (!status) return { stop: failed() };
     if (status.deleting) return { stop: deletionReply(null, from) };
-    const copy = legalWords(language);
-    return { stop: response("sendMessage", { chat_id: from.id, text: status.missing ? missing : copy.confirm,
-      ...(!status.missing && { reply_markup: { inline_keyboard: [[{ text: copy.remove, callback_data: "privacy:delete" }]] } }) }) };
+    return { stop: response("sendMessage", { chat_id: from.id, ...(status.missing ? { text: missing } : deletePrompt(env, language)) }) };
   }
   if (deleteConfirmed) {
     const done = await accountRequest(env, "delete", { userId: from.id, messageId: message.message_id, lang: language });

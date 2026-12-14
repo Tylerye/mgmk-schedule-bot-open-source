@@ -126,7 +126,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
     await db.prepare("INSERT INTO users(user_id,group_id,sound,screen) VALUES(100,'8СА',0,'menu')").run();
     await db.prepare("INSERT INTO privacy_accounts(user_id,last_active_at) VALUES(100,?)").bind(Date.now()).run();
     for (const locale of ["", "ru", "en"]) {
-      await db.prepare("INSERT INTO settings VALUES(?,?)").bind(`commands-v2:100:${locale}`, JSON.stringify(`${locale || "ru"}:0`)).run();
+      await db.prepare("INSERT INTO settings VALUES(?,?)").bind(`commands-v2:100:${locale}`, JSON.stringify(`${locale || "ru"}:0:d`)).run();
     }
     for (const [index, date] of [today, tomorrow, addDays(today, 2)].entries()) {
       const schedule = await sampleSchedule("8Са", date);

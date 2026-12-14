@@ -1,7 +1,8 @@
 import { weekPage, weekRange } from "./week.js";
 import { publishedDayButtons } from "./timetable-table.js";
 import { releasePage } from "./releases.js";
-import { findGroups } from "./catalog.js";
+import { displayGroup, findGroups } from "./catalog.js";
+import { escapeHtml } from "../schedule/format.js";
 import { screenHash, readScreenState, richScreen, screenStateStatement } from './screen-state.js';
 import { hasLessonSummary, lessonDetailsChanges } from "./lesson-summary.js";
 import { discardHomeworkDraft, homeworkOnCard, homeworkScreen, readCardHomework, readHomework } from "./homework.js";
@@ -139,7 +140,10 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     const preview = !app && update.preview === true;
     const mainMenu = (hideSupport = false) => menu(user, widgetEnabled, brandedMenu, miniAppUrl, hideSupport);
     const groupPicker = (items, page = 0) => groupsKeyboard(items, user, page, brandedMenu, preview ? miniAppUrl : null);
-    const reply = (text, keyboard = mainMenu(), editId = update.messageId ?? null) => { if (!app) replies.push({ text, keyboard, editId }); };
+    // `after` replies wait for the timetable cards and the first pin.
+    const reply = (text, keyboard = mainMenu(), editId = update.messageId ?? null, after = false) => {
+      if (!app) replies.push({ text, keyboard, editId, ...(after && { after: true }) });
+    };
     const titled = (icon, text) => screenText(icon, text, brandedMenu);
     const settings = async () => {
       const state = user.has_homework ? await readHomework(store, user.user_id) : null;
@@ -248,12 +252,20 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         }
         user.screen = "menu";
         const previewWelcome = preview && !original.group_id;
-        reply(menuText(), mainMenu(previewWelcome));
+        initialCards = await initial(user.group_id);
+        // A new group: the picker becomes a short note, then the timetable and
+        // its pin arrive, and the menu comes last so it stays at the bottom.
+        const fresh = group.id !== original.group_id && initialCards.length > 0;
+        if (fresh) {
+          const label = escapeHtml(displayGroup(group.id));
+          reply(titled("group", user.language === "en" ? "<b>Group " + label + "</b>\n\nSending your timetable"
+            : "<b>Группа " + label + "</b>\n\nСейчас пришлю расписание"), { inline_keyboard: [] });
+        }
+        reply(menuText(), mainMenu(previewWelcome), fresh ? null : undefined, fresh);
         if (!user.support_seen) {
-          if (!previewWelcome) reply(titled("support", t(user).supportText), supportKeyboard(user, brandedMenu));
+          if (!previewWelcome) reply(titled("support", t(user).supportText), supportKeyboard(user, brandedMenu), fresh ? null : undefined, fresh);
           user.support_seen = 1;
         }
-        initialCards = await initial(user.group_id);
         if (!initialCards.length) reply(missingText(), mainMenu(previewWelcome));
         repeatedSelection = group.id === original.group_id;
       }
@@ -452,8 +464,9 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         supersedeNavigation[0] += " AND id<>?";
         supersedeNavigation.push(screenId);
       }
-      for (const [index, payload] of replies.entries()) jobs.push(job(user, "reply", payload.editId && !action.startsWith("hw:edit:") ? "screen" : `${row.update_id}:${index}`, {
-        priority: -2, replacePending: Boolean(payload.editId), ...(retryAt && { due: retryAt }),
+      for (const [index, { after, ...payload }] of replies.entries()) jobs.push(job(user, "reply", payload.editId && !action.startsWith("hw:edit:") ? "screen" : `${row.update_id}:${index}`, {
+        // Cards are 0 and the first pin 1, so 2 lands below both.
+        priority: after ? 2 : -2, replacePending: Boolean(payload.editId), ...(retryAt && { due: retryAt }),
         payload: { ...payload, ...(replace && { editId: null }), ...(textOnly && { richHtml: null }),
           manual: true, ...(navigation != null && { navigation }),
           ...(action === "hw" || action.startsWith("hw:") ? { homework: true } : {}) },

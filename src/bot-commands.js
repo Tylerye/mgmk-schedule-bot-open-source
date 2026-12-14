@@ -13,10 +13,12 @@ export function privateCommands(language, hasApp) {
   return [
     { command: "start", description: en ? "Personal timetable" : "Личное расписание" },
     ...(hasApp ? [{ command: "app", description: en ? "App" : "Приложение" }] : []),
+    { command: "delete", description: en ? "Delete my data" : "Удалить мои данные" },
   ];
 }
 
-export const privateCommandsVersion = (language, hasApp) => `${language}:${Number(hasApp)}`;
+// The suffix changes with the list, so each chat menu is resent once on its next /start.
+export const privateCommandsVersion = (language, hasApp) => `${language}:${Number(hasApp)}:d`;
 
 export async function configureGroupCommands(client, chatId, adminUserId, curatorUserId = null) {
   if (!/^-\d+$/.test(String(chatId))) throw new Error("A negative group chat ID is required");
