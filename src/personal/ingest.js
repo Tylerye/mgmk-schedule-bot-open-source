@@ -1,3 +1,4 @@
+import { dailyTeacherIndex } from "./miniapp-directory.js";
 import { nightMarker } from "./night-publication.js";
 import { backgroundPolicy } from "../background-policy.js";
 import { mergeCatalog, groupKey } from "./catalog.js";
@@ -97,7 +98,7 @@ export async function finishDataset(store, id, now = Date.now(), resume = false)
   const dataset = await store.first("SELECT * FROM datasets WHERE id=?", id);
   if (!dataset) throw new Error("Unknown dataset");
   if (dataset.status === "ready") return false;
-  const rows = await store.all("SELECT group_id,hash FROM snapshots WHERE dataset_id=?", id);
+  const rows = await store.all("SELECT group_id,hash,payload FROM snapshots WHERE dataset_id=? ORDER BY group_id", id);
   const manifest = JSON.parse(dataset.manifest);
   if (rows.length !== dataset.expected_count || rows.some(r => manifest[r.group_id] !== r.hash)) throw new Error("Incomplete dataset; delivery prohibited");
   // Activation and creation of fanout cursors are one transaction. Generations
@@ -126,6 +127,10 @@ export async function finishDataset(store, id, now = Date.now(), resume = false)
       + "AND EXISTS(SELECT 1 FROM active_versions WHERE date=? AND dataset_id=?)",
       dataset.date, dataset.generation, dataset.date, id],
   ];
+  const index = dailyTeacherIndex(id, rows);
+  if (new TextEncoder().encode(index).length < 1500000)
+    statements.push(["INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM active_versions WHERE date=? AND dataset_id=?) "
+      + "ON CONFLICT(key) DO UPDATE SET value=excluded.value", "teacher-index:" + dataset.date, index, dataset.date, id]);
   if (dataset.source_id) statements.splice(3, 0, missingFanoutStatement(dataset, now));
   if (resume) statements.splice(dataset.source_id ? 5 : 4, 0, nightMarker(dataset, now));
   const results = await store.batch(statements);

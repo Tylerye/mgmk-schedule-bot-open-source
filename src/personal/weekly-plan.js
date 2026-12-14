@@ -1,3 +1,4 @@
+import { weeklyTeacherIndex } from "./miniapp-directory.js";
 import { groupKey, isGroupLabel } from "./catalog.js";
 import { InputError } from "../../cloudflare/request-json.js";
 
@@ -42,6 +43,8 @@ export async function activateWeeklyPlan(store, { effectiveFrom, fingerprint: ha
   const catalog = entries.map(([id, group]) => ({ id, label: group.label, displayName: group.label, sourceLabels: [], dates: [] }));
   statements.push(["INSERT OR IGNORE INTO catalog(id,payload) SELECT json_extract(value,'$.id'), value "
     + "FROM json_each(?) WHERE " + unchangedSinceCheck, JSON.stringify(catalog), previous]);
+  const index = weeklyTeacherIndex(manifest, entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  if (new TextEncoder().encode(index).length < 1500000) statements.push([upsert, "teacher-index:plan", index, previous]);
   statements.push([upsert, KEY, JSON.stringify(manifest), previous]);
   const results = await store.batch(statements);
   if (!results.at(-1)?.meta?.changes) {

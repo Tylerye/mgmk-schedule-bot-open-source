@@ -1,16 +1,10 @@
-import { addDays, dateInTimezone, timeInTimezone } from "../dates.js";
+import { addDays, dayKey, dateInTimezone, timeInTimezone } from "../dates.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { displayGroup, groupKey } from "./catalog.js";
 import { planEntryVariants } from "./subjects.js";
 import { plannedDay, weekRange } from "./week.js";
 
-// Mini App "Find": groups, teachers and rooms built on the fly from the
-// active snapshots and weekly plans. Read-only, no index table, 0 D1 writes.
-// Measured on the real 11.11/12.11 PDFs (42 groups): one day of all groups is
-// 1 SQL / 44 rows / ~120 KB, a week ~265 rows / ~730 KB. Teacher and room
-// queries prefilter payloads in D1 with instr() so the Worker parses only the
-// few matching snapshots; row reads stay those of a plain scan.
-
+// Teacher detail uses publication indexes. Lists and rooms still use snapshots.
 const ZONE = "Europe/Minsk";
 const MAX_ITEMS = 400;
 const LATIN = { A: "А", B: "В", C: "С", E: "Е", H: "Н", K: "К", M: "М", O: "О", P: "Р", T: "Т", X: "Х", Y: "У",
@@ -145,6 +139,40 @@ function matchingEvents(entries, match) {
     || a.room.localeCompare(b.room, "ru"));
 }
 
+// Bucket by surname, retaining the original initials. The final match still
+// handles short initials and namesakes exactly as in the snapshot reader.
+export function teacherBuckets(entries) {
+  const buckets = Object.create(null);
+  for (const event of matchingEvents(entries, () => true)) {
+    const name = parseTeacher(event.teacher)?.key.split("|")[0];
+    if (name) (buckets[name] ??= []).push(event);
+  }
+  return buckets;
+}
+
+export function dailyTeacherIndex(dataset, rows) {
+  const entries = rows.map(({ payload }) => {
+    const schedule = JSON.parse(payload);
+    return { schedule, label: displayGroup(schedule.displayGroup ?? schedule.group) };
+  });
+  return JSON.stringify({ dataset, teachers: teacherBuckets(entries) });
+}
+
+export function weeklyTeacherIndex(manifest, entries) {
+  const days = {};
+  // Keep the PDF reader's preliminary-day rule even on a day without a
+  // matching lesson. The old prefilter tests the entire weekly group.
+  const presence = entries.map(([, plan]) => [JSON.stringify(plan), Object.keys(plan.days)]);
+  for (let i = 0; i < 7; i++) {
+    const date = addDays(manifest.effectiveFrom, i);
+    days[dayKey(date)] = teacherBuckets(entries.flatMap(([, plan]) => {
+      const schedule = plannedDay({ ...plan, effectiveFrom: manifest.effectiveFrom }, date);
+      return schedule ? [{ schedule, label: displayGroup(plan.label) }] : [];
+    }));
+  }
+  return JSON.stringify({ fingerprint: manifest.fingerprint, days, presence });
+}
+
 function range(now, week) {
   const span = weekRange(now);
   return week ? span : { ...span, start: span.today, end: span.today };
@@ -195,16 +223,16 @@ function hash(text) {
   return (value >>> 0).toString(36) + ":" + text.length;
 }
 
-async function sourceVersion(store) {
-  const row = await store.first("SELECT (SELECT group_concat(date||'='||dataset_id||'@'||generation,',') FROM active_versions) published,"
-    + "(SELECT value FROM settings WHERE key='weekly:manifest') plans");
+async function sourceVersion(store, from, to) {
+  const row = await store.first("SELECT (SELECT group_concat(date||'='||dataset_id||'@'||generation,',') FROM active_versions WHERE date BETWEEN ? AND ?) published,"
+    + "(SELECT value FROM settings WHERE key='weekly:manifest') plans", from, to);
   return (row?.published ?? "") + "|" + hash(row?.plans ?? "");
 }
 
 async function sources(store, from, to, needle, planNeedle, options = {}) {
   const context = options.context ?? {};
-  context.version ??= await sourceVersion(store);
-  const key = JSON.stringify([context.version, from, to, needle, planNeedle, Boolean(options.allPlans)]);
+  context.version ??= await sourceVersion(store, from, to);
+  const key = JSON.stringify([context.version, from, to, needle, planNeedle, Boolean(options.allPlans), options.surname]);
   const at = Date.now(), hit = sourceCache.get(key);
   if (hit && at - hit.at < SOURCE_TTL_MS) {
     sourceCache.delete(key); sourceCache.set(key, hit);
@@ -227,11 +255,20 @@ async function sources(store, from, to, needle, planNeedle, options = {}) {
 
 // Published snapshots for the span (all groups or those containing needle)
 // plus, only when some day has no PDF yet, the weekly plans. Two SQL at most.
-async function readSources(store, from, to, needle, planNeedle, { allPlans = false } = {}) {
+async function readSources(store, from, to, needle, planNeedle, { allPlans = false, surname } = {}) {
   let size = 0;
-  const rows = await store.all("SELECT a.date,s.payload FROM active_versions a LEFT JOIN snapshots s "
-    + "ON s.dataset_id=a.dataset_id AND instr(s.payload,?)>0 WHERE a.date BETWEEN ? AND ? ORDER BY a.date",
-  needle, from, to);
+  const indexed = new Map();
+  const rows = surname ? await store.all("SELECT a.date,s.payload,json_extract(i.value,?) AS events,i.key AS indexed "
+    + "FROM active_versions a LEFT JOIN settings i ON i.key='teacher-index:'||a.date AND json_extract(i.value,'$.dataset')=a.dataset_id "
+    + "LEFT JOIN snapshots s ON s.dataset_id=CASE WHEN i.key IS NULL THEN a.dataset_id END AND instr(s.payload,?)>0 "
+    + "WHERE a.date BETWEEN ? AND ? ORDER BY a.date", '$.teachers."' + surname + '"', needle, from, to)
+    : await store.all("SELECT a.date,s.payload FROM active_versions a LEFT JOIN snapshots s "
+      + "ON s.dataset_id=a.dataset_id AND instr(s.payload,?)>0 WHERE a.date BETWEEN ? AND ? ORDER BY a.date",
+    needle, from, to);
+  for (const row of rows) if (row.indexed) {
+    indexed.set(row.date, JSON.parse(row.events ?? "[]"));
+    size += row.events?.length ?? 0;
+  }
   const published = new Set(rows.map(row => row.date));
   const byDate = new Map();
   for (const row of rows) if (row.payload) {
@@ -242,10 +279,24 @@ async function readSources(store, from, to, needle, planNeedle, { allPlans = fal
   const missing = dates(from, to).filter(date => !published.has(date));
   const plans = [];
   if (missing.length || allPlans) {
-    const rows = await store.all("SELECT m.value AS manifest,p.key,p.value FROM settings m LEFT JOIN settings p "
+    const rows = surname ? await store.all("SELECT m.value AS manifest,p.key,p.value,i.value AS teacherPlan FROM settings m "
+      + "LEFT JOIN settings i ON i.key='teacher-index:plan' AND json_extract(i.value,'$.fingerprint')=json_extract(m.value,'$.fingerprint') "
+      + "LEFT JOIN settings p ON p.key>CASE WHEN i.key IS NULL THEN 'weekly:' ELSE 'weekly;' END "
+      + "AND p.key<'weekly;' AND p.key<>'weekly:manifest' AND instr(p.value,?)>0 WHERE m.key='weekly:manifest'", planNeedle)
+      : await store.all("SELECT m.value AS manifest,p.key,p.value FROM settings m LEFT JOIN settings p "
       + "ON p.key>'weekly:' AND p.key<'weekly;' AND p.key<>'weekly:manifest' AND instr(p.value,?)>0 "
       + "WHERE m.key='weekly:manifest'", planNeedle);
     const manifest = rows[0] ? JSON.parse(rows[0].manifest) : null;
+    if (rows[0]?.teacherPlan) {
+      const plan = JSON.parse(rows[0].teacherPlan);
+      const visible = new Set(plan.presence.flatMap(([raw, days]) => raw.includes(planNeedle) ? days : []));
+      for (const date of missing) if (date >= manifest.effectiveFrom && visible.has(dayKey(date))) {
+        const events = plan.days[dayKey(date)]?.[surname] ?? [];
+        indexed.set(date, events);
+        size += JSON.stringify(events).length;
+        byDate.set(date, [{ plan: true }]);
+      }
+    }
     const groups = new Set(manifest?.groups ?? []);
     for (const row of rows) if (row.key && groups.has(row.key.slice(7))) {
       size += row.value.length;
@@ -259,7 +310,7 @@ async function readSources(store, from, to, needle, planNeedle, { allPlans = fal
       }
     }
   }
-  return { value: { published, byDate, plans }, size: size * BYTES_PER_CHAR + 1024 };
+  return { value: { published, byDate, plans, indexed }, size: size * BYTES_PER_CHAR + 1024 };
 }
 
 // Teacher and room of every lesson in the weekly plans, whatever the day.
@@ -372,10 +423,13 @@ async function view(store, userId, query, now, context) {
     if (!key || !/^[^|]+\|[^|]*$/u.test(key)) return { ...base, status: "not-found", label: id, days: [] };
     const [surname, initials] = key.split("|");
     const needle = surnameNeedle(surname);
-    const { published, byDate } = await sources(store, span.start, span.end, needle, needle, { context });
+    const { published, byDate, indexed } = await sources(store, span.start, span.end, needle, needle,
+      { context, surname: /^[\p{L}'’-]+$/u.test(surname) ? surname : undefined });
     const days = dates(span.start, span.end).map(date => {
       const entries = byDate.get(date) ?? [];
-      return { ...dayShell(date, entries, published), events: matchingEvents(entries, variant => teacherMatches(variant.teacher, key)) };
+      return { ...dayShell(date, entries, published), events: indexed.has(date)
+        ? indexed.get(date).filter(event => teacherMatches(event.teacher, key))
+        : matchingEvents(entries, variant => teacherMatches(variant.teacher, key)) };
     });
     const seen = days.flatMap(day => day.events.map(event => event.teacher));
     const index = teacherIndex(seen);
