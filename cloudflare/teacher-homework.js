@@ -4,7 +4,7 @@ import { displayGroup, groupKey, isGroupLabel } from "../src/personal/catalog.js
 import { InputError } from "./request-json.js";
 import { teacherApplication } from "./teacher-apply.js";
 
-import { batchStatement } from "./teacher-batch.js";
+import { batchStatement, editStatement } from "./teacher-batch.js";
 
 const day = now => dateInTimezone(now, "Europe/Minsk");
 // Older 8-Сба student records and the current 8Са PDF share one feed.
@@ -200,7 +200,7 @@ async function findItem(db, prefix, id) {
   return { item, key, row };
 }
 
-async function change(db, prefix, input, today, getLessons, userId, teacher) {
+async function change(db, prefix, input, today, getLessons, userId, teacher, now, onChanged) {
   const { id } = input;
   const { item, key, row } = await findItem(db, prefix, id);
   if (input.op === "edit") {
@@ -212,15 +212,18 @@ async function change(db, prefix, input, today, getLessons, userId, teacher) {
     // correction or account revocation cannot leave a second group key.
     const old = groupRow(item);
     const move = item.date !== updated.date;
-    const [changed, list] = await db.batch([
+    const notify = move || item.text !== updated.text;
+    const [changed, ...rest] = await db.batch([
       db.prepare("UPDATE teacher_settings SET " + (move ? "key=CASE WHEN key=? THEN ? ELSE key END," : "") + "value=? "
         + "WHERE key IN (?,?) AND (SELECT count(*) FROM teacher_settings WHERE key IN (?,?) AND value=?)=2 "
         + "AND EXISTS(SELECT 1 FROM teacher_settings WHERE key=? AND json_extract(value,'$.status')='approved' AND json_extract(value,'$.key')=? AND json_extract(value,'$.curator') IS ?)")
         .bind(...(move ? [old, groupRow(updated)] : []), JSON.stringify(updated), old, key, old, key, row.value, "apply:" + userId, teacher.key, teacher.curator ?? null),
+      ...(notify ? [editStatement(db, userId, canonical(item.group), updated, now.getTime())] : []),
       teacherList(db, prefix),
     ]);
     if (!changed.meta.changes) throw new InputError(409, "changed");
-    return { ok: true, item: updated, items: rows(list) };
+    if (notify) onChanged?.(updated, canonical(item.group));
+    return { ok: true, item: updated, items: rows(rest.at(-1)) };
   }
   // Same-day removal erases the content but keeps a quota marker. Older
   // entries no longer count against today's limit and can be deleted outright.
@@ -243,7 +246,7 @@ export async function studentAssignments(db, { userId, group }) {
   return groupHomework(db, group);
 }
 
-export async function teacherHomework(db, userId, input, personal, previewUsername, now = new Date(), origin, onCreated) {
+export async function teacherHomework(db, userId, input, personal, previewUsername, now = new Date(), origin, onCreated, onChanged) {
   const teacher = await teacherApplication(db, userId);
   if (teacher?.status !== "approved" || !teacher.key || !teacher.label
     || (teacher.userId != null && teacher.userId !== userId)) throw new InputError(403, "teacher");
@@ -257,6 +260,6 @@ export async function teacherHomework(db, userId, input, personal, previewUserna
     return { ok: true, item, items: rows(await teacherList(db, prefix).all()) };
   }
   if (input.op === "add") return add(db, prefix, userId, teacher, input, getLessons, now, onCreated);
-  if (input.op === "remove" || input.op === "edit") return change(db, prefix, input, day(now), getLessons, userId, teacher);
+  if (input.op === "remove" || input.op === "edit") return change(db, prefix, input, day(now), getLessons, userId, teacher, now, onChanged);
   throw new InputError(400, "op");
 }

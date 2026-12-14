@@ -74,13 +74,13 @@ export async function readTeacherItems(env, user) {
   return (await response.json()).items;
 }
 
-export function assignmentText(item, en, branded, mergedIndex = -1) {
+export function assignmentText(item, en, branded, mergedIndex = -1, edited = false) {
   const date = new Date(item.date + "T12:00:00Z");
   const weekday = (en ? "Sun Mon Tue Wed Thu Fri Sat" : "вс пн вт ср чт пт сб").split(" ")[date.getUTCDay()];
   const month = (en ? "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
     : "января февраля марта апреля мая июня июля августа сентября октября ноября декабря").split(" ")[date.getUTCMonth()];
   const subject = escapeHtml(subjectLabel(item.subject));
-  const title = themeIcon("homework", branded) + " <b>" + (en ? "New homework" : "Новое ДЗ");
+  const title = themeIcon("homework", branded) + " <b>" + (edited ? (en ? "Homework updated" : "ДЗ изменено") : en ? "New homework" : "Новое ДЗ");
   const heading = mergedIndex < 0 ? title + ": " + subject + "</b>"
     : (mergedIndex === 0 ? title + "</b>\n" : "") + "<b>" + subject + "</b>";
   const due = (en ? "Due: " : "Срок: ") + weekday + ", " + date.getUTCDate() + " " + month;

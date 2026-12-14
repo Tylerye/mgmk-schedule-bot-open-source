@@ -255,6 +255,20 @@ test("D1 teacher batch delivery to 30 students with open access", async t => {
   assert.equal(job.recipients.filter(r => r.status === "skip").length, 1);
   assert.equal(job.done, true);
   assert.equal(job.copies[changed.item.id], "sent");
+  // An edit after delivery notifies the group once, with the latest text.
+  sent.length = 0;
+  const copiesBefore = copies.length;
+  await call({ op: "edit", id: changed.item.id, date: item.date, text: "fixed" });
+  await call({ op: "edit", id: changed.item.id, date: item.date, text: "fixed twice" });
+  for (let tick = 0; tick < 4; tick++) { now += 61000; await run(); }
+  assert.deepEqual(sent.map(s => s.chat_id), ids.filter(id => id !== 111));
+  assert.ok(sent.every(s => /<b>ДЗ изменено: Математика<\/b>/u.test(s.text) && s.text.includes("fixed twice")));
+  assert.equal(sent[0].reply_markup.inline_keyboard[0][0].web_app.url, config.MINIAPP_URL);
+  assert.equal(copies.length, copiesBefore);
+  sent.length = 0;
+  await call({ op: "edit", id: changed.item.id, date: item.date, text: "fixed twice" });
+  now += 61000; await run();
+  assert.equal(sent.length, 0, "an unchanged save sends nothing");
   ambiguous = true;
   const before = copies.length;
   await add("uncertain");

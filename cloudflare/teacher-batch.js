@@ -16,6 +16,21 @@ export function batchStatement(db, author, groupKey, item, at) {
       JSON.stringify({ author, group: item.group, ids: [item.id], due: at, copies: { [item.id]: "unknown" } }));
 }
 
+// An edit gets one fixed job per assignment. While it is pending, later edits
+// add nothing: the dispatcher reads the current text before every send.
+// Nobody has the assignment yet while its first job has not started, so that
+// job alone delivers the new text.
+export function editStatement(db, author, groupKey, item, at) {
+  const prefix = "thwj:" + author + ":" + groupKey + ":";
+  return db.prepare("INSERT INTO teacher_settings(key,value) SELECT ?,? WHERE changes()>0 "
+    + "AND NOT EXISTS(SELECT 1 FROM teacher_settings WHERE key>=? AND key<? AND json_extract(value,'$.ids[0]')=? "
+    + "AND json_extract(value,'$.edited') IS NULL AND json_extract(value,'$.done') IS NULL "
+    + "AND json_extract(value,'$.recipients') IS NULL) "
+    + "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE json_extract(teacher_settings.value,'$.done')=1")
+    .bind(prefix + item.id + ":e", JSON.stringify({ author, group: item.group, ids: [item.id], due: at, edited: true }),
+      prefix, prefix + "\u{10ffff}", item.id);
+}
+
 const copyPath = id => '$.copies."' + id + '"';
 
 // The transaction records an ambiguous outcome before any network I/O.
@@ -58,13 +73,13 @@ async function live(env, job) {
   return { eligible, items, nextAt };
 }
 
-function message(env, user, items) {
+function message(env, user, items, edited = false) {
   const en = user.language === "en";
   const url = env.MINIAPP_URL || env.WORKER_PUBLIC_ORIGIN.replace(/\/$/u, "") + "/app/";
   const lines = [];
   let size = 0;
   for (const item of items) {
-    const line = assignmentText(item, en, true, items.length > 1 ? lines.length : -1);
+    const line = assignmentText(item, en, true, items.length > 1 ? lines.length : -1, edited);
     const length = line.replace(/&(?:amp|lt|gt|quot|#39);/gu, "_").length;
     if (size + length > 4000) {
       lines.push((en ? "More in the app · " : "Еще в приложении · ") + (items.length - lines.length));
@@ -140,7 +155,7 @@ export async function dispatchTeacherBatch(env, { clock = Date.now, wait = sleep
         if (slot > clock()) await wait(slot - clock());
         if (clock() >= start + 25000) break;
         next = clock() + 160;
-        const body = message(env, user, snapshot.items);
+        const body = message(env, user, snapshot.items, job.edited);
         try {
           await api.call("sendMessage", body);
           entry.status = "sent";

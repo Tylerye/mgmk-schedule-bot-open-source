@@ -264,7 +264,9 @@ async function handle(request, env, route, mark = () => {}, context) {
             .catch(() => console.warn("teacher_batch_deferred")));
           context?.waitUntil?.(authorCopy(env, id, item, groupKey, preferences)
             .catch(() => console.warn("teacher_copy_unknown")));
-        });
+        },
+        (item, groupKey) => context?.waitUntil?.(dispatchTeacherBatch(env, { target: { author: id, groupKey, id: item.id } })
+          .catch(() => console.warn("teacher_batch_deferred"))));
       return Response.json(result, { headers: jsonHeaders });
     } catch (error) {
       if (error instanceof InputError && error.status === 400 && ["lesson", "date", "text"].includes(error.message))
