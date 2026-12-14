@@ -15,7 +15,14 @@ function mark(id, group, done) {
 function send(id, group, done, onFail) {
   void act({ action: (done ? "hw:done:" : "hw:reopen:") + id }, null, { background: true, undo: () => { onFail?.(); mark(id, group, !done); } });
 }
+const uploading = item => item && !item.fromTeacher && state.upload?.item === item.id;
+function taskButton(item, el) {
+  locked(el);
+  if (uploading(item)) el.disabled = true;
+  return el;
+}
 function toggle(item, after) {
+  if (uploading(item)) return;
   const group = state.data.group.id, finishing = !item.done, id = item.id;
   mark(id, group, finishing);
   haptic("success");
@@ -32,7 +39,7 @@ function toggle(item, after) {
 function TaskRow(item) {
   const row = make("div", null, "task-row");
   if (state.data.settings) {
-    const check = locked(button(null, "check" + (item.done ? " on" : ""), () => toggle(item)));
+    const check = taskButton(item, button(null, "check" + (item.done ? " on" : ""), () => toggle(item)));
     check.append(icon("check"));
     check.setAttribute("aria-label", words()[item.done ? "reopenTask" : "markDone"] + " · " + item.subject);
     row.append(check);
@@ -40,6 +47,7 @@ function TaskRow(item) {
   const link = button(null, "task-open", () => openTask(item.id)), main = make("span", null, "task-main");
   main.append(make("b", item.subject), make("small", item.text));
   if (item.uncertainDate) main.append(make("small", state.data.lang === "en" ? "Check date in PDF" : "Сверь дату с PDF"));
+  if (uploading(item)) main.append(make("small", words().uploading(state.upload.index, state.upload.total)));
   link.append(main);
   row.append(link);
   if (item.media?.length) {
@@ -107,8 +115,8 @@ export function openTask(id) {
       Card(make("p", item.text, "task-text")));
     if (!state.data.settings) return;
     const actions = make("div", null, "actions");
-    actions.append(locked(button(w.edit, "primary", () => editTask(id))), locked(button(item.done ? w.reopenTask : w.markDone, "secondary", () => toggle(item, back))),
-      locked(button(w.remove, "danger", async () => { if (await confirmAction(w.sure, w.remove)) await act({ action: "hw:remove:" + item.id }, back); })));
+    actions.append(locked(button(w.edit, "primary", () => editTask(id))), taskButton(item, button(item.done ? w.reopenTask : w.markDone, "secondary", () => toggle(item, back))),
+      taskButton(item, button(w.remove, "danger", async () => { if (await confirmAction(w.sure, w.remove)) await act({ action: "hw:remove:" + item.id }, back); })));
     const media = attachments(item);
     parent.append(actions);
     if (media) parent.append(media);
@@ -192,7 +200,7 @@ export function editTask(id) {
     // was lost after the server applied it, "Save" again is recognised as a
     // repeat instead of a second task or a second removal.
     const once = step => {
-      const key = JSON.stringify([step.action, step.text, step.subject, step.date]);
+      const key = JSON.stringify([step.action, step.text, step.subject, step.date, step.drop]);
       if (!draft.ids.has(key)) draft.ids.set(key, requestId());
       return { ...step, requestId: draft.ids.get(key) };
     };
@@ -201,11 +209,8 @@ export function editTask(id) {
       if ([...draft.drop.values()].some(key => !key)) return refreshAttachmentConflict(clearRemovalMarks);
       if (value !== current.text) steps.push(once({ action:"hw:set", id:item.id, text:value }));
       if (draft.date && draft.date !== current.date) steps.push(once({ action:"hw:move:" + item.id + ":" + draft.date }));
-      // The server renumbers attachments after each removal. Going from the end
-      // keeps the lower marks valid, and a confirmed removal leaves the draft,
-      // so a retry never reuses a number that now points at a kept file.
-      for (const [index, key] of [...draft.drop].sort(([a],[b]) => b - a))
-        steps.push({ ...once({ action:"hw:dropmedia:" + item.id + ":" + index + ":" + key }), applied: () => { draft.drop.delete(index); } });
+      if (draft.drop.size) steps.push({ ...once({ action:"hw:dropmedia:" + item.id, drop:[...draft.drop] }),
+        applied: () => draft.drop.clear() });
     }
     await actSeries(steps, async () => {
       const saved = item ? findTask(id) : state.data.homework.find(t => !before.has(t.id));
@@ -228,6 +233,10 @@ export function editTask(id) {
 function draftMedia(item, draft, repaint) {
   const w = words(), box = make("section", null, "media"), grid = make("div", null, "thumbs");
   box.append(make("h2", w.attachments));
+  if (uploading(item)) {
+    box.append(make("p", w.uploading(state.upload.index, state.upload.total), "upload-note"));
+    return box;
+  }
   const change = fn => () => { fn(); dirty(); repaint(); };
   const fileRow = (name, remove) => {
     const row = make("div", null, "file"), drop = button(null, "file-x", remove);

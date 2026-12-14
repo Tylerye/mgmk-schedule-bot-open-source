@@ -74,16 +74,17 @@ function fadeNote() {
     render();
   }, 6000) };
 }
-export function render() {
+export function render(uploadOnly) {
   document.documentElement.lang = state.lang;
   fadeNote();
   const policy = legalWords(state.lang);
   status.textContent = state.flash || (notice === "deleted" || notice === "deleting" ? policy[notice] : words()[notice]) || "";
   status.hidden = !status.textContent;
-  progress.hidden = !(state.pending || foreground || syncing);
+  progress.hidden = !(state.pending || state.upload || foreground || syncing);
   const all = renderedData !== state.data;
   const changed = all || renderedPending !== state.pending || renderedFlash !== state.flash;
-  showShell(Boolean(state.data), {all, sheet:changed, paint:changed});
+  showShell(Boolean(state.data), {all:all || uploadOnly === true, sheet:changed && uploadOnly !== true, paint:changed || uploadOnly === true});
+  if (state.data || notice !== "loading" || policyOnly) document.documentElement.setAttribute("data-painted", "1");
   if (homeworkAfterRender) {
     const date = homeworkAfterRender;
     homeworkAfterRender = null;
@@ -329,7 +330,7 @@ function applyBootstrap(result) {
 }
 let bootDate, minute, timer, dateRefreshPending = false, paintedDate = today();
 async function refresh(quiet = false, rollover = false) {
-  if (policyOnly || consent || notice === "deleted" || notice === "deleting" || refreshing || state.pending || syncing) return;
+  if (policyOnly || consent || notice === "deleted" || notice === "deleting" || refreshing || state.pending || state.upload || syncing) return;
   if (!initData || !validAge()) {
     state.data = null; notice = initData ? "reopen" : "test"; render(); return;
   }
@@ -345,14 +346,14 @@ async function refresh(quiet = false, rollover = false) {
       timing("html", 0, html);
       timing("js", html, jsStart);
     }
-    if (state.data !== before || state.pending || syncing || (quiet && (hasOverlay() || document.activeElement?.matches("textarea,input")))) return;
+    if (state.data !== before || state.pending || state.upload || syncing || (quiet && (hasOverlay() || document.activeElement?.matches("textarea,input")))) return;
     const received = performance.now();
     applyBootstrap(result);
     bootDate = /^\d{4}-\d{2}-\d{2}T/u.test(result.now ?? "") ? result.now.slice(0,10) : requestedDate;
     dateRefreshPending = today() !== bootDate;
     if (launch) requestAnimationFrame(() => timing("render", received));
   } catch (error) {
-    if (state.data !== before || state.pending || syncing) return;
+    if (state.data !== before || state.pending || state.upload || syncing) return;
     if ([403,404].includes(error.status)) { state.data = null; discardCache(); notice = "test"; }
     else if (!quiet) notice = error.status === 429 ? "busy" : "offline";
     else return;
@@ -365,7 +366,7 @@ async function refresh(quiet = false, rollover = false) {
 }
 
 startNav({ schedule, study, find, profile });
-// The modules ran: boot-guard.js stays quiet from here on.
+// The modules ran. The guard still waits for the first screen.
 document.documentElement.dataset.started = "1";
 if (policyOnly) {
   state.lang = page.get("lang") === "en" ? "en" : "ru";

@@ -469,6 +469,16 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   const entries = Array.from({ length: 10 }, (_, i) => ({ t: "p", id: "image_" + i, u: "key_" + i, s: "private_thumb" }));
   await reset({ items: [{ ...seed, media: entries }] });
   const keys = (await ok(await api("bootstrap?v=1", {}))).homework[0].media.map(({ index, key }) => ({ index, key }));
+  const drop = keys.slice(0, 4).map(({index, key}) => [index, key]);
+  const batch = "hw:dropmedia:11";
+  assert.equal((await action(batch, {drop:[drop[0], drop[0]]})).status, 400);
+  assert.equal((await action(batch, {drop:[...drop.slice(0, 3), [3, keys[4].key]]})).status, 409);
+  assert.equal((await ok(await api("bootstrap?v=1", {}))).homework[0].media.length, 10);
+  const reduced = await ok(await action(batch, {drop}, "request_drop_batch"));
+  assert.deepEqual(reduced.homework[0].media.map(f => f.key), keys.slice(4).map(f => f.key));
+  await ok(await action(batch, {drop}, "request_drop_batch"));
+  assert.equal((await ok(await api("bootstrap?v=1", {}))).homework[0].media.length, 6);
+  await reset({ items: [{ ...seed, media: entries }] });
   const beforeThumbs = await meters(personal);
   const album = await thumbs(keys);
   assert.equal((await album.arrayBuffer()).byteLength, 80);

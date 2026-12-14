@@ -32,7 +32,7 @@ function app() {
     startNav({ study: function study() {}, profile: function profile() {} });
     showShell(true);
     ({ push, back, switchTab, invalidateRoot, overlay, hasOverlay, Sheet, dirty, redraw, showShell,
-       current: () => top().draw.name, screen: () => top().el })
+       dragTo: i => { position(i); under(i); }, position: () => at, current: () => top().draw.name, screen: () => top().el })
   `, {
     document, state, window: { addEventListener() {} }, innerWidth: 420, innerHeight: 580,
     webApp: { BackButton: { onClick(fn) { telegram.back = fn; }, show() {}, hide() {} } },
@@ -103,7 +103,26 @@ test("photo overlay closes first and neither it nor its prior forward path reope
   assert.equal(a.current(), "day");
 });
 
-test("dirty sheet respects pending uploads and discard confirmation without popping its screen", async () => {
+test("a refused switch restores the glider and an album allows sheets and tabs", () => {
+  const a = app();
+  a.state.pending = {};
+  a.dragTo(0.7);
+  a.switchTab("profile");
+  assert.equal(a.position(), 0);
+  assert.equal(a.current(), "study");
+  a.state.pending = null;
+  a.state.upload = { item: 7, index: 3, total: 15 };
+  a.Sheet("edit", () => {});
+  a.dragTo(0.9);
+  a.switchTab("profile");
+  assert.equal(a.position(), 0);
+  a.mouse(3);
+  assert.equal(a.hasOverlay(), false);
+  a.switchTab("profile");
+  assert.equal(a.current(), "profile");
+});
+
+test("dirty sheet respects pending actions and discard confirmation without popping its screen", async () => {
   const a = app();
   a.push(day); a.push(task); a.back();
   a.Sheet("edit", () => {}); a.dirty();

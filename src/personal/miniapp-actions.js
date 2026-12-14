@@ -1,5 +1,5 @@
 import { homeworkTextLimit } from "./update.js";
-import { homeworkMediaLimits, validHomeworkMedia } from "./homework-media.js";
+import { attachmentKeyValid, homeworkMediaLimits, validHomeworkMedia } from "./homework-media.js";
 
 export const itemIdValid = id => (typeof id === "string" || typeof id === "number")
   && /^[1-9]\d{0,15}$/u.test(String(id)) && Number.isSafeInteger(Number(id));
@@ -13,6 +13,14 @@ export function appAction(body, allowMedia = false) {
     if (typeof body.subject !== "string" || !body.subject.length || body.subject.length > 180
       || !(body.date === null || typeof body.date === "string" && date.test(body.date))) return null;
     return { action, subject: body.subject, date: body.date, text: body.text.trim() };
+  }
+  if (action.startsWith("hw:dropmedia:") && itemIdValid(action.slice("hw:dropmedia:".length))) {
+    const { drop } = body;
+    if (!Array.isArray(drop) || !drop.length || drop.length > 20 ||
+        !drop.every(pair => Array.isArray(pair) && pair.length === 2 && Number.isInteger(pair[0])
+          && pair[0] >= 0 && pair[0] < 20 && attachmentKeyValid(pair[1])) ||
+        new Set(drop.map(pair => pair[0])).size !== drop.length) return null;
+    return { action, drop };
   }
   if (action === "hw:media" && allowMedia && itemIdValid(body.id) && validHomeworkMedia({ media: body.media, caption: "" }))
     return { action, id: Number(body.id), media: body.media };

@@ -51,8 +51,26 @@ function harness(replies) {
     await uploadAll({ id: 7 }, Array(3).fill({ file, kind: "d" }));
     return context.state.flash;
   };
-  return { album, urls, accepted, run: () => sendFile({ id: 7 }, file, () => { waiting++; }), calls, waits, timeouts, waiting: () => waiting };
+  return { context, album, urls, accepted, run: () => sendFile({ id: 7 }, file, () => { waiting++; }), calls, waits, timeouts, waiting: () => waiting };
 }
+
+test("album requests keep navigation unlocked and follow durable preparation", async () => {
+  const run = harness(Array(3).fill({ status: "ready" }));
+  const saved = new Set(), observed = [];
+  run.context.saveFiles = entries => {
+    for (const entry of entries) if (!entry.raw) saved.add(entry.id);
+    return true;
+  };
+  const fetch = run.context.fetch;
+  run.context.fetch = (url, opts) => {
+    const { pending, upload } = run.context.state;
+    observed.push([!!pending, upload.item, upload.index, saved.has(opts.body.get("requestId"))]);
+    return fetch(url, opts);
+  };
+  await run.album();
+  assert.deepEqual(observed, [1, 2, 3].map(i => [false, 7, i, true]));
+  assert.equal(run.context.state.upload, null);
+});
 
 test("an album merges only media until the last reply or a single error sync", async () => {
   const patch = { status: "media", item: { id: 7, media: [{ type: "file", index: 0 }] } };

@@ -22,7 +22,7 @@ const previewStarts = [];
 const previewsPerMinute = 8;
 async function previewSlot(isQueued) {
   while (isQueued()) {
-    if (typeof state !== "undefined" && state.pending?.total) { await new Promise(resolve => setTimeout(resolve, 250)); continue; }
+    if (typeof state !== "undefined" && state.upload?.total) { await new Promise(resolve => setTimeout(resolve, 250)); continue; }
     const now = Date.now();
     while (previewStarts.length && now - previewStarts[0] >= 60000) previewStarts.shift();
     const wait = Math.max(quietUntil - now, previewStarts.length >= previewsPerMinute ? previewStarts[0] + 60000 - now : 0);
@@ -230,7 +230,7 @@ export function attachments(item) {
   const box = make("section", null, "media");
   box.append(make("h2", words().attachments));
   showFailures(item, box);
-  const uploading = state.pending?.total && state.pending.item === item.id ? state.pending : null;
+  const uploading = state.upload?.total && state.upload.item === item.id ? state.upload : null;
   if (uploading) box.append(make("p", words().uploading(uploading.index, uploading.total)
     + (uploading.retrying ? " · " + words().uploadRetry : ""), "upload-note"));
   const grid = make("div", null, "thumbs");
@@ -274,6 +274,7 @@ export function attachments(item) {
 }
 
 function dropMedia(item, file) {
+  if (state.upload?.item === item.id) return;
   if (!file.key) return refreshAttachmentConflict();
   return act({ action: "hw:dropmedia:" + item.id + ":" + file.index + ":" + file.key }, null, { badRequest: words().dropSoon });
 }
@@ -417,7 +418,14 @@ let restored = false;
 export async function recoverAlbums() {
   if (restored || state.pending || !state.data?.group?.id) return;
   restored = true;
-  const files = await drafts();
+  const records = await drafts();
+  const files = records.filter(e => !e.names);
+  let partial = false;
+  for (const record of records) {
+    if (!record.names || record.group !== state.data?.group?.id) continue;
+    partial ||= record.saved < record.total && !!findTask(record.task);
+    await removeFile(record.id);
+  }
   for (const id of new Set(files.map(e => e.task))) {
     const item = findTask(id);
     const entries = files.filter(e => e.task === id && e.group === state.data?.group?.id);
@@ -430,7 +438,9 @@ export async function recoverAlbums() {
     if (state.pending) { restored = false; return; }
     if (queue.length) await uploadAll(item, queue);
   }
-  if (files.length) render();
+  if (partial) state.flash = state.lang === "en" ? "Some photos could not be saved. Add them again."
+    : "Часть фото не успела сохраниться, добавь их еще раз";
+  if (partial || files.length) render(true);
 }
 
 async function sendFile(item, file, waiting, compact, entry = { id: requestId() }) {
@@ -471,19 +481,28 @@ function showFailures(item, box) {
     const label = uncertain ? words().uploadUncertain : en ? "Not sent" : "Не отправлено";
     const row = make("p", entry.file.name + " · " + label + " ", "upload-note");
     if (!uncertain) row.append(button(en ? "Retry" : "Повторить", "", () => {
-      if (!state.pending) void uploadAll(item, [{ ...entry, phase: "sending" }]);
+      if (!state.pending && state.upload?.item !== item.id) void uploadAll(item, [{ ...entry, phase: "sending" }]);
     }));
     row.append(button(en ? "Dismiss" : "Убрать", "", () => {
       failures.delete(entry.id);
       void removeFile(entry.id);
-      render();
+      render(true);
     }));
     box.append(row);
   }
 }
 
-export async function uploadAll(item, entries) {
-  if (state.pending) return;
+let uploads = Promise.resolve();
+export function uploadAll(item, entries) {
+  const group = state.data?.group?.id;
+  const running = uploads.then(() => {
+    if (state.data?.group?.id === group) return runUpload(item, entries);
+  });
+  uploads = running.catch(() => {});
+  return running;
+}
+async function runUpload(item, entries) {
+  if (!state.data) return;
   const limits = state.data.mediaLimits ?? { p: 15, d: 5 };
   const used = { p: photosOf(item).length, d: (item.media ?? []).length - photosOf(item).length };
   const room = { p: limits.p - used.p, d: limits.d - used.d };
@@ -494,34 +513,63 @@ export async function uploadAll(item, entries) {
   const previews = queue.map(entry => entry.kind === "p" ? URL.createObjectURL(entry.file) : null);
   let sent = 0, uncertain = false;
   state.flash = null;
-  state.pending = { index: 1, total: queue.length, item: item.id, previews };
+  state.upload = { index: 1, total: queue.length, item: item.id, previews };
   try {
-    render();
+    render(true);
     await settled();
-    if (!entries[0].id) {
-      // Persist the whole album atomically before the first network request.
-      for (let i = 0; i < queue.length; i += 3) await Promise.all(queue.slice(i, i + 3).map(async entry => {
-        if (entry.kind === "p") entry.file = await compress(entry.file);
-      }));
-      if (!await saveFiles(queue)) {
-        state.flash = state.lang === "en" ? "Keep the app open until upload finishes" : "Не закрывай приложение до конца загрузки";
+    // Persist the manifest first. After #1 starts, back up the remaining
+    // originals in one transaction so a reload can resume compression too.
+    const manifest = entries[0].id ? null : { id: "album-" + queue[0].id, created,
+      task: item.id, group: queue[0].group, names: queue.map(e => e.file.name), total: queue.length, saved: 0 };
+    const persist = async files => {
+      if (await saveFiles(files)) return true;
+      state.flash = state.lang === "en" ? "Keep the app open until upload finishes" : "Не закрывай приложение до конца загрузки";
+      return false;
+    };
+    if (manifest) await persist([manifest]);
+    let backed = false;
+    const prepare = async index => {
+      const entry = queue[index];
+      if (!manifest && !entry.raw) return;
+      if (index === 1 && manifest) {
+        backed = await persist(queue.slice(1).map(e => ({ ...e, raw: true })));
+        if (backed && manifest.saved === 1) await removeFile(manifest.id);
       }
-    }
+      if (entry.kind === "p") entry.file = await compress(entry.file);
+      delete entry.raw;
+      if (!manifest || backed) await persist([entry]);
+      else {
+        const saved = manifest.saved === index ? index + 1 : manifest.saved;
+        if (await persist([entry, { ...manifest, saved }])) manifest.saved = saved;
+        if (manifest.saved === queue.length) await removeFile(manifest.id);
+      }
+    };
+    // Sequential decoding bounds memory. Only the network overlaps it.
+    const ready = [prepare(0)];
     for (const [index, entry] of queue.entries()) {
-      state.pending = { index: index + 1, total: queue.length, item: item.id, previews };
-      render();
+      await ready[index];
+      if (state.data?.group?.id !== entry.group) throw new Error("group changed");
+      const before = state.data;
+      state.upload = { index: index + 1, total: queue.length, item: item.id, previews };
+      render(true);
       const { file } = entry;
       const known = new Set((findTask(item.id)?.media ?? []).map(entry => entry.key));
       let result;
       try {
+        while (ready.length < queue.length && ready.length <= index + 3) {
+          const next = ready.length;
+          ready.push(ready[next - 1].then(() => prepare(next)));
+        }
         if (file.size > (entry.kind === "p" ? 10 : 20) * 1024 * 1024) throw Object.assign(new Error("size"), { status: 413 });
         result = await sendFile(item, file, () => {
-          state.pending = { ...state.pending, retrying: true };
-          render();
+          state.upload = { ...state.upload, retrying: true };
+          render(true);
         }, index + 1 < queue.length, entry);
       } catch (error) {
         const unknown = error.reason === "upload_uncertain" || (error.status === 502 && error.reason !== "upload_rejected");
         if (!unknown && ![400, 413, 502].includes(error.status) && !retryUpload(error)) {
+          await ready[ready.length - 1];
+          for (let i = ready.length; i < queue.length; i++) await prepare(i);
           for (const rest of queue.slice(index)) {
             rest.phase = "failed";
             failures.set(rest.id, rest);
@@ -534,6 +582,11 @@ export async function uploadAll(item, entries) {
         failures.set(entry.id, entry);
         await saveFiles([entry]);
         continue;
+      }
+      await settled();
+      if (state.data?.group?.id !== entry.group) throw new Error("group changed");
+      if (result.status === "ready" && state.data !== before) {
+        result = { status: "media", item: result.homework.find(task => task.id === item.id) };
       }
       if (result.status === "media") {
         if (result.item.id !== item.id || !state.data.homework.some(task => task.id === item.id)) throw new Error("stale");
@@ -549,6 +602,7 @@ export async function uploadAll(item, entries) {
       state.flash = words().uploadPartial(sent, queue.length) + (uncertain ? words().uploadUncertain : words().failed);
       await syncAttachments(null, true);
     } else {
+      if (manifest) await removeFile(manifest.id);
       haptic("success");
       state.flash = entries.length > queue.length ? words().cut(queue.length) : null;
     }
@@ -558,12 +612,11 @@ export async function uploadAll(item, entries) {
       : error?.reason === "attachment_limit" ? text.limit : text.failed;
     fail(error, { conflict });
     if (sent) state.flash = text.uploadPartial(sent, queue.length) + state.flash;
-    state.pending = { action: true };
-    render();
+    render(true);
     await syncAttachments(null, true);
   } finally {
-    state.pending = null;
-    render();
+    state.upload = null;
+    render(true);
     for (const url of previews) if (url) URL.revokeObjectURL(url);
   }
 }
@@ -615,7 +668,7 @@ function openViewer(id, start) {
       })
       .catch(error => { if (position === next) count.textContent = error?.status === 429 ? words().busy : words().photoFailed; });
   }
-  bottom.append(button(words().remove, "danger", async () => {
+  if (state.upload?.item !== item.id) bottom.append(button(words().remove, "danger", async () => {
     const file = files[position];
     if (await confirmAction(words().sureOne,words().remove) && layer.isConnected) { close(); await dropMedia(item, file); }
   }));

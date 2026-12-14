@@ -34,11 +34,25 @@
       return true;
     } catch (ignore) { return false; }
   };
-  function show(slow) {
-    if (shown || reloading || started()) return;
+  function painted() { return document.documentElement.getAttribute("data-painted") === "1"; }
+  // Release Telegram's native splash even when the deferred SDK is still loading.
+  setTimeout(function () {
+    if (started()) return;
+    var event = "web_app_ready", message = JSON.stringify({ eventType: event, eventData: "" });
+    try {
+      if (window.TelegramWebviewProxy) window.TelegramWebviewProxy.postEvent(event, JSON.stringify(""));
+      else if (window.external && window.external.notify) window.external.notify(message);
+      else if (window.parent && window.parent !== window) window.parent.postMessage(message, "*");
+    } catch (e) { /* A regular SDK launch can still succeed. */ }
+  }, 3000);
+  window.retryBoot = function () { show(true, true); };
+  function show(slow, force) {
+    if (shown || reloading || (!force && painted())) return;
     var status = document.getElementById("status");
     if (!status) return;
     shown = true;
+    status.hidden = false;
+    if (force) document.documentElement.removeAttribute("data-painted");
     var en = /^en/i.test(navigator.language || "");
     var chrome = /Chrome\/(\d+)/.exec(navigator.userAgent);
     var version = chrome ? (en ? " Your WebView: " : " Сейчас WebView ") + chrome[1] : "";
@@ -62,7 +76,8 @@
     } else setTimeout(function () { show(false); }, 0);
   }, true);
   window.addEventListener("unhandledrejection", function () { setTimeout(function () { show(false); }, 0); });
-  setTimeout(function () { show(true); }, 20000);
+  setTimeout(function () { if (!started()) show(true); }, 12000);
+  setTimeout(function () { if (!painted()) show(true); }, 15000);
 })();
 
 // Overlap the signed request with the deferred SDK. Never use URL data to

@@ -281,7 +281,7 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
   const draft = state.draft?.until > now.getTime() && state.draft?.group === user.group_id ? state.draft : null;
   const entry = items.find(item => String(item.id) === String(update.id ?? arg));
   if (app && !toggleAfterLesson && action !== "add" && (!entry || entry.group !== user.group_id))
-    return action === "dropmedia" && attachmentKey ? { conflict: true } : { invalid: true };
+    return action === "dropmedia" && (attachmentKey || update.drop) ? { conflict: true } : { invalid: true };
   const persist = async nextDraft => {
     const normalized = await normalize({ ...state, draft: nextDraft });
     statements.push(["INSERT INTO settings(key,value) VALUES(?,?) "
@@ -530,15 +530,17 @@ export async function homeworkScreen(store, user, update, now, branded, statemen
     entry.text ? [[itemButton(tr("Да, удалить вложения", "Yes, remove attachments"), "hw:clearmedia:" + entry.id,
       { style: "danger", icon: "homework" })]] : []);
   const dropMedia = action === "dropmedia";
-  const index = dropMedia ? Number(value) : -1;
-  if (dropMedia && attachmentKey) {
+  const targets = dropMedia ? update.drop ?? [[Number(value), attachmentKey]] : [];
+  for (const [index, key] of targets) {
     const file = entry.media?.[index];
-    if (!file || await homeworkAttachmentKey(file) !== attachmentKey) return { conflict: true };
+    if (key && (!file || await homeworkAttachmentKey(file) !== key)) return { conflict: true };
+    if (!file) return expired();
   }
   if ((action === "clearmedia" || dropMedia) && entry.media?.length) {
-    if (dropMedia && (!entry.media[index] || (entry.media.length === 1 && !entry.text))) return expired();
-    if (!dropMedia && !entry.text) return expired();
-    if (dropMedia && entry.media.length > 1) entry.media = entry.media.filter((_, position) => position !== index);
+    const removed = new Set(targets.map(([index]) => index));
+    const remaining = dropMedia ? entry.media.filter((_, position) => !removed.has(position)) : [];
+    if (!remaining.length && !entry.text) return expired();
+    if (remaining.length) entry.media = remaining;
     else delete entry.media;
     if (!entry.done) refresh((await resolve(entry)).date);
     await persist(state.draft?.edit === entry.id ? null : state.draft);

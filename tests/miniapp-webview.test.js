@@ -42,7 +42,7 @@ test("launch starts one signed bootstrap before screens, never for policy or exp
   assert.match(admin.launchSummary(), /SDK .*bootstrap .*кадр .*мс/u);
 });
 
-function bootFixture(alreadyStarted = false) {
+function bootFixture(alreadyStarted = false, painted = alreadyStarted) {
   const handlers = {}, timers = [];
   let inserted, reloads = 0;
   const status = { textContent: "Загружаем расписание…", parentNode: {
@@ -52,7 +52,7 @@ function bootFixture(alreadyStarted = false) {
   runInNewContext(bootSource, {
     window, navigator: { language: "ru", userAgent: "Chrome/87.0" },
     document: {
-      documentElement: { getAttribute: () => alreadyStarted ? "1" : null },
+      documentElement: { getAttribute: key => (key === "data-painted" ? painted : alreadyStarted) ? "1" : null },
       getElementById: id => id === "status" ? status : null,
       createElement: () => ({}),
     },
@@ -66,7 +66,7 @@ test("the boot guard reports module failures and lets the user retry", () => {
   const boot = bootFixture();
   boot.handlers.error({ target: { tagName: "IMG" } });
   boot.handlers.error({ target: { tagName: "SCRIPT", src: "https://telegram.org/js/telegram-web-app.js" } });
-  assert.equal(boot.timers.length, 1);
+  assert.equal(boot.timers.length, 3);
   boot.handlers.error({ target: { tagName: "SCRIPT", src: "./app.js" } });
   boot.timers.find(timer => timer.delay === 0).callback();
   assert.match(boot.status.textContent, /WebView 87/u);
@@ -76,8 +76,16 @@ test("the boot guard reports module failures and lets the user retry", () => {
 });
 
 test("the boot guard reports a slow start and is quiet after navigation starts", () => {
+  const hanging = bootFixture(true, false);
+  hanging.timers.find(t => t.delay === 15000).callback();
+  hanging.button().onclick();
+  assert.equal(hanging.reloads(), 1);
   const slow = bootFixture();
-  slow.timers.find(timer => timer.delay === 20000).callback();
+  const events = [];
+  slow.window.TelegramWebviewProxy = { postEvent: (...args) => events.push(args) };
+  slow.timers.find(t => t.delay === 3000).callback();
+  assert.deepEqual(events, [["web_app_ready", JSON.stringify("")]]);
+  slow.timers.find(timer => timer.delay === 12000).callback();
   assert.match(slow.status.textContent, /Долго грузится.*WebView 87/u);
 
   const ready = bootFixture(true);
@@ -93,13 +101,13 @@ test("homework and ideas links open once after the first eligible ready bootstra
   const part = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
   const script = [
     part("const page = ", "export const requestId"),
-    part("export function render()", "async function acceptPrivacy").replace("export ", ""),
+    part("export function render(", "async function acceptPrivacy").replace("export ", ""),
     part("function applyBootstrap(", "let bootDate,"),
     "({ render, applyBootstrap })",
   ].join("\n");
   const launch = search => {
     const calls = [], ideasScreen = () => {}, state = { data: null, lang: "ru" };
-    const document = { documentElement: {}, querySelector: () => ({ append() {} }) };
+    const document = { documentElement: { setAttribute() {} }, querySelector: () => ({ append() {} }) };
     const handlers = runInNewContext(script, {
       URLSearchParams, location: { search }, state, document, ideasScreen,
       notice: "loading", syncing: 0, foreground: false, consentPolicy: false, renderedData: undefined,
@@ -230,11 +238,11 @@ test("a missing versioned module restarts once, never on an ordinary file error 
     runInNewContext(bootSource, {
       URL, window, navigator: { language: "ru" },
       location: { href: "https://example.invalid/app/", origin: "https://example.invalid", reload() { reloads++; } },
-      document: { documentElement: { getAttribute: () => "1", lang: "ru" }, getElementById() {},
+      document: { documentElement: { setAttribute() {}, getAttribute: () => "1", lang: "ru" }, getElementById() {},
         createElement: () => ({ setAttribute() {} }), body: { append: el => messages.push(el.textContent) } },
       sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
       fetch: async (url, opts) => { assert.equal(opts.method, "HEAD"); return { status }; },
-      setTimeout: (callback, ms) => { if (ms < 20000) timers.push(callback); },
+      setTimeout: (callback, ms) => { if (ms < 3000) timers.push(callback); },
     });
     return window.recoverModule;
   }

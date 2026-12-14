@@ -120,8 +120,15 @@ function position(value) {
 // transform on its own layer, so painting the screen does not stall it.
 let swapFrame;
 // `then` runs once the tab is on screen, e.g. to open a screen inside it.
+function restoreTab() {
+  cancelAnimationFrame(swapFrame);
+  requested = active;
+  under(-1);
+  position(index(active));
+  selectButton(active);
+}
 export function switchTab(name, { root = false, quiet = false, then } = {}) {
-  if (hasOverlay() || state.pending || !roots[name]) return;
+  if (hasOverlay() || state.pending || !roots[name]) return restoreTab();
   clearForward();
   requested = name;
   const same = active === name;
@@ -136,7 +143,8 @@ export function switchTab(name, { root = false, quiet = false, then } = {}) {
   else swapFrame = requestAnimationFrame(() => { swapFrame = requestAnimationFrame(() => swapTab(name, root, false, then)); });
 }
 function swapTab(name, root, same, then) {
-  if (requested !== name || hasOverlay()) return;
+  if (requested !== name) return;
+  if (hasOverlay() || state.pending) return restoreTab();
   const previous = tabs.get(active);
   if (previous && !same) shown(previous.panel, false);
   active = name;

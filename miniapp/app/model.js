@@ -398,7 +398,7 @@ const languages = {
   },
 };
 
-export const state = { data: null, pending: null, flash: "", lang: webApp?.initDataUnsafe?.user?.language_code?.startsWith("en") ? "en" : "ru" };
+export const state = { data: null, pending: null, upload: null, flash: "", lang: webApp?.initDataUnsafe?.user?.language_code?.startsWith("en") ? "en" : "ru" };
 export const words = () => languages[state.lang];
 export const nowTime = (at = new Date()) => clock.format(at);
 const formats = new Map();
