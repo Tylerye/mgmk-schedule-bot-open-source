@@ -124,7 +124,6 @@ export async function deleteMainAccount(database, id) {
     ...["attention_requests", "announcement_reminders", "recruitments", "event_reminders"].map(table =>
       [`UPDATE ${table} SET actor_id='0' WHERE actor_id=?`, actor]),
     ["DELETE FROM runtime_locks WHERE name IN (?,?,?)", `ingress:${id}:10`, `ingress:${id}:60`, `ingress:album:${id}:60`],
-    ["DELETE FROM teacher_users WHERE user_id=?", id],
   ];
   await database.batch(statements.map(([sql, ...args]) => database.prepare(sql).bind(...args)));
   return true;
