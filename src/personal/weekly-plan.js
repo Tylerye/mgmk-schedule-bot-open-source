@@ -10,9 +10,15 @@ const object = value => value && typeof value === "object" && !Array.isArray(val
 const text = (value, max) => typeof value === "string" && value.length <= max;
 const invalid = () => { throw new InputError(400, "invalid weekly plan"); };
 
+export function weeklySourceCurrent(previous, hash) {
+  return previous.fingerprint === hash && previous.hasPlanIndex === true;
+}
+
 export async function weeklySourceStatus(store) {
   const manifest = await store.setting(KEY);
-  return { fingerprint: manifest?.fingerprint ?? null, groups: manifest?.groups.length ?? 0 };
+  const hasPlanIndex = Boolean(manifest?.fingerprint && await store.first(
+    "SELECT 1 FROM settings WHERE key='teacher-index:plan' AND json_extract(value,'$.fingerprint')=?", manifest.fingerprint));
+  return { fingerprint: manifest?.fingerprint ?? null, groups: manifest?.groups.length ?? 0, hasPlanIndex };
 }
 
 export async function activateWeeklyPlan(store, { effectiveFrom, fingerprint: hash, previous, groups }) {

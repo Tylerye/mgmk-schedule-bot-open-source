@@ -79,8 +79,8 @@ export async function telegramPrivacy(env, update, { deferCallbacks = false } = 
     || from.is_bot || message.chat.id !== from.id) return {};
   const language = readLanguage(from);
   const en = language === "en";
-  const command = !callback && /^\/(start|student|app|delete|teacher)(?:@\w+)?(?:\s|$)/iu.exec(message.text ?? "")?.[1]?.toLowerCase();
-  const consent = /^privacy:agree:(\d{1,5}):(start|student|app|teacher)$/u.exec(callback?.data ?? "");
+  const command = !callback && /^\/(start|student|app|delete)(?:@\w+)?(?:\s|$)/iu.exec(message.text ?? "")?.[1]?.toLowerCase();
+  const consent = /^privacy:agree:(\d{1,5}):(start|student|app)$/u.exec(callback?.data ?? "");
   const deleteConfirmed = callback?.data === "privacy:delete";
   const missing = en ? "There’s no data to delete" : "Данных для удаления нет";
   if (command === "delete") {

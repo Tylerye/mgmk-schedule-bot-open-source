@@ -163,6 +163,8 @@ test("profile and legacy claims exclude each other across flag changes and wake 
   }, { ...due, onInbox: id => pending.push(id) });
   assert.deepEqual(pending, [8]);
   assert.equal((await old.user(7)).next_due, 25);
+  assert.equal(await store.lock(7, 26, assert.fail, due), false);
+  await store.run("UPDATE inbox SET status='done' WHERE update_id=8");
   await assert.rejects(store.lock(7, 26, async () => { throw Error("interrupted"); }, due));
   assert.equal(await old.lock(7, 27, async () => {}), true);
   await store.lock(7, 28, async (token, work, complete) => {
@@ -221,4 +223,26 @@ test("workerd production entrypoint dispatches due and delivery via loopback, wi
   assert.equal(await db.prepare("SELECT COUNT(*) n FROM jobs WHERE status='cancelled'").first("n"), 2);
   assert.equal(await db.prepare("SELECT SUM(requests) n FROM budgets").first("n"), 6);
   assert.equal(await db.prepare("SELECT COUNT(*) n FROM locks").first("n"), 0);
+});
+
+test("429 in a due block invalidates its remaining slots, including in another child", async t => {
+  const { dueSlots } = await import("../src/personal/group-budget.js");
+  const { telegramOperation } = await import("../src/personal/delivery.js");
+  const { store, db } = await setup(t);
+  let now = +noon;
+  t.mock.method(Date, "now", () => now);
+  const take = dueSlots(store, 4);
+  const client = { async call() { throw Object.assign(Error("limit"), { errorCode: 429, parameters: { retry_after: 2 } }); } };
+  const send = async (id, api) => {
+    const child = new PersonalStore(db, env);
+    child.dueSlot = take;
+    return telegramOperation(child, api, { user_id: id, last_api_at: 0 }, "", "editMessageText", {}, now,
+      { queuedEdit: true, clock: Date.now, deferEditStamp() {} });
+  };
+  assert.ok((await send(1, { call: async () => true })).done);
+  assert.equal((await store.first("SELECT next_at FROM rate_gate")).next_at, now + 336);
+  now += 84;
+  assert.equal((await send(2, client)).retryAt, now + 2000);
+  now += 84;
+  assert.equal((await send(3, { call: () => assert.fail("stale slot") })).retryAt, now + 1916);
 });

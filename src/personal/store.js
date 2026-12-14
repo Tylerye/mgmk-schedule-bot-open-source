@@ -218,17 +218,19 @@ export class PersonalStore {
   }
   async enqueue(user, kind, date, options) { return this.batch([this.jobStatement(user, kind, date, options)]); }
   async lock(id, now, action, { deliveryMode, dueOnly = false, onInbox, admit, inboxWork, clock, ideaJob } = {}) {
-    const token = (onInbox ? "delivery:" : "") + crypto.randomUUID();
+    const profile = this.userLease && (dueOnly || deliveryMode !== undefined);
+    const token = (profile && dueOnly ? "due:" : onInbox ? "delivery:" : "") + crypto.randomUUID();
     const target = ideaJob ? " AND kind='idea' AND id=?" : "";
     const admission = dueOnly
       ? ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=? AND "
-        + noWaitingInbox("users.user_id") + ")", id, now]
+        + (profile ? "NOT EXISTS(SELECT 1 FROM jobs WHERE user_id=users.user_id AND status='pending')"
+          + " AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=users.user_id AND status='pending')" : noWaitingInbox("users.user_id"))
+        + ")", id, now]
       : deliveryMode === undefined ? admit ?? ["1"]
         : ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND blocked=0) AND EXISTS(SELECT 1" + readyJob
           + target + deliveryFilter(deliveryMode) + inboxBeforeTail + ")", id, id, now, ...(ideaJob ? [ideaJob] : [])];
     // Registration, deletion and inbox keep their original lock, even when
     // the profile is absent or about to disappear. Both claims are atomic.
-    const profile = this.userLease && (dueOnly || deliveryMode !== undefined);
     const guard = profile ? ownsProfile : ownsLock;
     const claim = profile
       ? ["UPDATE users SET lease_token=?,lease_until=? WHERE user_id=? AND lease_until<=?"
@@ -239,11 +241,23 @@ export class PersonalStore {
       + (admit ? "(" + admission[0] + ")" : admission[0]) + (this.leaseSchema ? " AND NOT EXISTS(SELECT 1 FROM users WHERE user_id=? AND lease_until>?)" : "")
       + " ON CONFLICT(user_id) DO UPDATE SET token=excluded.token,expires_at=excluded.expires_at WHERE locks.expires_at<=? RETURNING token",
     id, token, now + 90000, ...admission.slice(1), ...(this.leaseSchema ? [id, now] : []), now];
+    // A hard stop after Telegram leaves the due token behind. Repair before
+    // replacing it, in the same transaction. Use the original Minsk day
+    // even if the next delivery runs after midnight. No cards on a clean lease.
+    const recover = this.leaseSchema ? [[
+      "UPDATE cards SET parts=json_set(parts,'$[0].hash',NULL) "
+      + "WHERE user_id=(SELECT user_id FROM users WHERE user_id=? AND lease_token GLOB 'due:*' AND lease_until<=?) "
+      + "AND NOT EXISTS(SELECT 1 FROM locks WHERE user_id=? AND expires_at>?) "
+      + "AND date IN (SELECT date((lease_until-90000)/1000,'unixepoch','+3 hours') FROM users WHERE user_id=? "
+      + "UNION ALL SELECT date((lease_until-90000)/1000,'unixepoch','+3 hours','+1 day') FROM users WHERE user_id=?) "
+      + "AND json_array_length(parts)=1 AND json_extract(parts,'$[0].hash') IS NOT NULL", id, now, id, now, id, id,
+    ]] : [];
+    const claimBatch = async statements => (await this.batch([...recover, claim, ...statements])).slice(recover.length);
     let row, work;
     if (inboxWork) {
       const { updateId, commandKeys, privacy, prefetch = [], slot } = inboxWork;
       const [sql, ...args] = selectUser(id, commandKeys, privacy);
-      const [locked, first, user, ...rest] = await this.batch([claim,
+      const [locked, first, user, ...rest] = await claimBatch([
         ["SELECT update_id FROM inbox WHERE user_id=? AND status='pending' AND update_id<=?" + ownsLock
           + " ORDER BY update_id LIMIT 1", id, updateId, id, token],
         [sql + (privacy ? " WHERE 1" : "") + ownsLock, ...args, id, token], ...prefetch, ...(slot ? [slot(["EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)", id, token])] : [])]);
@@ -251,20 +265,20 @@ export class PersonalStore {
       // The slot claim is last; it is wasted only when the lease is busy or the screen is unchanged.
       work = { first: first.results[0], user: decodeUser(user.results[0]), slot: Boolean(slot && rest.at(-1)?.results?.[0]) };
       if (row?.token === token) this.prime(prefetch, rest);
-    } else if (deliveryMode === undefined) row = await this.first(...claim);
+    } else if (deliveryMode === undefined) row = recover.length ? (await claimBatch([]))[0].results[0] : await this.first(...claim);
     else {
       const [sql, ...args] = selectUser(id);
       const selected = ideaJob ? ["SELECT *" + readyJob + target + guard, id, now, ideaJob, id, token]
         : selectJob(id, now, deliveryMode, token, guard);
-      const [locked, user, job] = await this.batch([claim, [sql + guard, ...args, id, token], selected]);
+      const [locked, user, job] = await claimBatch([[sql + guard, ...args, id, token], selected]);
       row = locked.results[0];
       work = { user: decodeUser(user.results[0]), job: job.results[0] };
     }
     if (row?.token !== token) return false;
     // A due edit holds the profile until its guarded receipt (or finally).
     // Stamp even when a concurrent publication invalidates that receipt.
-    let editAt;
-    const deferEditStamp = profile && dueOnly ? at => { editAt = at; } : undefined;
+    let editAt, invalidate;
+    const deferEditStamp = profile && dueOnly ? (at, repair) => { editAt = at; invalidate = repair; } : undefined;
     const releaseProfile = (update) => {
       const [sql, ...args] = update ?? ["UPDATE users SET lease_token=NULL WHERE user_id=?", id];
       const fields = (editAt == null ? "" : "last_api_at=?,") + (update ? "lease_token=NULL,lease_until=0," : "lease_until=0,");
@@ -301,7 +315,13 @@ export class PersonalStore {
       return result.slice(0, -1);
     };
     try { await action(token, work, complete, guard, deferEditStamp); return true; }
-    finally { if (!released) wakeInbox(await this.run(...unlock())); }
+    finally {
+      if (!released) {
+        // A failed guarded commit must not release a possibly stale hash.
+        // If this batch fails too, the expired token is the crash marker.
+        wakeInbox(invalidate ? (await this.batch([invalidate, unlock()]))[1] : await this.run(...unlock()));
+      }
+    }
   }
   backgroundPaused(row) {
     return row.rows_written >= this.quota.background || row.rows_read >= 800000 || row.requests >= 22000;

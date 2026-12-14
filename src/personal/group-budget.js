@@ -74,3 +74,20 @@ export function checkBackgroundHeadroom(store) {
   if (store.groupEnd && (store.read + 200 > read || store.written + 30 > written || Date.now() >= store.groupEnd))
     throw Error("Background slot exhausted");
 }
+
+// One local allocator for a due group. Start the block only when the first
+// edit is ready. A failed or late reservation falls back to the single gate.
+export function dueSlots(store, count) {
+  if (!Number.isInteger(count) || count < 2 || count > 8) throw Error("Invalid due block");
+  let reservation, used = 0;
+  return async () => {
+    if (used >= count) return null;
+    const index = used++, now = Date.now();
+    reservation ??= store.first("INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) "
+      + "ON CONFLICT(key) DO UPDATE SET next_at=MAX(rate_gate.next_at,?)+? "
+      + "WHERE rate_gate.next_at<=? RETURNING next_at", now + count * 84, now, count * 84, now + 84);
+    const row = await reservation;
+    if (!row) return null;
+    return { at: row.next_at - (count - index) * 84, end: row.next_at };
+  };
+}

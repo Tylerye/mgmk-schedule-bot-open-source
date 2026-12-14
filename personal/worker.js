@@ -1,4 +1,4 @@
-import { GroupBudget, groupDeliveryRows } from "../src/personal/group-budget.js";
+import { GroupBudget, groupDeliveryRows, dueSlots } from "../src/personal/group-budget.js";
 import { pendingPublications, claimPublication, ownsPublication } from "../src/personal/night-publication.js";
 import { reminderAllowed, reminderTime, reminderCandidates, sendReminder } from "../src/personal/homework-reminder.js";
 import { bearerMatches } from "../src/secret-compare.js";
@@ -21,7 +21,7 @@ import { appMedia, miniAppView } from "../src/personal/miniapp.js";
 import { directoryView } from "../src/personal/miniapp-directory.js";
 import { noticeRecipients, readTeacherItems, rememberPreview } from "../src/personal/teacher-notices.js";
 import { teacherWeek } from "../src/personal/teacher-day.js";
-import { publishTeacher } from "../src/personal/teacher-publication.js";
+import { nextTeacherCheck, publishTeacher } from "../src/personal/teacher-publication.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
 import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
@@ -163,12 +163,13 @@ async function kick(env, { inbox = true, delivery = true, due = false, fanout = 
   }
 }
 
-export async function runReserved(env, context, { id, due, publication, owner, end }) {
+export async function runReserved(env, context, { id, due, publication, owner, end, dueSlot }) {
   const now = new Date();
   if (env.PERSONAL_GROUP_BUDGET !== "true" || env.PERSONAL_DELIVERY_ENABLED === "false"
     || now.getTime() >= end || !pilotAllowed(id)) throw Error("Invalid background dispatch");
   const store = new PersonalStore(env.DB, env);
   store.groupEnd = end;
+  if (due) store.dueSlot = dueSlot;
   const resume = publication ? { id: publication, valid: () => ownsPublication(store, publication, owner, Date.now()) } : null;
   await deliver(store, env, context, id, now, "normal", due, false, resume);
   return { read: store.read, written: store.written };
@@ -215,18 +216,21 @@ async function runUserLanes(env, store, context, users, startedAt, { due = false
   const inFlight = new Set();
   let lastStart = 0;
   let failed = 0;
-  let individual = !group;
+  let individual = !group, dueSlot;
   try {
     for (const [index, { user_id: id }] of users.entries()) {
       if (inFlight.size >= parallel) await Promise.race(inFlight);
       if (lastStart && Date.now() - startedAt >= startWindowMs) break;
       const count = Math.min(parallel - inFlight.size, users.length - index);
-      if (!individual && !group.free && count > 1) individual = !await group.reserve(count, Date.now());
+      if (!individual && !group.free && count > 1) {
+        individual = !await group.reserve(count, Date.now());
+        if (due && !individual && store.userLease) dueSlot = dueSlots(store, count);
+      }
       if (lastStart) await wait(Math.max(0, 105 - (Date.now() - lastStart)));
       lastStart = Date.now();
       const request = group?.free
         ? group.dispatch(take => context.exports.Background({ props: { group: true } }).deliver(take),
-          { id, due, publication, owner })
+          { id, due, publication, owner, dueSlot })
         : internal(env, path(id));
       const lane = request.catch(() => { failed++; }).finally(() => inFlight.delete(lane));
       inFlight.add(lane);
@@ -383,7 +387,8 @@ export default {
         });
         const handled = outcome === "queued";
         if (handled && interactive) context.waitUntil(deliverInteractive(env, id).catch(() => {}));
-        return json({ ok: true, handled, outcome });
+        return json({ ok: true, handled, outcome,
+          ...(!interactive && outcome === "skipped" && { nextCheckAt: nextTeacherCheck(now) }) });
       }
       if (path === "/teacher-recipients") {
         if (!appEnabled(env) || paused) return json({ ok: false }, 503);
@@ -858,10 +863,16 @@ export default {
         return json({ok:true,pending:Boolean(await store.first("SELECT 1 FROM fanout f JOIN datasets d ON d.id=f.dataset_id WHERE f.status='pending' AND d.status='ready' LIMIT 1"))});
       }
       else if (path === "/tick/due") {
-        const users = await store.all("SELECT user_id FROM users WHERE paused=0 AND blocked=0 AND next_due<=? ORDER BY next_due,user_id LIMIT 8", now.getTime());
+        // Skip accounts that cannot claim a due lease so they cannot keep
+        // eight ready accounts out of every successive window.
+        const ready = "SELECT user_id FROM users WHERE paused=0 AND blocked=0 AND next_due<=?"
+          + (store.userLease ? " AND NOT EXISTS(SELECT 1 FROM jobs WHERE user_id=users.user_id AND status='pending')"
+            + " AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=users.user_id AND status='pending')" : "")
+          + " ORDER BY next_due,user_id";
+        const users = await store.all(ready + " LIMIT 8", now.getTime());
         await runUserLanes(env, store, context, users, now.getTime(), { due: true });
         const next = await store.first(pendingPriorities
-          + "SELECT (SELECT user_id FROM users WHERE paused=0 AND blocked=0 AND next_due<=? ORDER BY next_due,user_id LIMIT 1) user_id,"
+          + "SELECT (" + ready + " LIMIT 1) user_id,"
           + "EXISTS(SELECT 1 FROM jobs j WHERE j.status='pending' AND j.due<=?" + priorityRange
           + " AND EXISTS(SELECT 1 FROM users u WHERE u.user_id=j.user_id AND u.blocked=0)) delivery", now.getTime(), Date.now() + 1200);
         return json({ok:true,pending:next.user_id !== null,delivery:Boolean(next.delivery),

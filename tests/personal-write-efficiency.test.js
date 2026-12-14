@@ -507,6 +507,35 @@ for (const lease of [false, true]) {
     }
     return f;
   }
+  if (lease) test("expired due lease repairs a crashed edit before a publication restores the original text", async t => {
+    const f = await live(t);
+    const original = renderPersonal(f.s, f.user, { now: local("09:02") });
+    const old = hash([original.parts[0], original.keyboard]);
+    const different = JSON.parse(JSON.stringify(f.s).replaceAll("ФИЗИКА", "ХИМИЯ"));
+    different.hash = "e".repeat(64);
+    await installSchedules(f.store, [different], { id: "d".repeat(64), generation: 2 });
+    await f.store.run("UPDATE cards SET parts=?,schedule_hash=?,schedule_payload=? WHERE date=?",
+      JSON.stringify([{ id: 88, hash: old }]), different.hash, JSON.stringify(different), f.s.date);
+    const client = { async call(method, body) {
+      assert.equal(method, "editMessageText");
+      assert.notEqual(body.text, original.parts[0]);
+      assert.equal((await f.store.card(f.user, f.s.date)).parts[0].hash, old);
+      f.sqlite.exec("CREATE TRIGGER stop_commit BEFORE UPDATE OF parts ON cards BEGIN SELECT RAISE(ABORT,'crash'); END");
+      return true;
+    } };
+    await assert.rejects(deliverUser(f.store, client, 100, { now: local("09:00"), catchUp: true }), /crash/u);
+    f.sqlite.exec("DROP TRIGGER stop_commit");
+    assert.match((await f.store.user(100)).lease_token, /^due:/u);
+    await installSchedules(f.store, [f.s], { id: "f".repeat(64), generation: 3 });
+    await f.store.enqueue(f.user, "card", f.s.date, { due: +local("09:01") });
+    await deliverUser(f.store, f.client, 100, { now: local("09:01") });
+    assert.equal(f.calls.length, 0);
+    await deliverUser(f.store, f.client, 100, { now: local("09:02") });
+    assert.equal(f.calls[0].method, "editMessageText");
+    assert.equal(f.calls[0].body.message_id, 88);
+    assert.equal(f.calls[0].body.text, original.parts[0]);
+  });
+
   test((lease ? 'profile lease: ' : '') + 'a tap during a clock edit waits for release and the chat interval', async t => {
     const f = await live(t), now = local('09:00'), inbox = new PersonalStore(f.db, lease ? { PERSONAL_USER_LEASE: "true" } : {});
     let ms = +now;

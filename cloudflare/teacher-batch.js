@@ -16,19 +16,19 @@ export function batchStatement(db, author, groupKey, item, at) {
       JSON.stringify({ author, group: item.group, ids: [item.id], due: at, copies: { [item.id]: "unknown" } }));
 }
 
-// An edit gets one fixed job per assignment. While it is pending, later edits
-// add nothing: the dispatcher reads the current text before every send.
-// Nobody has the assignment yet while its first job has not started, so that
-// job alone delivers the new text.
+const revision = item => createHash("sha256").update(JSON.stringify([item.date, item.text])).digest("hex").slice(0, 32);
+
+// Join the in-flight delivery, even if its key was recycled from an older
+// assignment. Do not steal its claim or race it with a second dispatcher.
 export function editStatement(db, author, groupKey, item, at) {
   const prefix = "thwj:" + author + ":" + groupKey + ":";
-  return db.prepare("INSERT INTO teacher_settings(key,value) SELECT ?,? WHERE changes()>0 "
-    + "AND NOT EXISTS(SELECT 1 FROM teacher_settings WHERE key>=? AND key<? AND json_extract(value,'$.ids[0]')=? "
-    + "AND json_extract(value,'$.edited') IS NULL AND json_extract(value,'$.done') IS NULL "
-    + "AND json_extract(value,'$.recipients') IS NULL) "
-    + "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE json_extract(teacher_settings.value,'$.done')=1")
-    .bind(prefix + item.id + ":e", JSON.stringify({ author, group: item.group, ids: [item.id], due: at, edited: true }),
-      prefix, prefix + "\u{10ffff}", item.id);
+  return db.prepare("INSERT INTO teacher_settings(key,value) SELECT COALESCE(("
+    + "SELECT key FROM teacher_settings WHERE key>=? AND key<? AND json_extract(value,'$.ids[0]')=? "
+    + "AND json_extract(value,'$.done') IS NULL LIMIT 1),?),? WHERE changes()>0 "
+    + "ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_extract(teacher_settings.value,'$.done')=1 "
+    + "THEN excluded.value ELSE json_set(teacher_settings.value,'$.wanted',json_extract(excluded.value,'$.wanted')) END")
+    .bind(prefix, prefix + "\u{10ffff}", item.id, prefix + item.id + ":e",
+      JSON.stringify({ author, group: item.group, ids: [item.id], due: at, edited: true, wanted: revision(item) }));
 }
 
 const copyPath = id => '$.copies."' + id + '"';
@@ -106,12 +106,14 @@ export async function dispatchTeacherBatch(env, { clock = Date.now, wait = sleep
   const job = JSON.parse(row.value);
   const save = async () => {
     const value = JSON.stringify(job);
-    // Author receipts update copies concurrently. Preserve them while comparing
-    // every dispatcher-owned field, including the claim and assignment IDs.
-    const result = await env.DB.prepare("UPDATE teacher_settings SET value=json_set(?, '$.copies', "
-      + "json(coalesce(json_extract(value,'$.copies'),'{}'))) WHERE key=? "
-      + "AND json_remove(value,'$.copies')=json_remove(?,'$.copies')")
-      .bind(value, row.key, row.value).run();
+    // Keep concurrent author receipts and edits. A final checkpoint with
+    // an older revision leaves a new pass due, including edits during I/O.
+    const result = await env.DB.prepare("UPDATE teacher_settings SET value=json_set("
+      + "CASE WHEN ? AND json_extract(value,'$.wanted') IS NOT NULL AND json_extract(value,'$.wanted') IS NOT ? "
+      + "THEN json_remove(?, '$.done') ELSE ? END, '$.copies', json(coalesce(json_extract(value,'$.copies'),'{}')), "
+      + "'$.wanted',json_extract(value,'$.wanted')) WHERE key=? "
+      + "AND json_remove(value,'$.copies','$.wanted')=json_remove(?,'$.copies','$.wanted')")
+      .bind(job.done && list.length && snapshot.items.length ? 1 : 0, job.pass ?? null, value, value, row.key, row.value).run();
     row.value = value;
     return result.meta.changes === 1;
   };
@@ -119,6 +121,8 @@ export async function dispatchTeacherBatch(env, { clock = Date.now, wait = sleep
   job.recipients ??= [...snapshot.eligible.keys()].map(token => ({ token, status: "pending" }));
   job.cursor ??= 0;
   const list = job.recipients;
+  if (job.cursor === list.length && list.length) job.cursor = 0;
+  if (!job.cursor) job.pass = snapshot.items.length ? revision(snapshot.items[0]) : null;
   // An expired lease cannot tell which sends reached Telegram. Do not retry
   // that slice. A known 429 releases its claim below and is safe to resume.
   if (job.claim) {
@@ -127,7 +131,7 @@ export async function dispatchTeacherBatch(env, { clock = Date.now, wait = sleep
   job.claim = crypto.randomUUID();
   job.until = clock() + 60000;
   job.end = Math.min(job.cursor + 10, list.length);
-  if (job.cursor === list.length) job.done = true;
+  if (!list.length) job.done = true;
   if (!await save() || job.done) return;
   const api = new TelegramClient({ token: env.BOT_TOKEN, timeoutMs: 4000 });
   let next = start;
@@ -144,6 +148,13 @@ export async function dispatchTeacherBatch(env, { clock = Date.now, wait = sleep
     }
     while (job.cursor < job.end) {
       const entry = list[job.cursor];
+      // Keep ambiguous or refused attempts terminal. Revisit only
+      // confirmed recipients who still have a different revision.
+      const current = snapshot.items.length ? revision(snapshot.items[0]) : null;
+      if (entry.status !== "pending" && (entry.status !== "sent" || entry.revision === current)) {
+        job.cursor++;
+        continue;
+      }
       const user = snapshot.eligible.get(entry.token);
       if (!user || !snapshot.items.length) entry.status = "skip";
       else {
@@ -154,11 +165,29 @@ export async function dispatchTeacherBatch(env, { clock = Date.now, wait = sleep
         }
         if (slot > clock()) await wait(slot - clock());
         if (clock() >= start + 25000) break;
+        // A correction can arrive even inside a ten-recipient slice or
+        // during the wait for this chat. Read the one assignment by PK.
+        if (job.ids.length === 1) {
+          const fresh = await env.DB.prepare("SELECT value FROM teacher_settings WHERE key=?")
+            .bind("thwt:" + job.author + ":" + job.ids[0]).first();
+          const item = fresh && JSON.parse(fresh.value);
+          if (!item || item.group !== job.group || item.id !== job.ids[0]) {
+            entry.status = "skip";
+            job.cursor++;
+            continue;
+          }
+          snapshot.items = [item];
+          if (entry.status === "sent" && entry.revision === revision(item)) {
+            job.cursor++;
+            continue;
+          }
+        }
         next = clock() + 160;
-        const body = message(env, user, snapshot.items, job.edited);
+        const body = message(env, user, snapshot.items, job.edited || entry.status === "sent");
         try {
           await api.call("sendMessage", body);
           entry.status = "sent";
+          entry.revision = revision(snapshot.items[0]);
         } catch (error) {
           if (error.errorCode === 429) {
             job.until = clock() + Math.max(1, Number(error.parameters?.retry_after) || 30) * 1000;
@@ -173,7 +202,12 @@ export async function dispatchTeacherBatch(env, { clock = Date.now, wait = sleep
     if (!partial) {
       job.end = Math.min(job.cursor + 10, list.length);
     }
-    if (job.cursor === list.length) job.done = true;
+    if (job.cursor === list.length) {
+      // A newer snapshot in the tail may already cover every recipient.
+      const current = snapshot.items.length ? revision(snapshot.items[0]) : null;
+      job.pass = list.some(e => e.status === "sent" && e.revision !== current) ? null : current;
+      job.done = true;
+    }
     if (job.done || partial || chunk === 2) {
       delete job.claim;
       if (!partial) job.until = 0;

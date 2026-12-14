@@ -6,6 +6,14 @@ import { privacyVersion } from "./privacy.js";
 
 const zone = "Europe/Minsk";
 
+// Recheck source corrections within five minutes and never sleep past issuance.
+export function nextTeacherCheck(now) {
+  const ms = now.getTime();
+  const day = dateInTimezone(now, zone);
+  return Math.min(ms + 300000, ...["06:30", "16:00"].map(time =>
+    Date.parse(day + "T" + time + ":00+03:00")).filter(at => at > ms));
+}
+
 // Main supplies only approved, non-pilot accounts. Never turn a student
 // subscription into a teacher subscription or share its pin.
 export async function publishTeacher(store, item, now, reserve) {

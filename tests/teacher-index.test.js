@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { personalFixture, sampleSchedule } from "./helpers/personal-fixture.js";
 import { clearDirectoryCache, directoryView } from "../src/personal/miniapp-directory.js";
-import { activateWeeklyPlan } from "../src/personal/weekly-plan.js";
+import { activateWeeklyPlan, weeklySourceCurrent, weeklySourceStatus } from "../src/personal/weekly-plan.js";
 import { beginDataset, stageSchedules, finishDataset } from "../src/personal/ingest.js";
 import { addDays } from "../src/dates.js";
 
@@ -49,4 +49,24 @@ test("teacher index equals the legacy reader for 40 groups, three weeks and mixe
     sqlite.exec("DELETE FROM active_versions WHERE date IN ('2026-12-08','2026-12-16','2026-12-22')");
     await compare(19);
   } finally { clearDirectoryCache(); close(); }
+});
+
+test("unchanged weekly sync rebuilds a missing or stale plan index once", async t => {
+  const { store, sqlite, close } = await personalFixture();
+  t.after(close);
+  const fingerprint = "a".repeat(64);
+  const sync = async () => {
+    const status = await weeklySourceStatus(store);
+    if (weeklySourceCurrent(status, fingerprint)) return false;
+    await activateWeeklyPlan(store, { effectiveFrom: "2026-12-07", fingerprint, previous: status.fingerprint,
+      groups: { "8СА": { label: "8СА", days: {} } } });
+    return true;
+  };
+  assert.equal(await sync(), true);
+  for (const sql of ["DELETE FROM settings WHERE key='teacher-index:plan'",
+    "UPDATE settings SET value='{}' WHERE key='teacher-index:plan'"]) {
+    sqlite.exec(sql);
+    assert.equal(await sync(), true);
+    assert.equal(await sync(), false);
+  }
 });

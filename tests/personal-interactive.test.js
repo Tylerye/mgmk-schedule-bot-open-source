@@ -189,7 +189,7 @@ test('a real D1 trigger admits a tap and delivers its timetable without Cron or 
     assert.deepEqual(await (await publish(baseline)).json(),{fingerprint:baseline.fingerprint,groups:1});
     assert.equal((await db.prepare("SELECT COUNT(*) n FROM catalog WHERE id='8СА'").first()).n,1);
     const beforeStatus = await db.prepare('SELECT * FROM budgets').all();
-    assert.deepEqual(await (await route('/week-source-status')).json(),{fingerprint:baseline.fingerprint,groups:1});
+    assert.deepEqual(await (await route('/week-source-status')).json(),{fingerprint:baseline.fingerprint,groups:1,hasPlanIndex:true});
     assert.deepEqual((await db.prepare('SELECT * FROM budgets').all()).results,beforeStatus.results);
     assert.equal((await publish({...baseline,fingerprint:'b'.repeat(64)})).status,409);
     assert.equal((await db.prepare('SELECT COUNT(*) n FROM fanout').first()).n,0);

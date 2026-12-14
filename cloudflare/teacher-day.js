@@ -10,7 +10,8 @@ export { previewTeacherCard };
 const zone = "Europe/Minsk";
 const botId = env => Number(env.BOT_TOKEN?.split(":", 1)[0]);
 
-async function requestCard(env, item, command = {}) {
+const schedules = new WeakMap();
+async function requestCard(env, item, command = {}, cache) {
   const { userId, key, label, curator } = item;
   const response = await env.PERSONAL.fetch("https://personal.internal/teacher-card", {
     method: "POST", headers: { authorization: "Bearer " + env.PERSONAL_SHARED_SECRET, "content-type": "application/json" },
@@ -20,10 +21,13 @@ async function requestCard(env, item, command = {}) {
   const result = await response.json();
   if (!["queued", "pending", "skipped", "busy", "unavailable"].includes(result.outcome))
     throw Error("Invalid teacher card result");
+  if (cache && result.outcome === "skipped" && Number.isSafeInteger(result.nextCheckAt)
+    && result.nextCheckAt > cache.now && result.nextCheckAt <= cache.now + 310000)
+    cache.entries.set(userId, { version: cache.version, until: result.nextCheckAt });
   return result.outcome;
 }
 
-export async function publishApprovedTeachers(env) {
+export async function publishApprovedTeachers(env, now = new Date()) {
   if (env.TEACHER_AUTOCARDS !== "true" || env.PERSONAL_ENABLED !== "true" || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return;
   const { results } = await env.DB.prepare("SELECT key,value FROM teacher_settings WHERE key>='apply:' AND key<'apply;' "
     + "AND json_extract(value,'$.status')='approved' ORDER BY key").all();
@@ -32,9 +36,20 @@ export async function publishApprovedTeachers(env) {
     return row.key === "apply:" + item.userId && item.key && item.label
       && previewAllowed(env.MINIAPP_PREVIEW, item.userId, null, env.ADMIN_USER_ID) ? item : null;
   }).filter(Boolean);
+  const entries = schedules.get(env.DB) ?? new Map();
+  schedules.set(env.DB, entries);
+  const approved = new Set(items.map(item => item.userId));
+  for (const id of entries.keys()) if (!approved.has(id)) entries.delete(id);
+  const check = async item => {
+    const version = JSON.stringify([item.key, item.label, item.curator, item.version]);
+    const old = entries.get(item.userId);
+    if (old?.version === version && old.until > now.getTime()) return "skipped";
+    entries.delete(item.userId);
+    return requestCard(env, item, {}, { entries, version, now: now.getTime() });
+  };
   let failed = false;
   for (let i = 0; i < items.length; i += 4) {
-    const batch = await Promise.allSettled(items.slice(i, i + 4).map(item => requestCard(env, item)));
+    const batch = await Promise.allSettled(items.slice(i, i + 4).map(check));
     if (batch.some(r => r.status === "rejected" || ["busy", "unavailable"].includes(r.value))) failed = true;
   }
   if (failed) throw Error("Teacher publication deferred");
@@ -42,7 +57,7 @@ export async function publishApprovedTeachers(env) {
 
 export async function checkTeacherCards(env, now) {
   let status = "ok";
-  try { await publishApprovedTeachers(env); }
+  try { await publishApprovedTeachers(env, now); }
   catch { status = "failed"; }
   return patchHealth(env.DB, { teacherCards: { status, failedAt: status === "failed" ? now.toISOString() : null } },
     { teacherStatus: status, now });

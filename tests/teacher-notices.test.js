@@ -275,3 +275,49 @@ test("D1 teacher batch delivery to 30 students with open access", async t => {
   await add("uncertain");
   assert.equal(copies.length, before + 1);
 });
+
+for (const editing of [false, true]) test("latest correction during " + (editing ? "edit" : "initial") + " broadcast", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { sqliteAdapter } = await import("./helpers/sqlite-adapter.js");
+  const { editStatement, batchStatement } = await import("../cloudflare/teacher-batch.js");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE teacher_settings(key TEXT PRIMARY KEY,value TEXT);");
+  db.prepare("INSERT INTO teacher_settings VALUES('apply:7',?)").run(JSON.stringify({ status: "approved" }));
+  let now = 100000;
+  const users = Array.from({ length: 14 }, (_, i) => ({ user_id: 100 + i }));
+  const env = { ...config, DB: sqliteAdapter(db), BOT_TOKEN: "99:fixture",
+    PERSONAL: { fetch: async () => Response.json({ users, nextAt: 0 }) } };
+  const save = text => {
+    const task = { ...item, text };
+    db.prepare("INSERT OR REPLACE INTO teacher_settings VALUES(?,?)").run("thwt:7:" + item.id, JSON.stringify(task));
+    (text === "initial" ? batchStatement : editStatement)(env.DB, 7, "8СА", task, now).run();
+  };
+  const run = () => dispatchTeacherBatch(env, { clock: () => now, wait: ms => { now += ms; } });
+  const calls = [];
+  let change = !editing;
+  t.mock.method(TelegramClient.prototype, "call", async (_, body) => {
+    calls.push(body);
+    if (change && body.chat_id === 101) {
+      change = false;
+      save("latest");
+      await run();
+    }
+    if (body.chat_id === 100 && !body.text.includes("latest")) throw Error("timeout");
+  });
+  save("initial");
+  if (editing) {
+    await run();
+    calls.length = 0;
+    save("intermediate");
+    change = true;
+  }
+  for (let i = 0; i < 4; i++) { await run(); now += 61000; }
+  for (const { user_id } of users) {
+    const messages = calls.filter(b => b.chat_id === user_id);
+    assert.equal(messages.length, user_id === 101 ? 2 : 1);
+    if (user_id !== 100) assert.match(messages.at(-1).text, /latest/u);
+    assert.match(messages[0].text, editing ? /ДЗ изменено/u : /Новое ДЗ/u);
+    if (messages.length === 2) assert.match(messages[1].text, /ДЗ изменено/u);
+  }
+});

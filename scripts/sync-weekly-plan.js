@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { weeklySourceCurrent } from "../src/personal/weekly-plan.js";
 import { parseScheduleDate } from "../src/dates.js";
 import { groupKey, displayGroup } from "../src/personal/catalog.js";
 import { boundedBytes, boundedText } from "../src/source/bounded.js";
@@ -51,7 +52,7 @@ try {
   const fingerprint = hash(JSON.stringify([1, effectiveFrom, digests]));
   const dryRun = process.argv.includes("--dry-run");
   const previous = dryRun ? {} : await worker("week-source-status");
-  if (previous.fingerprint === fingerprint) {
+  if (weeklySourceCurrent(previous, fingerprint)) {
     console.log("Weekly source unchanged (" + previous.groups + " groups)");
   } else {
     const { stdout } = await promisify(execFile)(process.env.WEEKLY_PYTHON || "python3",

@@ -201,3 +201,38 @@ test("Main persists only teacher failure and recovery transitions", async t => {
     assert.equal(health().teacherCards.failedAt ?? null, failed ? at("07:00").toISOString() : null);
   }
 });
+
+test("retired teacher command and old consent never record a privacy entry", async () => {
+  const { telegramPrivacy } = await import("../cloudflare/account-privacy.js");
+  const from = { id: 101 }, message = { from, chat: { id: 101, type: "private" }, text: "/teacher" };
+  let calls = 0;
+  const env = { PERSONAL: { fetch() { calls++; throw Error(); } }, PERSONAL_SHARED_SECRET: "fixture" };
+  assert.deepEqual(await telegramPrivacy(env, { message }), {});
+  assert.deepEqual(await telegramPrivacy(env, { callback_query: { message, from, data: "privacy:agree:2:teacher" } }), {});
+  assert.equal(calls, 0);
+});
+
+test("idle teacher poll honors the issuance boundary and invalidates a changed profile", async t => {
+  const { nextTeacherCheck } = await import("../src/personal/teacher-publication.js");
+  assert.equal(nextTeacherCheck(at("06:28")), at("06:30").getTime());
+  assert.equal(nextTeacherCheck(at("15:58")), at("16:00").getTime());
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE teacher_settings(key TEXT PRIMARY KEY,value TEXT)");
+  const set = label => db.prepare("INSERT OR REPLACE INTO teacher_settings VALUES('apply:101',?)")
+    .run(JSON.stringify({ userId: 101, key: "key", label, status: "approved" }));
+  set("first");
+  let calls = 0, now = at("15:58");
+  const env = { DB: sqliteAdapter(db), TEACHER_AUTOCARDS: "true", PERSONAL_ENABLED: "true", MINIAPP_PREVIEW: "all",
+    PERSONAL_SHARED_SECRET: "fixture", PERSONAL: { fetch: async () => {
+      calls++;
+      return Response.json({ outcome: "skipped", nextCheckAt: nextTeacherCheck(now) });
+    } } };
+  await publishApprovedTeachers(env, now);
+  await publishApprovedTeachers(env, now = at("15:59"));
+  assert.equal(calls, 1);
+  await publishApprovedTeachers(env, now = at("16:00"));
+  set("second");
+  await publishApprovedTeachers(env, now = at("16:01"));
+  assert.equal(calls, 3);
+});

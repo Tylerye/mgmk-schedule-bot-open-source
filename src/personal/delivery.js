@@ -7,7 +7,7 @@ import { buildScheduleWidget } from "./widget.js";
 import { lessonDetailsChanges } from "./lesson-summary.js";
 import { escapeHtml } from "../schedule/format.js";
 import { ownerAlertDailyLimit } from "./parser-alert.js";
-import { dateInTimezone } from "../dates.js";
+import { addDays, dateInTimezone } from "../dates.js";
 import { backgroundPolicy } from '../background-policy.js';
 import { matchesCardScreen, readScreenState, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
@@ -96,6 +96,18 @@ export async function telegramOperation(store, client, user, key, method, body, 
   const sendAt = clock?.() ?? Date.now();
   let slot = Number.isFinite(preclaimed) && (user.last_api_at ?? 0) + interval <= preclaimed
     && sendAt - preclaimed <= PRECLAIM_FRESH_MS && sendAt >= cooldownUntil ? { claimedAt: preclaimed } : null;
+  if (deferEditStamp && !inline && store.dueSlot && clock) {
+    const block = await store.dueSlot();
+    if (block) {
+      const delay = block.at - clock();
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      // A 429 in another invocation advances the same durable gate.
+      const gate = await store.first("SELECT next_at FROM rate_gate WHERE key='telegram'");
+      const at = clock();
+      if (gate?.next_at === block.end && at >= block.at && at < block.at + 84
+        && at >= cooldownUntil && at >= user.last_api_at + interval) slot = { claimedAt: at };
+    }
+  }
   let recorded = false;
   const first = clock?.() ?? now;
   if (!slot && !deferEditStamp && (user.last_api_at ?? 0) + interval <= first) {
@@ -697,9 +709,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
   }, { deliveryMode: catchUp ? undefined : jobMode, dueOnly: catchUp, onInbox, clock, ideaJob });
 }
 
-// The overdue deadline survives a crash. Invalidate the old Telegram hash
-// before editing: a new publication could otherwise render the old text and
-// mistake an interrupted edit for an already-correct message.
+// A profile lease protects today's and tomorrow's single-part receipts.
+// Other dates and legacy locks still need an explicit pre-send marker.
 async function editDueCard(store, user, candidate, next, date, { client, clock, token, complete, lockGuard, deferEditStamp }) {
   const { card, rendered, hash } = candidate;
   const id = user.user_id, group = user.group_id, day = card.date;
@@ -714,24 +725,33 @@ async function editDueCard(store, user, candidate, next, date, { client, clock, 
   const args = teacher ? [id, token, id, user.epoch, user.next_due, day, card.schedule.dataset]
     : [id, token, id, group, user.epoch, user.next_due, day, group, card.schedule_hash];
   const update = "UPDATE cards SET parts=? WHERE user_id=? AND group_id=? AND date=? AND parts=?" + guard;
-  const marked = await store.run(update + " AND NOT EXISTS(SELECT 1 FROM jobs WHERE user_id=? AND status='pending')"
-    + " AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='pending')",
-    pending, id, group, day, original, ...args, id, id);
-  if (!marked.meta.changes) return false;
+  const today = dateInTimezone(date, "Europe/Minsk");
+  const protectedEdit = deferEditStamp && (day === today || day === addDays(today, 1));
+  const before = protectedEdit ? original : pending;
+  const idle = " AND NOT EXISTS(SELECT 1 FROM jobs WHERE user_id=? AND status='pending')"
+    + " AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='pending')";
+  if (protectedEdit) {
+    if (!await store.first("SELECT 1 FROM cards WHERE user_id=? AND group_id=? AND date=? AND parts=?" + guard + idle,
+      id, group, day, original, ...args, id, id)) return false;
+  } else if (!(await store.run(update + idle, pending, id, group, day, original, ...args, id, id)).meta.changes) return false;
+  const stamp = protectedEdit ? at => deferEditStamp(at, [
+    "UPDATE cards SET parts=? WHERE user_id=? AND group_id=? AND date=? AND parts=?" + lockGuard,
+    pending, id, group, day, original, id, token,
+  ]) : deferEditStamp;
   const part = card.parts[0];
   const result = await telegramOperation(store, client, user, "", "editMessageText", {
     chat_id: id, message_id: part.id, text: rendered.parts[0], parse_mode: "HTML",
     disable_web_page_preview: true, disable_notification: !user.sound, reply_markup: rendered.keyboard,
-  }, date.getTime(), { queuedEdit: true, checkCardTheme: rendered.parts[0].includes("<tg-emoji "), clock, deferEditStamp });
+  }, date.getTime(), { queuedEdit: true, checkCardTheme: rendered.parts[0].includes("<tg-emoji "), clock, deferEditStamp: stamp });
   if (result.blocked) return true; // telegramOperation already disabled the recipient.
   const statements = [];
-  let expectedParts = pending;
+  let expectedParts = before;
   if (result.done || (result.replaceable && !teacher)) {
     const updated = result.done ? { ...part, hash, themeAccepted: result.result.themeAccepted }
       : { ...part, id: null, hash: null, replacementFor: part.id };
     const parts = [updated];
     expectedParts = JSON.stringify(parts);
-    statements.push([update, expectedParts, id, group, day, pending, ...args]);
+    statements.push([update, expectedParts, id, group, day, before, ...args]);
   }
   const cardGuard = " AND EXISTS(SELECT 1 FROM cards WHERE user_id=? AND group_id=? AND date=? AND parts=?)";
   const cardArgs = [id, group, day, expectedParts];
