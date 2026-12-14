@@ -45,6 +45,9 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
   let current = null;
   let tableSeen = false;
   let footerSeen = false;
+  // Some PDFs omit the signature. A closing bottom border after the last row
+  // still proves the table ended: page breaks use "+----" rows instead.
+  let closedSeen = false;
   let dataRows = 0;
   let accountedRows = 0;
   const structuralErrors = [];
@@ -62,7 +65,7 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
   for (const page of pdf.pages) for (const [rowIndex, pdfRow] of page.rows.entries()) {
     const line = clean(studentTableLine(page.rows, rowIndex));
     const ref = { page: page.pageNumber, row: rowIndex + 1, raw: pdfRow.line };
-    if (border(line)) continue;
+    if (border(line)) { if (/^[L└]/u.test(line) && tableSeen) closedSeen = true; continue; }
     if (heading(line)) continue;
     if (footer(line)) { footerSeen = true; continue; }
     if (!/[¦|]/u.test(line)) {
@@ -75,6 +78,7 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
       continue;
     }
     if (footerSeen) { structuralErrors.push({ message: "Table data after footer", ...ref }); continue; }
+    closedSeen = false;
     const cells = line.split(/[¦|]/u).map(clean);
     if (/^(?:No|гр\.)$/iu.test(cells[1]) || cells[3] === "Предмет") { tableSeen = true; continue; }
     if (cells.every(cell => !cell)) continue;
@@ -147,7 +151,7 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     if (outsideMark && !(knownMark && label.toLowerCase() === outsideMark.toLowerCase()))
       lesson.notes.push({ text: outsideMark, ...ref });
   }
-  if (!tableSeen || !groups.size || !footerSeen) structuralErrors.push({ message: "Incomplete student table envelope" });
+  if (!tableSeen || !groups.size || !(footerSeen || closedSeen)) structuralErrors.push({ message: "Incomplete student table envelope" });
   const scheduleSet = bells?.previous && date < bells.effectiveFrom ? bells.previous : bells;
   const dayEvents = scheduleSet?.[dayKey(date)] ?? [];
   const schedules = [];

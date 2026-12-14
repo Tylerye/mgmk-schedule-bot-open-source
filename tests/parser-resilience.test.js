@@ -118,3 +118,15 @@ test("teacher schedules omit only an ambiguous or missing teacher and keep untim
   assert.equal(await storeTeacherResult(db, job, payload), false);
   assert.equal(await storeTeacherResult(db, job, { ...payload, skippedTeachers: seen.slice(1) }), true);
 });
+
+test("a closed table without the signature line is complete; an unclosed one is not", () => {
+  const rows = [lesson("1А", 1), "+----+--+", lesson("2Б", 1)];
+  const run = lines => parseAllGroupSchedules(pdf([header, ...lines]), { bells });
+  const closed = run([...rows, "L----+--+--------------+---+----------------"]);
+  assert.deepEqual(closed.structuralErrors, []);
+  assert.equal(closed.schedules.length, 2);
+  assert.deepEqual(run(rows).structuralErrors.map(e => e.message), ["Incomplete student table envelope"]);
+  // A bottom border followed by more rows is a page break, not the end.
+  const reopened = run([lesson("1А", 1), "L----+--+", lesson("2Б", 1)]);
+  assert.deepEqual(reopened.structuralErrors.map(e => e.message), ["Incomplete student table envelope"]);
+});
