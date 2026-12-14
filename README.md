@@ -14,9 +14,19 @@
 - Личные домашние задания и задания от преподавателей.
 - Кабинет преподавателя с расписанием, автокарточками и заданиями для групп.
 
-<!--
 ## Скриншоты
--->
+
+<p align="center">
+  <img src="docs/media/01-winter-demo.gif" width="360" alt="Зимняя демонстрация бота МГМК">
+</p>
+
+<p align="center">
+  <img src="docs/media/02-schedule.webp" width="18%" alt="Расписание и текущий урок">
+  <img src="docs/media/03-homework.webp" width="18%" alt="Домашние задания рядом с уроками">
+  <img src="docs/media/04-homework-photos.webp" width="18%" alt="Фотографии к заданию">
+  <img src="docs/media/05-search.webp" width="18%" alt="Поиск группы и кабинета">
+  <img src="docs/media/06-profile.webp" width="18%" alt="Профиль и настройки">
+</p>
 
 ## Стек
 

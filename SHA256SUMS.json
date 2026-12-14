@@ -49,7 +49,7 @@
   },
   {
     "path": "README.md",
-    "sha256": "1a1ccdc44fe2dac4ac1174d4dfa79a8dc3204da34fa9ef6690f165080482d1af"
+    "sha256": "0a4d0c7595e62797810940b6320eb981b719f4500e73afd92162a11cbf1c738a"
   },
   {
     "path": "RELEASE_MANIFEST.json",
@@ -154,6 +154,30 @@
   {
     "path": "config/subject-aliases.json",
     "sha256": "b457eea44a2c364841eaadbcd77d328ab014e18d7db7fc976ae8dac0611c4ffd"
+  },
+  {
+    "path": "docs/media/01-winter-demo.gif",
+    "sha256": "1104c5cd0dc48b74e0409159d3d115097a8188c635b2971f68db4422516739ad"
+  },
+  {
+    "path": "docs/media/02-schedule.webp",
+    "sha256": "c5f7f36c111f3205af4f05cc6ff9027e397b35f5ac015ace3a1c9fb1eff8a1b3"
+  },
+  {
+    "path": "docs/media/03-homework.webp",
+    "sha256": "37b70981b111870d266d0ca51102d5b4d9bddf4de3564d8765689a676ac355bf"
+  },
+  {
+    "path": "docs/media/04-homework-photos.webp",
+    "sha256": "54566346215dae520d7e6efe96adb90df4005fa4259dd3b62091e23bb28e249e"
+  },
+  {
+    "path": "docs/media/05-search.webp",
+    "sha256": "9312401c83644f03a617f22488f5ae5998e31feb3e36e55b96f78260add33a96"
+  },
+  {
+    "path": "docs/media/06-profile.webp",
+    "sha256": "71cb8928bd9b60acb50872e41a29f4e3fa87fb711207509c5efd25d194413a72"
   },
   {
     "path": "docs/personal-write-costs.md",
