@@ -353,6 +353,16 @@ export default {
     const store = new PersonalStore(env.DB, env);
     const now = new Date();
     let started = false;
+    // Internal relay only. A matching uploading -> terminal/pending CAS
+    // consumes the reservation exactly once. Lost callbacks cannot refund.
+    const resumeUpload = grant => {
+      if (!grant || grant.day !== now.toISOString().slice(0, 10)) return false;
+      store.reserved = grant.reserved;
+      store.read += grant.read;
+      store.written += grant.written;
+      started = true;
+      return true;
+    };
     try {
       if (path === "/privacy/entry" || path === "/privacy/delete" || path === "/privacy/delete-status") {
         const { userId, channel, entry, accept, legacy, lang: requestedLang, messageId } = await readJson(request, 512);
@@ -456,9 +466,11 @@ export default {
         if (path === "/miniapp/upload-rejected") {
           if (!Number.isSafeInteger(input.update_id) || input.update_id >= 0
             || !itemIdValid(input.itemId) || typeof input.reservationId !== "string") return json({ ok: false }, 400);
-          await store.run("DELETE FROM inbox WHERE update_id=? AND user_id=? AND status='uploading' "
+          const released = await store.run((input.uncertain ? "UPDATE inbox SET status='conflict',payload='{}'" : "DELETE FROM inbox")
+            + " WHERE update_id=? AND user_id=? AND status='uploading' "
             + "AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.reservationId')=?",
           input.update_id, userId, Number(input.itemId), input.reservationId);
+          if (released.meta.changes && input.grant?.reservationId === input.reservationId) resumeUpload(input.grant);
           return json({ ok: true });
         }
         if (path === "/miniapp/directory") {
@@ -512,8 +524,12 @@ export default {
           if (prior?.status === "done") return await mediaReceipt(store, input, { complete: true });
           if (paused) return uploadConflict("uploads_paused");
           if (prior) return priorUpload(prior, cutoff);
+          if (input.statusOnly) {
+            const busy = await store.first("SELECT 1 FROM inbox WHERE user_id=? AND status='uploading' AND received_at>? LIMIT 1", userId, cutoff);
+            return busy ? uploadConflict("upload_busy") : json({ missing: true });
+          }
           if (!canAttach(state, item, input.type)) return uploadConflict("attachment_limit");
-          const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
+          const budget = await store.budget(now, input.combined ? 2 : 1, { lane: "interactive" }); started = true;
           if (budget.mode === "stopped") return json({ ok: false }, 503);
           const reservationId = crypto.randomUUID();
           const reservation = await store.run("INSERT OR IGNORE INTO inbox(update_id,user_id,status,payload,received_at,completed_at) "
@@ -534,7 +550,10 @@ export default {
             return json({ ok: false }, 409);
           }
           const caption = item.media?.length ? "" : homeworkMediaCaption(item, user);
-          return json({ caption, reservationId });
+          if (!input.combined) return json({ caption, reservationId });
+          started = false;
+          return json({ caption, reservationId, grant: { reservationId, day: now.toISOString().slice(0, 10),
+            reserved: store.reserved, read: store.read, written: store.written } });
         }
         return new Response(await miniAppView(store, userId, now, input.v === 1,
           input.countOpen === true && String(userId) !== String(env.ADMIN_USER_ID), reminderAllowed(env, userId)),
@@ -596,7 +615,17 @@ export default {
         }
       }
       const botInbox = path === "/inbox" && !app;
-      const budget = await store.budget(now, path === "/tick" ? 2 : 1, {
+      const grant = app && update.action === "hw:media" && update.grant;
+      let prepaid = false;
+      if (grant) {
+        delete update.grant;
+        const queued = await store.run("UPDATE inbox SET status='pending',payload=?,completed_at=NULL WHERE update_id=? AND user_id=? "
+          + "AND status='uploading' AND json_extract(payload,'$.id')=? AND json_extract(payload,'$.reservationId')=?",
+          JSON.stringify(update), update.update_id, update.userId, update.id, grant.reservationId);
+        if (!queued.meta.changes) return uploadConflict("upload_uncertain");
+        prepaid = resumeUpload(grant);
+      }
+      const budget = prepaid ? { mode: "normal" } : await store.budget(now, path === "/tick" ? 2 : 1, {
         with: botInbox ? [admitAfterReserve(enqueueStatement(update, now.getTime()))] : [],
         service: path === "/health",
         router: ["/tick", "/tick/inbox", "/tick/delivery", "/tick/due", "/tick/fanout"].includes(path),
@@ -649,7 +678,7 @@ export default {
       if (path === "/inbox") {
         if (app) {
           if (update.action === "hw:media") {
-            await store.run("UPDATE inbox SET status='pending',payload=?,completed_at=NULL WHERE update_id=? AND user_id=? AND status='uploading' AND json_extract(payload,'$.id')=?",
+            if (!grant) await store.run("UPDATE inbox SET status='pending',payload=?,completed_at=NULL WHERE update_id=? AND user_id=? AND status='uploading' AND json_extract(payload,'$.id')=?",
               JSON.stringify(update), update.update_id, update.userId, update.id);
           } else await enqueuePersonalUpdate(store, update);
           const status = () => store.first("SELECT update_id,user_id,payload,status FROM inbox WHERE update_id=? AND user_id=?", update.update_id, update.userId);

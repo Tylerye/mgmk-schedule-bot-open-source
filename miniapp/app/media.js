@@ -1,3 +1,4 @@
+import { drafts, saveFiles, removeFile } from "./album-drafts.js";
 import { state, atLeast, findTask, photosOf, haptic, webApp, words } from "./model.js";
 import { make, button, confirmAction, icon } from "./ui.js";
 import { modalLayer, overlay } from "./nav.js";
@@ -21,6 +22,7 @@ const previewStarts = [];
 const previewsPerMinute = 8;
 async function previewSlot(isQueued) {
   while (isQueued()) {
+    if (typeof state !== "undefined" && state.pending?.total) { await new Promise(resolve => setTimeout(resolve, 250)); continue; }
     const now = Date.now();
     while (previewStarts.length && now - previewStarts[0] >= 60000) previewStarts.shift();
     const wait = Math.max(quietUntil - now, previewStarts.length >= previewsPerMinute ? previewStarts[0] + 60000 - now : 0);
@@ -57,7 +59,18 @@ async function loadThumbs(item, entries) {
     if (!missing.length) return;
     const files = missing.map(({ file }) => ({ index: file.index, key: file.key }));
     previewStarts.push(Date.now());
-    const data = await api("thumbs", { itemId: String(item.id), files }, { blob: true, timeout: 15000 });
+    const batch = () => api("thumbs", { itemId: String(item.id), files }, { blob: true, timeout: 15000 });
+    let data;
+    for (;;) {
+      try { data = await batch(); break; }
+      catch (error) {
+        if (error?.status !== 429) throw error;
+        quietUntil = Date.now() + 30000;
+        await previewSlot(() => pending().length > 0);
+        if (!pending().length) return;
+        previewStarts.push(Date.now());
+      }
+    }
     const blobs = await unpackThumbs(data, files.length);
     missing.forEach((entry, i) => {
       if (blobs[i] && entry.active()) void keepPhoto(entry.key, blobs[i]);
@@ -202,7 +215,7 @@ export function draftThumb(source, label, remove, heal) {
   image.alt = ""; image.decoding = "async";
   whenBroken(image, tile, heal);
   tile.append(image);
-  if (source) Promise.resolve(source).then(url => { if (url) image.src = url; }).catch(() => tile.classList.add("broken"));
+  if (source) Promise.resolve(source).then(url => { if (url) image.src = url; }).catch(error => { if ([403, 404].includes(error?.status)) tile.classList.add("broken"); });
   const drop = button(null, "thumb-x", remove);
   drop.append(icon("close"));
   drop.setAttribute("aria-label", words().removeAttachment + " · " + label);
@@ -216,6 +229,7 @@ export function draftThumb(source, label, remove, heal) {
 export function attachments(item) {
   const box = make("section", null, "media");
   box.append(make("h2", words().attachments));
+  showFailures(item, box);
   const uploading = state.pending?.total && state.pending.item === item.id ? state.pending : null;
   if (uploading) box.append(make("p", words().uploading(uploading.index, uploading.total)
     + (uploading.retrying ? " · " + words().uploadRetry : ""), "upload-note"));
@@ -233,7 +247,7 @@ export function attachments(item) {
     whenBroken(image, tile, () => healPhoto(item, file.index));
     // The full-size viewer stays independent of a pending batch.
     photoUrl(item, file.index).then(url => { if (url) { image.src = url; number.remove(); } })
-      .catch(() => tile.classList.add("broken"));
+      .catch(error => { if ([403, 404].includes(error?.status)) tile.classList.add("broken"); });
     grid.append(tile);
   }
   // Photos on their way show at once from the phone, dimmed until they land.
@@ -254,7 +268,7 @@ export function attachments(item) {
     if (preview) row.append(button(words().download, "link", () => downloadFile(item,file)));
     grid.append(row);
   }
-  if (!grid.childElementCount && !uploading) return null;
+  if (!grid.childElementCount && !uploading && box.childElementCount === 1) return null;
   if (grid.childElementCount) box.append(grid);
   return box;
 }
@@ -346,19 +360,50 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 // finish even after its slot expires, so keep that same ID until the deadline.
 const retryUpload = error => error?.status === undefined || error.status === 429 || error.status === 503
   || (error.status === 409 && error.reason === "upload_busy");
-async function sendFile(item, file, waiting, compact) {
+const failures = new Map();
+let restored = false;
+export async function recoverAlbums() {
+  if (restored || state.pending || !state.data?.group?.id) return;
+  restored = true;
+  const files = await drafts();
+  for (const id of new Set(files.map(e => e.task))) {
+    const item = findTask(id);
+    const entries = files.filter(e => e.task === id && e.group === state.data?.group?.id);
+    if (!item || !entries.length) continue;
+    const queue = [];
+    for (const entry of entries) {
+      if (["failed", "uncertain"].includes(entry.phase)) failures.set(entry.id, entry);
+      else queue.push(entry);
+    }
+    if (state.pending) { restored = false; return; }
+    if (queue.length) await uploadAll(item, queue);
+  }
+  if (files.length) render();
+}
+
+async function sendFile(item, file, waiting, compact, entry = { id: requestId() }) {
   const deadline = Date.now() + 200000;
-  const id = requestId();
+  const { id } = entry;
+  let check = entry.phase === "sending";
   for (let attempt = 0; ; attempt++) {
-    const form = new FormData();
-    form.set("itemId", String(item.id));
-    form.set("requestId", id);
-    form.set("file", file, file.name);
-    try { return await api("media", null, { form, compact, timeout: Math.min(90000, deadline - Date.now()) }); }
-    catch (error) {
-      const status = error?.status;
-      const delay = status === 429 ? 30000 : [3000, 8000, 15000, 30000][Math.min(attempt, 3)];
+    try {
+      if (check) {
+        const status = await api("media?status=1", { itemId: String(item.id), requestId: id });
+        if (status.item) return status;
+        if (!status.missing || Date.now() - entry.created > 3600000)
+          throw Object.assign(new Error("unknown"), { status: 409, reason: "upload_uncertain" });
+      }
+      entry.phase = "sending";
+      if (entry.task) await saveFiles([entry]);
+      const form = new FormData();
+      form.set("itemId", String(item.id));
+      form.set("requestId", id);
+      form.set("file", file, file.name);
+      return await api("media", null, { form, compact, timeout: Math.min(90000, Math.max(1, deadline - Date.now())) });
+    } catch (error) {
+      const delay = error?.status === 429 ? 30000 : [3000, 8000, 15000, 30000][Math.min(attempt, 3)];
       if (!retryUpload(error) || Date.now() + delay >= deadline) throw error;
+      check = true;
       waiting();
       await pause(delay);
       if (Date.now() >= deadline) throw error;
@@ -366,61 +411,100 @@ async function sendFile(item, file, waiting, compact) {
   }
 }
 
-// Files go one by one: the server admits a single upload per user at a time.
+function showFailures(item, box) {
+  for (const entry of failures.values()) {
+    if (entry.task !== item.id || entry.group !== state.data.group?.id) continue;
+    const uncertain = entry.phase === "uncertain";
+    const en = state.lang === "en";
+    const label = uncertain ? words().uploadUncertain : en ? "Not sent" : "Не отправлено";
+    const row = make("p", entry.file.name + " · " + label + " ", "upload-note");
+    if (!uncertain) row.append(button(en ? "Retry" : "Повторить", "", () => {
+      if (!state.pending) void uploadAll(item, [{ ...entry, phase: "sending" }]);
+    }));
+    row.append(button(en ? "Dismiss" : "Убрать", "", () => {
+      failures.delete(entry.id);
+      void removeFile(entry.id);
+      render();
+    }));
+    box.append(row);
+  }
+}
+
 export async function uploadAll(item, entries) {
   if (state.pending) return;
   const limits = state.data.mediaLimits ?? { p: 15, d: 5 };
   const used = { p: photosOf(item).length, d: (item.media ?? []).length - photosOf(item).length };
   const room = { p: limits.p - used.p, d: limits.d - used.d };
-  const queue = entries.filter(entry => room[entry.kind]-- > 0);
-  const skipped = entries.length - queue.length;
+  const created = Date.now();
+  const queue = entries.filter(entry => entry.id || room[entry.kind]-- > 0).map((entry, position) => entry.id ? entry :
+    { file: entry.file, kind: entry.kind, task: item.id, group: state.data.group?.id, created, position, id: requestId(), phase: "ready" });
   if (!queue.length) return say(words().limit);
-  const prepared = new Map();
-  const prepare = index => {
-    const entry = queue[index];
-    if (entry) prepared.set(index, entry.kind === "p" ? compress(entry.file) : Promise.resolve(entry.file));
-  };
-  // Keep the pipeline three files deep so a full album cannot decode 15 photos at once.
-  for (let index = 0; index < 3; index++) prepare(index);
-  state.flash = null;
   const previews = queue.map(entry => entry.kind === "p" ? URL.createObjectURL(entry.file) : null);
-  let sent = 0;
+  let sent = 0, uncertain = false;
+  state.flash = null;
+  state.pending = { index: 1, total: queue.length, item: item.id, previews };
   try {
-    // A quick change still on its way (a done mark) is confirmed first: one request at a time.
-    state.pending = { index: 1, total: queue.length, item: item.id, previews };
     render();
     await settled();
+    if (!entries[0].id) {
+      // Persist the whole album atomically before the first network request.
+      for (let i = 0; i < queue.length; i += 3) await Promise.all(queue.slice(i, i + 3).map(async entry => {
+        if (entry.kind === "p") entry.file = await compress(entry.file);
+      }));
+      if (!await saveFiles(queue)) {
+        state.flash = state.lang === "en" ? "Keep the app open until upload finishes" : "Не закрывай приложение до конца загрузки";
+      }
+    }
     for (const [index, entry] of queue.entries()) {
       state.pending = { index: index + 1, total: queue.length, item: item.id, previews };
       render();
-      const file = await prepared.get(index);
-      prepared.delete(index);
-      if (file.size > (entry.kind === "p" ? 10 : 20) * 1024 * 1024) throw Object.assign(new Error("size"), { status: 413 });
+      const { file } = entry;
       const known = new Set((findTask(item.id)?.media ?? []).map(entry => entry.key));
-      const upload = sendFile(item, file, () => {
-        if (state.pending?.retrying) return;
-        state.pending = { ...state.pending, retrying: true };
-        render();
-      }, index + 1 < queue.length);
-      prepare(index + 3);
-      const result = await upload;
+      let result;
+      try {
+        if (file.size > (entry.kind === "p" ? 10 : 20) * 1024 * 1024) throw Object.assign(new Error("size"), { status: 413 });
+        result = await sendFile(item, file, () => {
+          state.pending = { ...state.pending, retrying: true };
+          render();
+        }, index + 1 < queue.length, entry);
+      } catch (error) {
+        const unknown = error.reason === "upload_uncertain" || (error.status === 502 && error.reason !== "upload_rejected");
+        if (!unknown && ![400, 413, 502].includes(error.status) && !retryUpload(error)) {
+          for (const rest of queue.slice(index)) {
+            rest.phase = "failed";
+            failures.set(rest.id, rest);
+          }
+          await saveFiles(queue.slice(index));
+          throw error;
+        }
+        uncertain ||= unknown;
+        entry.phase = unknown ? "uncertain" : "failed";
+        failures.set(entry.id, entry);
+        await saveFiles([entry]);
+        continue;
+      }
       if (result.status === "media") {
         if (result.item.id !== item.id || !state.data.homework.some(task => task.id === item.id)) throw new Error("stale");
         accept({ ...state.data, homework: state.data.homework.map(task => task.id === item.id
           ? { ...task, media: result.item.media } : task) });
       } else accept(result);
       sent++;
+      failures.delete(entry.id);
+      await removeFile(entry.id);
       if (entry.kind === "p") seedPhoto(photosOf(findTask(item.id)).find(sent => !known.has(sent.key))?.key, file);
     }
-    haptic("success");
-    if (skipped) state.flash = queue.length ? words().cut(queue.length) : words().limit;
+    if (sent < queue.length) {
+      state.flash = words().uploadPartial(sent, queue.length) + (uncertain ? words().uploadUncertain : words().failed);
+      await syncAttachments(null, true);
+    } else {
+      haptic("success");
+      state.flash = entries.length > queue.length ? words().cut(queue.length) : null;
+    }
   } catch (error) {
     const text = words();
     const conflict = error?.reason === "uploads_paused" ? text.uploadPaused
-      : error?.reason === "attachment_limit" ? text.limit
-      : error?.reason === "upload_uncertain" ? text.uploadUncertain : text.failed;
+      : error?.reason === "attachment_limit" ? text.limit : text.failed;
     fail(error, { conflict });
-    if (retryUpload(error) || error?.status === 502) state.flash = text.uploadUncertain;
     if (sent) state.flash = text.uploadPartial(sent, queue.length) + state.flash;
     state.pending = { action: true };
     render();

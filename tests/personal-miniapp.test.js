@@ -326,6 +326,20 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
     return main.fetch("http://local/app/api/media" + (compact ? "?reply=media" : ""), { method: "POST",
       headers: { authorization: signed(), "content-type": encoded.headers.get("content-type") }, body: await encoded.arrayBuffer() });
   };
+  await reset();
+  const half = new Response(form("request_half_photo"));
+  const bytes = await half.arrayBuffer();
+  const beforeHalf = await writes();
+  const cut = await main.fetch("http://local/app/api/media", { method: "POST",
+    headers: { authorization: signed(), "content-type": half.headers.get("content-type") }, body: bytes.slice(0, bytes.byteLength / 2) });
+  assert.equal(cut.status, 400);
+  assert.deepEqual(await ok(await api("media?status=1", { itemId: "11", requestId: "request_half_photo" })), { missing: true });
+  assert.equal(await writes(), beforeHalf);
+  await ok(await upload("request_half_photo"));
+  const afterHalf = await writes();
+  assert.equal((await ok(await api("media?status=1", { itemId: "11", requestId: "request_half_photo" }))).item.media.length, 1);
+  assert.equal(await writes(), afterHalf);
+  assert.deepEqual(traffic.splice(0), ["sendPhoto"]);
   const attached = await pair("hw:media", async () => {
     await ok(await chat("hw:media", { media: { t: "p", id: "fixture_photo", u: "fixture_unique" }, caption: "" }));
     const current = JSON.parse(await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value"));
@@ -538,10 +552,10 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   const ambiguousStart = await writes();
   assert.equal((await upload("request_rejected")).status, 502);
   const ambiguousWrites = await writes() - ambiguousStart;
-  assert.equal(await db.prepare("SELECT count(*) n FROM inbox WHERE status='uploading'").first("n"), 1);
+  assert.equal(await db.prepare("SELECT count(*) n FROM inbox WHERE status='uploading'").first("n"), 0);
   const beforeRetry = traffic.length;
   const busy = await conflict(await upload("request_rejected"));
-  const competing = await conflict(await upload("request_competing"));
+  const competing = await ok(await api("media?status=1", { itemId: "11", requestId: "request_competing" }));
   assert.equal(traffic.length, beforeRetry);
   const lateUpload = await appUpdateId(owner, "request_rejected");
   await db.prepare("UPDATE inbox SET received_at=? WHERE update_id=?").bind(now - 120000, lateUpload).run();
@@ -551,10 +565,12 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   const uncertain = { ok: false, reason: "upload_uncertain" };
   assert.deepEqual({ paused, photos, files, total, savedConflict, afterTelegram, pending, busy, competing, expired }, {
     paused: { ok: false, reason: "uploads_paused" }, photos: limit, files: limit, total: limit,
-    savedConflict: uncertain, afterTelegram: uncertain, pending: occupied, busy: occupied, competing: occupied, expired: uncertain,
+    savedConflict: uncertain, afterTelegram: uncertain, pending: occupied, busy: uncertain, competing: { missing: true }, expired: uncertain,
   });
   assert.equal((await personal.fetch("http://local/miniapp/upload", { method: "POST",
     headers: { authorization: "Bearer " + shared }, body: JSON.stringify({ userId: owner, itemId: 11, type: "p", update_id: 0 }) })).status, 400);
+  // Simulate a still-live reservation whose callback arrives late.
+  await db.prepare("UPDATE inbox SET status='uploading',payload=? WHERE update_id=?").bind('{"id":11}', lateUpload).run();
   await ok(await chat("hw:media", { source: "miniapp", update_id: lateUpload, id: 11,
     media: { t: "p", id: "fixture_late_photo", u: "fixture_late_unique" } }));
   assert.equal((await ok(await upload("request_rejected"))).homework[0].media.length, 1);

@@ -77,7 +77,13 @@ export async function openUpload(request) {
     const estimated = bytesDeclared ? bytesDeclared - offset - footer.length : null;
     return { file, itemId, requestId, sample: sample.subarray(0,sampled), estimated,
       cancel: () => reader.cancel().catch(() => {}),
-      body(chatId, type, caption, limit) {
+      async prepare(chatId, type, limit) {
+        const parts = [];
+        for await (const chunk of this.body(chatId, type, "", limit, true)) parts.push(chunk);
+        const fileBody = new Blob(parts);
+        return caption => this.body(chatId, type, caption, limit, false, fileBody);
+      },
+      body(chatId, type, caption, limit, raw = false, fileBody) {
         const out = "mgmk-" + crypto.randomUUID();
         const scalar = (name,value) => "--" + out + '\r\nContent-Disposition: form-data; name="' + name + '"\r\n\r\n' + value + "\r\n";
         const name = file.name.replace(/["\r\n\\]/gu,"_");
@@ -86,7 +92,7 @@ export async function openUpload(request) {
         const keep = footer.length + 2;
         let pending = new Uint8Array(0), sent = 0;
         async function* encode() {
-          yield bytes(header);
+          if (!raw) yield bytes(header);
           async function* chunks() {
             yield* leading;
             if (carry?.length) yield carry;
@@ -119,8 +125,11 @@ export async function openUpload(request) {
           if (!sent && !last) throw invalid();
           if (sent + last > limit) throw new InputError(413,"file size");
           if (last) yield pending.subarray(0,last);
-          yield bytes("\r\n--" + out + "--\r\n");
+          if (!raw) yield bytes("\r\n--" + out + "--\r\n");
         }
+        if (raw) return encode();
+        if (fileBody) return { headers: { "content-type": "multipart/form-data; boundary=" + out },
+          body: new Blob([header, fileBody, "\r\n--" + out + "--\r\n"]) };
         const iterator = encode();
         return { headers: { "content-type": "multipart/form-data; boundary=" + out }, body: new ReadableStream({
           async pull(controller) {

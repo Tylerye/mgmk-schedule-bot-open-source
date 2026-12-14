@@ -7,7 +7,8 @@ import { profile, renderLegal } from "./screens/profile.js";
 import { ideasScreen } from "./screens/ideas.js";
 import { button, Card, icon, LargeTitle, make, Screen } from "./ui.js";
 import { legalWords } from "./legal.js";
-import { forgetPhotos, prunePhotos } from "./media.js";
+import { drafts } from "./album-drafts.js";
+import { recoverAlbums, forgetPhotos, prunePhotos } from "./media.js";
 import { forgetDevicePhotos, pruneDevicePhotos } from "./device-photos.js";
 import { api, takeLaunch, timing, validAge } from "./start.js";
 export { api, timing };
@@ -291,6 +292,7 @@ function discardCache() {
   void forgetDevicePhotos();
 }
 async function clearAccountCache() {
+  await drafts(true);
   discardCache();
   clearDirectory();
   forgetPhotos();
@@ -311,6 +313,7 @@ async function clearAccountCache() {
 function applyBootstrap(result) {
   if (result.status === "ready") {
     accept(result); notice = null;
+    void recoverAlbums();
     homeworkAfterRender = typeof result.settings?.remind === "boolean" ? homeworkLink : null;
     homeworkLink = null;
     openIdeasAfterRender = !homeworkAfterRender && openIdeasOnBootstrap && Boolean(state.data.ideas);

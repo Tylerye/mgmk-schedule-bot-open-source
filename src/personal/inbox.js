@@ -149,14 +149,21 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     let homework;
     const cardHomework = async through => homework === undefined ? (homework = await readCardHomework(store, user, now, through)) : homework;
     const refreshExistingCards = async (dates, verifyMessageId = null) => {
-      const cards = await store.all("SELECT c.date,j.id AS pending,json_extract(j.payload,'$.manual') AS manual, "
+      const cards = await store.all("SELECT c.date,j.id AS pending,json_extract(j.payload,'$.album') AS album,json_extract(j.payload,'$.manual') AS manual, "
         + "json_extract(j.payload,'$.verifyMessageId') AS verifyMessageId "
         + "FROM json_each(?) d CROSS JOIN cards c ON c.user_id=? AND c.group_id=? AND c.date=d.value "
         + "LEFT JOIN jobs j ON j.id=?||c.date AND j.epoch=? AND j.status='pending' "
         + "WHERE json_extract(c.parts,'$[0].id') IS NOT NULL",
       JSON.stringify(dates), user.user_id, user.group_id, `${user.user_id}:card:`, user.epoch);
       for (const card of cards) {
-        if (!card.pending) jobs.push(job(user, "card", card.date, { priority: 0, payload: {
+        if (app && update.action === "hw:media" && update.compact) {
+          // A single durable fallback for an interrupted album.
+          if (!card.pending) jobs.push(job(user, "card", card.date, { priority: 0, due: now.getTime() + 120000,
+            payload: { album: true, existingOnly: true } }));
+        } else if (card.album) {
+          jobs.push(["UPDATE jobs SET due=?,payload=json_set(payload,'$.manual',json('true'),'$.album',json('false'),'$.verifyMessageId',?) WHERE id=?",
+            now.getTime(), verifyMessageId, card.pending]);
+        } else if (!card.pending) jobs.push(job(user, "card", card.date, { priority: 0, payload: {
           manual: true, existingOnly: true, ...(verifyMessageId ? { verifyMessageId } : {}),
         } }));
         else if (verifyMessageId && card.verifyMessageId !== verifyMessageId)

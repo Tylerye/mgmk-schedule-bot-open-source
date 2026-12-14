@@ -95,7 +95,7 @@ async function thumbnailBatch(token, ids) {
   });
 }
 
-export async function miniAppApi(request, env, route) {
+export async function miniAppApi(request, env, route, context) {
   if (!["bootstrap", "media", "file", "thumbs"].includes(route)) return handle(request, env, route);
   const stages = [];
   let start = performance.now();
@@ -104,14 +104,14 @@ export async function miniAppApi(request, env, route) {
     stages.push(name + ";dur=" + Math.max(0, now - start).toFixed(1));
     start = now;
   }
-  const response = await handle(request, env, route, mark)
+  const response = await handle(request, env, route, mark, context)
     .catch(error => fail(error instanceof InputError ? error.status : 503));
   mark("response");
   response.headers.set("Server-Timing", stages.join(", "));
   return response;
 }
 
-async function handle(request, env, route, mark = () => {}) {
+async function handle(request, env, route, mark = () => {}, context) {
   if (!appEnabled(env) || env.PERSONAL_ENABLED !== "true") return fail(404);
   if (request.method !== "POST" && !(route === "file" && request.method === "GET")) return fail(405);
   const url = new URL(request.url);
@@ -122,7 +122,8 @@ async function handle(request, env, route, mark = () => {}) {
   const id = linked ? (proof ? Number(proof.user) : null) : await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
   if (!Number.isSafeInteger(id) || id <= 0) return fail(403);
   if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
-  if (!(await env.MINIAPP_USER.limit({ key: String(id) })).success) return fail(429);
+  const limiter = route === "media" ? env.MINIAPP_UPLOAD ?? env.MINIAPP_USER : env.MINIAPP_USER;
+  if (!(await limiter.limit({ key: String(id) })).success) return fail(429);
   mark("auth");
   // Enrollment is revocable. Check each authenticated request, including a
   // signed download, against the same indexed seat used by the bot.
@@ -192,6 +193,15 @@ async function handle(request, env, route, mark = () => {}) {
     return new Response((await personal("miniapp/ideas", idea)).body, { headers: jsonHeaders });
   }
   if (route === "media") {
+    if (url.searchParams.get("status") === "1") {
+      const { itemId, requestId } = await readJson(request, 256);
+      const update_id = await appUpdateId(id, requestId);
+      if (!itemIdValid(itemId) || !update_id) return fail(400);
+      const status = await personal("miniapp/upload", { itemId, type: "p", update_id, statusOnly: true, requirePrivacy: true, compact: true });
+      if (!status.ok) return status;
+      const result = await status.json();
+      return Response.json(result.complete ? { status: "media", item: result.item } : { missing: true }, { headers: jsonHeaders });
+    }
     const length = Number(request.headers.get("content-length"));
     const max = 20 * MiB + 8192;
     if (length > max) return fail(413);
@@ -206,34 +216,35 @@ async function handle(request, env, route, mark = () => {}) {
       const compact = url.searchParams.get("reply") === "media";
       const receipt = item => compact && item
         ? Response.json({ ok: true, status: "media", item }, { headers: jsonHeaders }) : bootstrap(1);
-      const reservation = await personal("miniapp/upload", { itemId, type, update_id, requirePrivacy: true, compact });
-      mark("upload");
-      if (!reservation.ok) return reservation;
-      const admission = await reservation.json();
-      if (admission.complete) return receipt(admission.item);
       const photo = type === "p";
-      const upload = input.body(String(id), photo ? "photo" : "document", admission.caption, (photo ? 10 : 20) * MiB);
-      let sent;
-      try { sent = await telegram(env.BOT_TOKEN, photo ? "sendPhoto" : "sendDocument", upload.body, upload.headers); }
-      catch (error) {
-        // Our own size limit stopped the stream, so Telegram never got the whole
-        // file: the reservation is released at once. A network failure stays
-        // ambiguous (the photo may have arrived) and keeps it until it expires.
-        if (error instanceof InputError) await personal("miniapp/upload-rejected", { update_id, itemId, reservationId: admission.reservationId });
-        throw error;
-      }
-      const { result: message, rejected } = sent;
-      mark("telegram");
-      if (rejected) {
-        await personal("miniapp/upload-rejected", { update_id, itemId, reservationId: admission.reservationId });
-        return fail(502);
-      }
-      const result = message && collectHomeworkMedia(message);
-      if (!result || result.media.t !== type) return fail(502);
-      const saved = await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId), media: result.media, requirePrivacy: true, compact });
-      mark("inbox");
-      if (!saved.ok) return saved;
-      return receipt(compact && (await saved.json()).item);
+      const field = photo ? "photo" : "document";
+      const prepared = await input.prepare(String(id), field, (photo ? 10 : 20) * MiB);
+      // The complete body is local. Finish even if the WebView disappears.
+      const finish = async () => {
+        const reservation = await personal("miniapp/upload", { itemId, type, update_id, requirePrivacy: true, compact, combined: true });
+        mark("upload");
+        if (!reservation.ok) return reservation;
+        const { complete, item, caption, reservationId, grant } = await reservation.json();
+        if (complete) return receipt(item);
+        const upload = prepared(caption);
+        const sent = await telegram(env.BOT_TOKEN, photo ? "sendPhoto" : "sendDocument", upload.body, upload.headers,
+          AbortSignal.timeout(25000)).catch(() => null);
+        mark("telegram");
+        const result = sent?.result && collectHomeworkMedia(sent.result);
+        if (!result || result.media.t !== type) {
+          const uncertain = !sent?.rejected;
+          await personal("miniapp/upload-rejected", { update_id, itemId, reservationId, uncertain, grant });
+          return Response.json({ ok: false, reason: uncertain ? "upload_uncertain" : "upload_rejected" }, { status: 502, headers: jsonHeaders });
+        }
+        const saved = await personal("inbox", { update_id, source: "miniapp", action: "hw:media", id: Number(itemId),
+          media: result.media, requirePrivacy: true, compact, grant });
+        mark("inbox");
+        if (!saved.ok) return saved;
+        return receipt(compact && (await saved.json()).item);
+      };
+      const work = finish();
+      context?.waitUntil?.(work.then(() => {}, () => {}));
+      return await work;
     } finally { void input.cancel(); }
   }
   const input = request.method === "GET" ? Object.fromEntries(url.searchParams) : await readJson(request, 8192);

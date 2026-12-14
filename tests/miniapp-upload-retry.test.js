@@ -17,12 +17,13 @@ function harness(replies) {
   const context = {
     FormData, File, Response, AbortSignal: { timeout: ms => ms }, authorization: () => "test",
     state: { data: { homework: [{ id: 7, text: "keep" }, { id: 8 }] }, lang: "ru" }, photosOf: () => [], findTask: () => null,
-    render() {}, settled() {}, accept(data) { accepted.push(data); }, haptic() {}, performance, timing() {},
+    saveFiles: () => true, removeFile() {}, render() {}, settled() {}, accept(data) { accepted.push(data); }, haptic() {}, performance, timing() {},
     syncAttachments() { urls.push("sync"); },
     Date: { now: () => clock },
     setTimeout: (callback, ms) => { waits.push(ms); clock += ms; callback(); },
     requestId: () => "id-" + ++ids,
     fetch: async (url, { body: form, signal: timeout }) => {
+      if (typeof form === "string") return Response.json({ missing: true });
       calls.push(form.get("requestId"));
       urls.push(url);
       timeouts.push(timeout);
@@ -69,7 +70,7 @@ test("an album merges only media until the last reply or a single error sync", a
 for (const [reason, message] of [
   ["uploads_paused", /Загрузка вложений сейчас на паузе/u],
   ["attachment_limit", /Больше вложений добавить нельзя/u],
-  ["upload_uncertain", /Обнови ДЗ и проверь вложения перед повтором/u],
+
 ]) {
   test(reason + " stops immediately and explains a partial upload", async () => {
     const single = harness([{ reason }]);
@@ -82,6 +83,12 @@ for (const [reason, message] of [
     assert.match(flash, message);
   });
 }
+
+test("an uncertain upload keeps its id and does not stop the next file", async () => {
+  const run = harness([{ status: "ready" }, { reason: "upload_uncertain" }, { status: "ready" }]);
+  assert.match(await run.album(), /Обнови ДЗ/u);
+  assert.deepEqual(run.calls, ["id-1", "id-2", "id-3"]);
+});
 
 test("old, malformed or unknown 409 responses never retry", async () => {
   for (const reply of [409, "invalid", { reason: "other" }, { reason: ["upload_busy"] }]) {
