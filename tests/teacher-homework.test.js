@@ -8,7 +8,7 @@ import main from "../cloudflare/worker.js";
 import personal from "../personal/worker.js";
 import { personalFixture, sampleSchedule, installSchedules } from "./helpers/personal-fixture.js";
 import { clearDirectoryCache } from "../src/personal/miniapp-directory.js";
-import { applyTeacher, decideTeacher, teacherApplication } from "../cloudflare/teacher-apply.js";
+import { applicationVersion, applyTeacher, decideTeacher, teacherApplication } from "../cloudflare/teacher-apply.js";
 import { clearLessonCache, eraseTeacherData, teacherHomework, studentAssignments } from "../cloudflare/teacher-homework.js";
 import { TelegramClient } from "../src/telegram.js";
 import { addDays, dateInTimezone } from "../src/dates.js";
@@ -301,15 +301,15 @@ test("duplicate pending application sends one applicant receipt, escapes markup 
   assert.equal(messages[1].chat_id, 3);
   assert.match(messages[1].text, /Заявка отправлена.*Иванов &lt;А\. А\.&gt;.*Куратор группы 2К.*Владелец проверит профиль, бот напишет сюда/su);
   await applyTeacher(env, 3, {}, { ...input, curator: null }, directory);
-  assert.equal(messages.length, 4);
+  assert.equal(messages.length, 3);
   assert.match(messages.at(-1).text, /Без кураторской группы/u);
   assert.equal((await applyTeacher(env, 1, {}, input, directory)).item.status, "approved");
-  assert.equal(messages.length, 4);
+  assert.equal(messages.length, 3);
   for (const bad of [{ key: "чужой|xx" }, { curator: "99ZZ" }])
     assert.deepEqual(await applyTeacher(env, 4, {}, { ...input, ...bad }, directory), { ok: false, status: 400 });
   assert.deepEqual(await applyTeacher(env, 4, {}, input), { ok: false, status: 400 });
   assert.deepEqual(await applyTeacher(env, 4, {}, input, async () => { throw new Error("down"); }), { ok: false, status: 503 });
-  assert.equal(messages.length, 4);
+  assert.equal(messages.length, 3);
 });
 
 test("the owner approves only the request shown and one account per teacher", async t => {
@@ -327,7 +327,8 @@ test("the owner approves only the request shown and one account per teacher", as
   assert.match((await decideTeacher(env, tap(shown))).text, /Заявка изменилась/u);
   assert.equal((await teacherApplication(env.DB, 5)).status, "pending");
   assert.match((await decideTeacher(env, tap("tapply:ok:5"))).text, /Заявка изменилась/u);
-  const fresh = messages.filter(m => m.chat_id === owner).at(-1).reply_markup.inline_keyboard[0][0].callback_data;
+  assert.equal(messages.filter(m => m.chat_id === owner && m.method === "sendMessage").length, 1);
+  const fresh = messages.find(m => m.method === "editMessageText").reply_markup.inline_keyboard[0][0].callback_data;
   assert.equal((await decideTeacher(env, tap(fresh))).text, "Подтверждено");
   assert.equal((await teacherApplication(env.DB, 5)).key, "сидоров|сс");
   await applyTeacher(env, 6, {}, { key: "сидоров|сс" }, directory);
@@ -391,4 +392,72 @@ test("curator with personal lessons can assign tomorrow by abbreviation and stor
     await assert.rejects(run({ ...body, text }), { status: 400, message: "text" });
   await assert.rejects(run({ ...input, subject: "История" }), { status: 400, message: "lesson" });
   await assert.rejects(run({ ...input, group: "9Са" }), { status: 400, message: "lesson" });
+});
+
+test("a slow directory cannot resurrect a deleted application or notify either party", async t => {
+  const { env, post } = setup(t);
+  const calls = [];
+  t.mock.method(TelegramClient.prototype, "call", async method => calls.push(method));
+  const original = env.PERSONAL.fetch;
+  env.PERSONAL.fetch = async (target, options) => {
+    if (!target.endsWith("/miniapp/directory")) return original(target, options);
+    await eraseTeacherData(env.DB, 5);
+    return Response.json({ items: [{ id: teacher.key, label: teacher.label }] });
+  };
+  assert.equal((await post(5, { key: teacher.key }, "teacher")).status, 409);
+  assert.equal(await teacherApplication(env.DB, 5), null);
+  assert.deepEqual(calls, []);
+});
+
+const directoryItems = Array.from({ length: 5 }, (_, i) => ({ id: "test" + i, label: "Учитель " + i }));
+const apply = (env, id, index = 0) => applyTeacher(env, id, {}, { key: "test" + index }, async () => directoryItems);
+const decision = data => ({ id: "q", data, from: { id: 1 }, message: { chat: { id: 1 }, message_id: 7 } });
+
+test("one owner notice per ten minutes, versioned ignore and atomic competing approvals", async t => {
+  const { env } = setup(t);
+  const messages = [];
+  t.mock.method(TelegramClient.prototype, "call", async (method, body) => { messages.push({ method, ...body }); });
+  const start = Date.now();
+  t.mock.method(Date, "now", () => start);
+  for (let i = 0; i < 5; i++) await apply(env, 3, i);
+  const owners = () => messages.filter(m => m.chat_id === 1);
+  assert.equal(owners().length, 1);
+  const ignore = owners()[0].reply_markup.inline_keyboard[0][1].callback_data;
+  for (const data of [ignore, "tapply:no:3"])
+    assert.match((await decideTeacher(env, decision(data))).text, /изменилась/u);
+  assert.equal(owners().length, 1);
+  Date.now.mock.mockImplementation(() => start + 600000);
+  await apply(env, 3, 4);
+  await apply(env, 4, 4);
+  assert.equal(owners().length, 3);
+  const [a,b] = owners().slice(1).map(m => m.reply_markup.inline_keyboard[0]);
+  const answers = await Promise.all([a,b].map(row => decideTeacher(env, decision(row[0].callback_data))));
+  assert.equal(answers.filter(x => x.text === "Подтверждено").length, 1);
+  const statuses = await Promise.all([3,4].map(async id => (await teacherApplication(env.DB, id)).status));
+  assert.deepEqual(statuses.sort(), ["approved", "pending"]);
+  const approved = answers[0].text === "Подтверждено" ? a : b;
+  assert.match((await decideTeacher(env, decision(approved[1].callback_data))).text, /изменилась/u);
+});
+
+for (const rejected of [true, false]) test("application receipts distinguish rejection from timeout: " + rejected, async t => {
+  const { env } = setup(t);
+  const calls = [];
+  t.mock.method(TelegramClient.prototype, "call", async (method, body) => {
+    calls.push(body.chat_id);
+    if (calls.length <= 2 || method === "editMessageText" || body.text.includes("Готово"))
+      throw Object.assign(Error("test"), { apiRejected: rejected });
+  });
+  const first = (await apply(env, 3)).item;
+  const code = rejected ? "rejected" : "unknown";
+  assert.equal(first.owner.result, code);
+  assert.equal(first.applicantResult, code);
+  await apply(env, 3);
+  assert.deepEqual(calls, rejected ? [1,3,1,3] : [1,3]);
+  const ok = decision("tapply:ok:3:" + applicationVersion(first));
+  await decideTeacher(env, ok);
+  await decideTeacher(env, ok);
+  assert.equal(calls.filter(id => id === 3).length, rejected ? 3 : 2);
+  const saved = await teacherApplication(env.DB, 3);
+  assert.equal(saved.approvalResult, code);
+  assert.equal(saved.decisionResult, code);
 });

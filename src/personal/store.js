@@ -1,6 +1,18 @@
 import { commandsWhenIdle, manualJobsOnly, personalQuota } from './quota.js';
 import { dateInTimezone } from '../dates.js';
 const stoppedDays = new WeakMap();
+// Only already debited, unused allowances. A cold isolate can overestimate
+// expenditure, never admit work against a refund that D1 hasn't earned.
+const credits = new WeakMap();
+const emptyCredit = { read: 0, written: 0 };
+function creditFor(db, day) {
+  let pool = credits.get(db);
+  if (!pool || pool.day < day) {
+    pool = { day, pending: emptyCredit };
+    credits.set(db, pool);
+  }
+  return pool.day === day ? pool : null;
+}
 const notice = "COALESCE(json_extract(jobs.payload,'$.missingNotice'),json_extract(excluded.payload,'$.missingNotice'))";
 const keepMissingNotice = payload => `CASE WHEN ${notice} IS NULL THEN ${payload} ELSE json_set(${payload},'$.missingNotice',json(${notice})) END`;
 const replaceJob = `payload=${keepMissingNotice('excluded.payload')},revision=excluded.revision,status='pending',completed_at=NULL`;
@@ -249,15 +261,20 @@ export class PersonalStore {
       work = { user: decodeUser(user.results[0]), job: job.results[0] };
     }
     if (row?.token !== token) return false;
+    // A due edit holds the profile until its guarded receipt (or finally).
+    // Stamp even when a concurrent publication invalidates that receipt.
+    let editAt;
+    const deferEditStamp = profile && dueOnly ? at => { editAt = at; } : undefined;
     const releaseProfile = (update) => {
       const [sql, ...args] = update ?? ["UPDATE users SET lease_token=NULL WHERE user_id=?", id];
-      const fields = update ? "lease_token=NULL,lease_until=0," : "lease_until=0,";
+      const fields = (editAt == null ? "" : "last_api_at=?,") + (update ? "lease_token=NULL,lease_until=0," : "lease_until=0,");
+      if (editAt != null) args.unshift(editAt);
       return [sql.replace("UPDATE users SET ", "UPDATE users SET " + fields)
         + " AND lease_token=? RETURNING user_id" + (onInbox
           ? ",(SELECT update_id FROM inbox WHERE user_id=? AND status='pending' ORDER BY update_id LIMIT 1) AS pending" : ""),
         ...args, token, ...(onInbox ? [id] : [])];
     };
-    const unlock = profile ? releaseProfile() : ["UPDATE locks SET expires_at=0" + (onInbox ? ",token=?" : "") + " WHERE user_id=? AND token=?"
+    const unlock = () => profile ? releaseProfile() : ["UPDATE locks SET expires_at=0" + (onInbox ? ",token=?" : "") + " WHERE user_id=? AND token=?"
       + (onInbox ? " RETURNING (SELECT update_id FROM inbox WHERE user_id=? AND status='pending' ORDER BY update_id LIMIT 1) AS pending" : ""),
     ...(onInbox ? [token.slice("delivery:".length)] : []), id, token, ...(onInbox ? [id] : [])];
     const wakeInbox = result => {
@@ -278,13 +295,13 @@ export class PersonalStore {
         return result.slice(1, finalProfile ? undefined : -1);
       }
       if (finalProfile) statements = [...statements, finalProfile];
-      const result = await this.batch([...statements, unlock]);
+      const result = await this.batch([...statements, unlock()]);
       released = true;
       wakeInbox(result.at(-1));
       return result.slice(0, -1);
     };
-    try { await action(token, work, complete, guard); return true; }
-    finally { if (!released) wakeInbox(await this.run(...unlock)); }
+    try { await action(token, work, complete, guard, deferEditStamp); return true; }
+    finally { if (!released) wakeInbox(await this.run(...unlock())); }
   }
   backgroundPaused(row) {
     return row.rows_written >= this.quota.background || row.rows_read >= 800000 || row.requests >= 22000;
@@ -328,6 +345,29 @@ export class PersonalStore {
       now.getTime(), now.getTime(), ...recoveryArgs, day, this.quota.source);
     return Boolean(idle);
   }
+  takeCredit(day) {
+    const pool = creditFor(this.db, day);
+    if (!pool) return emptyCredit;
+    const pending = pool.pending;
+    pool.pending = emptyCredit; // take synchronously, before any D1 await
+    return pending;
+  }
+  // Also used for a definitive zero-row refusal. Never replay a debit
+  // whose outcome is unknown. A late completion cannot evict tomorrow's pool.
+  async returnCredit(day, { read, written }) {
+    if (!read && !written) return;
+    const pool = creditFor(this.db, day);
+    if (!pool && read >= 0 && written >= 0) return;
+    const next = pool && { read: pool.pending.read + read, written: pool.pending.written + written };
+    if (next && read >= 0 && written >= 0 && next.written <= 200 && next.read <= 12000) {
+      pool.pending = next;
+      return;
+    }
+    // Settle overruns and excess concurrent/group credits immediately.
+    // Charge for this UPDATE too, with one extra row for boundary races.
+    await this.run("UPDATE budgets SET rows_read=rows_read+?,rows_written=rows_written+? WHERE day=?",
+      2 - read, 2 - written, day);
+  }
   async budget(now = new Date(), requests = 1, { service = false, router = false, userWork = false, lane = service ? 'service' : 'interactive', with: statements = [] } = {}) {
     const day = now.toISOString().slice(0, 10); // Account daily quotas use UTC.
     const cached = stoppedDays.get(this.db);
@@ -340,24 +380,31 @@ export class PersonalStore {
     // The service allowance is INSIDE the unchanged daily ceiling. Lightweight
     // orchestration does not reserve the full delivery batch's write allowance.
     const limits = this.budgetLimits(lane);
-    const reserve = ["INSERT INTO budgets(day,requests,rows_read,rows_written) VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET requests=requests+excluded.requests,rows_read=rows_read+excluded.rows_read,rows_written=rows_written+excluded.rows_written WHERE requests+excluded.requests<? AND rows_read+excluded.rows_read<? AND rows_written+excluded.rows_written<? RETURNING *", day, requests, this.reserved.read, this.reserved.written, ...limits];
+    const credit = this.takeCredit(day);
+    // Keep INSERT positive. Only an existing reservation on this same day
+    // can fund a credit, and admission checks the same net cost as the debit.
+    const r = this.reserved.read - credit.read, w = this.reserved.written - credit.written;
+    this.reservationDay = day;
+    const reserve = ["INSERT INTO budgets(day,requests,rows_read,rows_written) VALUES(?,?,?,?) "
+      + "ON CONFLICT(day) DO UPDATE SET requests=requests+excluded.requests,rows_read=rows_read+?,rows_written=rows_written+? "
+      + "WHERE requests+excluded.requests<? AND rows_read+?<? AND rows_written+?<? RETURNING *",
+    day, requests, this.reserved.read, this.reserved.written, r, w, limits[0], r, limits[1], w, limits[2]];
     // A tap reserves its allowance and becomes durable in one round trip.
     const [reserved, ...results] = statements.length ? await this.batch([reserve, ...statements]) : [];
     const row = reserved ? reserved.results[0] ?? null : await this.first(...reserve);
     if (!row) {
       if (!service) stoppedDays.set(this.db, { day, lane, until: now.getTime() + 60000 });
       this.reserved = null;
+      await this.returnCredit(day, credit);
       return {mode:'stopped', results};
     }
     return { ...row, mode: this.backgroundPaused(row) ? 'saving' : 'normal', results };
   }
   async flushBudget(now = new Date()) {
-    // Measured D1 meta includes index writes. Reserve 2 additional writes/reads
-    // for this accounting query and boundary races rather than undercount it.
     if (!this.reserved) return;
     const reserved = this.reserved;
-    this.reserved = null; // Never retry an ambiguous refund, including a grouped one.
-    await this.run("UPDATE budgets SET rows_read=rows_read+?,rows_written=rows_written+? WHERE day=?",
-      this.read + 2 - reserved.read, this.written + 2 - reserved.written, now.toISOString().slice(0, 10));
+    this.reserved = null;
+    await this.returnCredit(this.reservationDay ?? now.toISOString().slice(0, 10),
+      { read: reserved.read - this.read, written: reserved.written - this.written });
   }
 }

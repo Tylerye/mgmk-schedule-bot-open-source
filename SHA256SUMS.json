@@ -73,7 +73,7 @@
   },
   {
     "path": "cloudflare/d1-store.js",
-    "sha256": "abab695de3a14096b7301b567d6b8454e5a553a0b08eac1e2200632b4cca4470"
+    "sha256": "dbf3aeeddd28825429bb880377adef54506d6d50f453ed320ef99369cab263b4"
   },
   {
     "path": "cloudflare/inbox-retention.js",
@@ -93,7 +93,7 @@
   },
   {
     "path": "cloudflare/miniapp-api.js",
-    "sha256": "bae2350aa224e4f5bd30b076304c73d947ab7f34f962822cd3efe4bf99cdf93c"
+    "sha256": "a13b37cf00cdc4a2e8a3c4473002a5b70e0326ccc60547cd4b28a968a3630ae8"
   },
   {
     "path": "cloudflare/miniapp-auth.js",
@@ -125,7 +125,7 @@
   },
   {
     "path": "cloudflare/teacher-apply.js",
-    "sha256": "282a9c70ca7926db3cb02cc78fbdc93641e8717c7cc300f9451938ac93d91319"
+    "sha256": "7db6adfc6da9aa693105a8c4ac9b88fd6c2810de4b3fc375b9350de1cd33233f"
   },
   {
     "path": "cloudflare/teacher-batch.js",
@@ -133,15 +133,15 @@
   },
   {
     "path": "cloudflare/teacher-day.js",
-    "sha256": "3d2b29d07f1aeecf08af9ea6e01685a7552a3c13df27b19427ddf829670cf16e"
+    "sha256": "052a39ee800552e4e0fdbe9f97312bc1ffcb57da231803f53300f59a958a2655"
   },
   {
     "path": "cloudflare/teacher-homework.js",
-    "sha256": "ea1a3271ad87451bf4e67d9636deb081df10296bf7b47c8458b386e63aa56407"
+    "sha256": "93e7e7cab41bc711289333de87c95e58d21d4dd8abb7603506fbe1ef501a444a"
   },
   {
     "path": "cloudflare/worker.js",
-    "sha256": "cb3cb2742c4d241a74aa473a002c04a9243b0a1e57fce775e703e2eeefd14ce5"
+    "sha256": "0586baa3209eeeda5711f4494ea248bed5cebf26fe7a79938c9808106bcfaa66"
   },
   {
     "path": "config/bells.json",
@@ -409,7 +409,7 @@
   },
   {
     "path": "personal/worker.js",
-    "sha256": "e30e204317cdd1c4b6167978120a5958f8ff2f41c3d35b6088dc1ecac286be28"
+    "sha256": "939fd722424171bf5742fd9a7a7e78bc151effc98873fdb5e6780c2fd4f08443"
   },
   {
     "path": "scripts/build-miniapp.js",
@@ -561,11 +561,11 @@
   },
   {
     "path": "src/personal/delivery.js",
-    "sha256": "abe8006849477932afbf285c8e30a4af7d31595bc7ebbbde003f3de445641de5"
+    "sha256": "9cf28b3a7284c316176baf6899df93638bfcaf3ca68b3417c36356344480733f"
   },
   {
     "path": "src/personal/group-budget.js",
-    "sha256": "983e0de94ad9189097474a07ec2480ca8480c89ed3f713ae406a8427e42ac52a"
+    "sha256": "ef9a2e4f8eeb47a32735e6554bdcfa1e0696db0144a7bc422cb137e98006b43a"
   },
   {
     "path": "src/personal/homework-media-inbox.js",
@@ -657,7 +657,7 @@
   },
   {
     "path": "src/personal/store.js",
-    "sha256": "6331a77f46e7659ff3dcbc8c95b95366b8fd4b3116ae9c4c35ec26a50569f988"
+    "sha256": "adbb6637e23de0c617756745a21cac31371f4d70afa7c87e62a277d2bc1a184e"
   },
   {
     "path": "src/personal/subjects.js",
@@ -677,7 +677,7 @@
   },
   {
     "path": "src/personal/teacher-publication.js",
-    "sha256": "3c5b236d802e2005dc6c7a300adcf5236bcf3c66c2cf0bc1f21c70dd7a22f872"
+    "sha256": "eefc0c513c0d24059363f66dfbe35b1ddeaeb8a14f9f912841291c4d08e2a4c3"
   },
   {
     "path": "src/personal/timetable-table.js",
@@ -973,11 +973,11 @@
   },
   {
     "path": "tests/personal-group-budget.test.js",
-    "sha256": "fc03db37d5829295bb8b2de68f9bd74a7ea78f738206cade14a4584a832d60cd"
+    "sha256": "c14dc953e64f7727af83d9ba09f31d7cca0a0857a2dc25c3e89caf9fc2b79511"
   },
   {
     "path": "tests/personal-homework-media-workerd.test.js",
-    "sha256": "e041495e162c1c090d49fb8b44ee7c6a43f4b8bfd96ad1eb340841636ddaa37a"
+    "sha256": "ca5da6e716714595053440e13910d80f68b1f2d0ab8e6df6ac89135a6353e3e5"
   },
   {
     "path": "tests/personal-homework.test.js",
@@ -1001,7 +1001,7 @@
   },
   {
     "path": "tests/personal-miniapp.test.js",
-    "sha256": "a67933a13c642a3391914db9f45442f3af42d7764b4822430684e27eb76ee062"
+    "sha256": "e62ea6a3ee3a26e06fdf3b8a244f9005b49d94d48698a4dd4b762f709d48a467"
   },
   {
     "path": "tests/personal-missing-group.test.js",
@@ -1029,7 +1029,7 @@
   },
   {
     "path": "tests/personal-quota.test.js",
-    "sha256": "bdc3b19815b4fa1e1f81730652447fb19f5a3ad8d5be1027669e840860ef8d3f"
+    "sha256": "48d9a90ef6eac48618ec7b2a5e8da22faae55442e0679139ee9950079fe52f84"
   },
   {
     "path": "tests/personal-rating.test.js",
@@ -1073,7 +1073,7 @@
   },
   {
     "path": "tests/personal-write-efficiency.test.js",
-    "sha256": "0ff51dfe516b350b9966761472d89d2c3715a29a7e79fa938e2c6aa248d1b1fd"
+    "sha256": "069ef0659bc236106c583cb52a8143c2e562946084857a5cbd4b96f13966804a"
   },
   {
     "path": "tests/prepare-assets.test.js",
@@ -1137,11 +1137,11 @@
   },
   {
     "path": "tests/teacher-autocard.test.js",
-    "sha256": "9d81b667b56240e8227340f57b1928ccee73e1960b52e67711f4facd740724d7"
+    "sha256": "d1756707014639a4d6f894036cd0ae3298c277e40f8a8f65a96618e0c59a1989"
   },
   {
     "path": "tests/teacher-homework.test.js",
-    "sha256": "ceca2da783667791d267e337e1d273bc4d763c85a4c72849986e0cb20b811983"
+    "sha256": "4d1b27a283c19d2eeba6066362f1fe74c435fee81a159a85461f9f0350fea282"
   },
   {
     "path": "tests/teacher-index.test.js",

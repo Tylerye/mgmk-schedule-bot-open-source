@@ -5,7 +5,7 @@ import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { personalFixture } from "./helpers/personal-fixture.js";
 import { deleteAccount } from "../src/personal/privacy.js";
-import { GroupBudget, checkBackgroundHeadroom } from "../src/personal/group-budget.js";
+import { GroupBudget, checkBackgroundHeadroom, groupDeliveryRows } from "../src/personal/group-budget.js";
 import { PersonalStore } from "../src/personal/store.js";
 
 const env = { PERSONAL_USER_LEASE: "true", PERSONAL_GROUP_BUDGET: "true" };
@@ -17,6 +17,15 @@ async function setup(t) {
   return { ...f, store };
 }
 const noon = new Date("2099-01-02T12:00Z");
+test("a publication funds one trailing group before retrying cards, then drains all pins", () => {
+  const pins = Array.from({ length: 42 }, (_, user_id) => ({ user_id, first_priority: 2, publishing: 0 }));
+  const rows = [{ first_priority: 0 }, { first_priority: 1, publishing: 1 }, ...pins];
+  assert.deepEqual(groupDeliveryRows(rows, 6), rows.slice(0, 8));
+  assert.deepEqual(groupDeliveryRows(pins, 6), pins);
+  assert.deepEqual(groupDeliveryRows(rows.slice(0, 2), 6), rows.slice(0, 2));
+  rows[1].publishing = 0;
+  assert.deepEqual(groupDeliveryRows(rows, 6), rows);
+});
 async function router(db) {
   const store = new PersonalStore(db, env);
   await store.budget(noon, 1, { router: true, lane: "background" });
@@ -70,6 +79,73 @@ test("slot rollover, headroom and reconciliation across successive groups", asyn
   assert.deepEqual([row.requests, row.rows_read, row.rows_written], [6, 8200, 340]);
   for (const over of [{ read: 1999 }, { written: 99 }, { groupEnd: 1 }])
     assert.throws(() => checkBackgroundHeadroom({ groupEnd: a.end, ...over }));
+});
+
+test("the next debit consumes a same-day refund once, including racing callers", async t => {
+  const { db, store } = await setup(t);
+  const a = new PersonalStore(db);
+  await a.budget(noon);
+  a.read = 24;
+  a.written = 8;
+  await Promise.all([a.flushBudget(noon), a.flushBudget(noon)]);
+  assert.equal((await store.first("SELECT rows_written FROM budgets")).rows_written, 200);
+  await Promise.all([1, 2].map(() => new PersonalStore(db).budget(noon, 1, { router: true })));
+  const row = await store.first("SELECT * FROM budgets");
+  assert.deepEqual([row.requests, row.rows_written, row.rows_read], [3, 48, 4024]);
+});
+
+test("group and ordinary reservations can settle each other's credits", async t => {
+  const { db, store } = await setup(t);
+  const group = await router(db), one = new PersonalStore(db);
+  await one.budget(noon);
+  one.read = 30;
+  one.written = 10;
+  await one.flushBudget(noon);
+  assert.equal(await group.reserve(2, +noon), true);
+  assert.equal((await store.first("SELECT rows_written FROM budgets")).rows_written, 230);
+  for (let id = 1; id <= 2; id++) await group.dispatch(take => {
+    take(); return { read: 100, written: 20 };
+  }, { id });
+  group.close();
+  await group.store.flushBudget(noon);
+  assert.equal((await store.first("SELECT rows_written FROM budgets")).rows_written, 230);
+  const next = await new PersonalStore(db).budget(noon, 1, { router: true });
+  assert.deepEqual([next.requests, next.rows_written, next.rows_read], [5, 72, 2232]);
+});
+
+test("refund is dropped at UTC rollover, overruns debit immediately even after rollover", async t => {
+  const { db, store } = await setup(t);
+  const late = new PersonalStore(db);
+  await late.budget(noon);
+  await store.budget(noon);
+  await store.flushBudget(noon);
+  const tomorrow = new Date(+noon + 86400000);
+  const next = await new PersonalStore(db).budget(tomorrow);
+  assert.deepEqual([next.rows_read, next.rows_written], [2000, 200]);
+  late.written = 205;
+  late.read = 2040;
+  await late.flushBudget(tomorrow);
+  const days = await store.all("SELECT * FROM budgets ORDER BY day");
+  assert.deepEqual(days.map(r => [r.rows_read, r.rows_written]), [[4042,407], [2000,200]]);
+});
+
+test("refusal retains a credit, an ambiguous debit never replays it", async t => {
+  const { db, store } = await setup(t);
+  await store.budget(noon);
+  store.written = 10;
+  await store.flushBudget(noon);
+  await store.run("UPDATE budgets SET rows_written=22000");
+  assert.equal((await new PersonalStore(db).budget(noon, 1, { lane: "background" })).mode, "stopped");
+  const next = await new PersonalStore(db).budget(noon);
+  assert.equal(next.rows_written, 22010);
+  const last = new PersonalStore(db);
+  await last.budget(noon);
+  await last.flushBudget(noon);
+  const lost = new PersonalStore(db);
+  const first = lost.first.bind(lost);
+  lost.first = async (...args) => { await first(...args); throw Error("lost receipt"); };
+  await assert.rejects(lost.budget(noon), /lost receipt/u);
+  assert.equal((await new PersonalStore(db).budget(noon)).rows_written, 22411);
 });
 test("profile and legacy claims exclude each other across flag changes and wake the oldest tap", async t => {
   const { db, store } = await setup(t);

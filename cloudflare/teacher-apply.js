@@ -15,10 +15,14 @@ const canonical = group => groupKey(displayGroup(group));
 // Short fingerprint of what the owner was shown. Any change to the request
 // (another teacher, curator group or a resubmission) gives a new value.
 export function applicationVersion(item) {
-  const source = [item?.key, item?.curator ?? "", item?.at].join("|");
+  const source = [item?.key, item?.curator ?? "", item?.at, ...(item?.nonce ? [item.nonce] : [])].join("|");
   let value = 2166136261;
   for (let i = 0; i < source.length; i++) value = Math.imul(value ^ source.charCodeAt(i), 16777619);
   return (value >>> 0).toString(36);
+}
+
+export async function applicationGeneration(db) {
+  return (await db.prepare("SELECT value FROM teacher_settings WHERE key=?").bind("application-generation").first())?.value ?? null;
 }
 
 export async function teacherApplication(db, id) {
@@ -40,7 +44,7 @@ function ownerText(item, decided) {
   const lines = [themeIcon("group", item.branded) + " <b>Заявка преподавателя</b>",
     escapeHtml(item.label) + (item.curator ? " · куратор " + escapeHtml(item.curator) : ""),
     "Ключ в расписании: " + escapeHtml(item.key), "Профиль: " + who];
-  if (decided === "approved") lines.push("", "Подтверждено. Человеку ушло одно сообщение");
+  if (decided === "approved") lines.push("", "Подтверждено");
   if (decided === "ignored") lines.push("", "Скрыто. У человека остается «на проверке»");
   return lines.join("\n");
 }
@@ -54,7 +58,8 @@ function applicantText(item) {
 // Only the request that actually changed the row may send notifications.
 // The client names a teacher and a group; the name the owner sees, the key that
 // grants rights and the curator group all come from the server's directory.
-export async function applyTeacher(env, id, user, input, directory) {
+export async function applyTeacher(env, id, user, input, directory, generation) {
+  if (generation === undefined) generation = await applicationGeneration(env.DB);
   const requested = text(input?.key, 120), wanted = text(input?.curator, 20) || null;
   if (!requested || typeof directory !== "function") return { ok: false, status: 400 };
   let teachers, groups;
@@ -67,23 +72,75 @@ export async function applyTeacher(env, id, user, input, directory) {
   const key = found.id, label = text(found.label, 80), curator = group ? text(group.label, 20) : null;
   if (!label) return { ok: false, status: 400 };
   const branded = env.TEACHER_BRANDED_MENU === "true";
-  const item = { status: "pending", key, label, curator, userId: id, username: user?.username ?? null,
-    first: text(user?.first_name, 64), at: new Date().toISOString(), branded };
-  const saved = await env.DB.prepare("INSERT INTO teacher_settings(key,value) VALUES(?,?) "
-    + "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE json_extract(value,'$.status')='pending' "
-    + "AND (json_extract(value,'$.key') IS NOT ? OR json_extract(value,'$.label') IS NOT ? OR json_extract(value,'$.curator') IS NOT ?)")
-    .bind(rowKey(id), JSON.stringify(item), key, label, curator).run();
-  if (!saved.meta.changes) return { ok: true, item: await teacherApplication(env.DB, id) };
-  const telegram = client(env);
-  // One failure must not block the other recipient or invite an ambiguous retry.
-  await Promise.allSettled([
-    telegram.call("sendMessage", { chat_id: Number(env.ADMIN_USER_ID), text: ownerText(item), parse_mode: "HTML",
-      link_preview_options: { is_disabled: true },
-      reply_markup: { inline_keyboard: [[themedButton("Подтвердить", { callback_data: "tapply:ok:" + id + ":" + applicationVersion(item) }, "completed", { branded, plain: true }),
-        themedButton("Игнорировать", { callback_data: "tapply:no:" + id }, "paused", { branded, plain: true })]] } }),
-    telegram.call("sendMessage", { chat_id: id, text: applicantText(item), parse_mode: "HTML" }),
-  ]);
-  return { ok: true, item };
+  const identity = { key, label, curator, userId: id, username: user?.username ?? null,
+    first: text(user?.first_name, 64), branded };
+  // Claim the notification before the network call. Losing the response must
+  // never turn an ambiguous attempt into a second send.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await env.DB.prepare("SELECT value FROM teacher_settings WHERE key=?").bind(rowKey(id)).first();
+    const old = row && JSON.parse(row.value);
+    if (old && old.status !== "pending") return { ok: true, item: old };
+    const changed = old?.key !== key || old.label !== label || old.curator !== curator;
+    const now = Date.now();
+    const item = changed ? { ...identity, status: "pending", at: new Date(now).toISOString(),
+      nonce: crypto.randomUUID(), owner: old?.owner, applicantResult: "unknown" } : old;
+    const notify = !item.owner || item.owner.result === "rejected"
+      || (item.owner.version !== applicationVersion(item) && now - item.owner.notifiedAt >= 600000);
+    const receipt = changed || item.applicantResult === "rejected";
+    if (!notify && !receipt) return { ok: true, item };
+    if (notify) item.owner = { version: applicationVersion(item), notifiedAt: now, ownerNotified: false,
+      attempt: crypto.randomUUID(), result: "unknown" };
+    if (receipt) item.applicantResult = "unknown";
+    const saved = await env.DB.prepare("INSERT INTO teacher_settings(key,value) SELECT ?,? "
+      + "WHERE (SELECT value FROM teacher_settings WHERE key='application-generation') IS ? "
+      + "ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value IS ?")
+      .bind(rowKey(id), JSON.stringify(item), generation, row?.value ?? null).run();
+    if (!saved.meta.changes) {
+      if (await applicationGeneration(env.DB) !== generation) break;
+      continue;
+    }
+    const telegram = client(env);
+    const [ownerResult, applicantResult] = await Promise.all([
+      notify && notifyTelegram(telegram, "sendMessage", ownerMessage(env, item)),
+      receipt && notifyTelegram(telegram, "sendMessage", { chat_id: id, text: applicantText(item), parse_mode: "HTML" }),
+    ]);
+    // An edit can supersede the application while the owner request is in
+    // flight. Keep its throttle, but never attach an old applicant receipt.
+    if (notify) {
+      item.owner.result = ownerResult;
+      item.owner.ownerNotified = ownerResult === "sent";
+      await env.DB.prepare("UPDATE teacher_settings SET value=json_set(value,'$.owner',json(?)) "
+        + "WHERE key=? AND json_extract(value,'$.owner.attempt')=?")
+        .bind(JSON.stringify(item.owner), rowKey(id), item.owner.attempt).run();
+    }
+    if (receipt) {
+      item.applicantResult = applicantResult;
+      await recordResult(env.DB, id, item, "applicantResult", applicantResult);
+    }
+    return { ok: true, item };
+  }
+  return { ok: false, status: 409 };
+}
+
+function ownerMessage(env, item) {
+  const branded = item.branded, suffix = item.userId + ":" + applicationVersion(item);
+  return { chat_id: Number(env.ADMIN_USER_ID), text: ownerText(item), parse_mode: "HTML",
+    link_preview_options: { is_disabled: true },
+    reply_markup: { inline_keyboard: [[
+      themedButton("Подтвердить", { callback_data: "tapply:ok:" + suffix }, "completed", { branded, plain: true }),
+      themedButton("Игнорировать", { callback_data: "tapply:no:" + suffix }, "paused", { branded, plain: true }),
+    ]] } };
+}
+
+async function notifyTelegram(telegram, method, body) {
+  try { await telegram.call(method, body); return "sent"; }
+  catch (error) { return error.apiRejected ? "rejected" : "unknown"; }
+}
+
+function recordResult(db, id, item, field, result) {
+  return db.prepare("UPDATE teacher_settings SET value=json_set(value,?,?) WHERE key=? "
+    + "AND json_extract(value,'$.nonce') IS ? AND json_extract(value,'$.at') IS ?")
+    .bind("$." + field, result, rowKey(id), item.nonce ?? null, item.at ?? null).run();
 }
 
 // The owner's tap in the bot. Only the owner, only in the private chat.
@@ -96,29 +153,47 @@ export async function decideTeacher(env, tap) {
   try { item = row ? JSON.parse(row.value) : null; } catch { /* A broken row is treated as missing. */ }
   const answer = message => ({ method: "answerCallbackQuery", callback_query_id: tap.id, text: message });
   if (!item) return answer("Заявка не найдена");
-  // Approve exactly the request shown in this message, never a later edit.
-  if (match[1] === "ok" && item.status !== "approved" && match[3] !== applicationVersion(item))
-    return answer("Заявка изменилась. Подтвердите ее в новом сообщении");
+  const stale = () => answer("Заявка изменилась. Проверьте ее еще раз");
   const telegram = client(env);
-  if (match[1] === "no") {
-    await telegram.call("editMessageText", { chat_id: tap.message.chat.id, message_id: tap.message.message_id, text: ownerText(item, "ignored"), parse_mode: "HTML" }).catch(() => {});
-    return answer("Скрыто");
+  if (match[3] !== applicationVersion(item)) {
+    // A throttled edit may have no newer message. A stale approval may
+    // refresh the owner's buttons, but can never approve the changed data.
+    if (match[1] === "ok" && match[3] && item.status === "pending") {
+      const result = await notifyTelegram(telegram, "editMessageText",
+        { ...ownerMessage(env, item), message_id: tap.message.message_id });
+      await recordResult(env.DB, id, item, "refreshResult", result);
+    }
+    return stale();
   }
-  if (item.status !== "approved") {
-    // One confirmed account per teacher. Applications are few, a key-range read.
-    const taken = await env.DB.prepare("SELECT key FROM teacher_settings WHERE key>='apply:' AND key<'apply;' AND key<>? "
-      + "AND json_extract(value,'$.status')='approved' AND json_extract(value,'$.key')=? LIMIT 1").bind(rowKey(id), item.key).first();
-    if (taken) return answer("У этого преподавателя уже есть подтвержденный аккаунт");
-    item.status = "approved"; item.approvedAt = new Date().toISOString();
-    const saved = await env.DB.prepare("UPDATE teacher_settings SET value=? WHERE key=? AND value=?")
-      .bind(JSON.stringify(item), rowKey(id), row.value).run();
-    if (!saved.meta.changes) return answer("Заявка изменилась. Подтвердите ее в новом сообщении");
+  const close = async decision => {
+    const result = await notifyTelegram(telegram, "editMessageText", { chat_id: tap.message.chat.id,
+      message_id: tap.message.message_id, text: ownerText(item, decision), parse_mode: "HTML" });
+    await recordResult(env.DB, id, item, "decisionResult", result);
+    return result;
+  };
+  if (match[1] === "no") {
+    if (item.status !== "pending") return stale();
+    return answer(await close("ignored") === "sent" ? "Скрыто" : "Не удалось скрыть заявку");
+  }
+  if (item.status === "pending") {
+    const unique = "SELECT 1 FROM teacher_settings WHERE key>='apply:' AND key<'apply;' AND key<>? "
+      + "AND json_extract(value,'$.status')='approved' AND json_extract(value,'$.key')=? LIMIT 1";
+    item.approvedAt = new Date().toISOString();
+    const saved = await env.DB.prepare("UPDATE teacher_settings SET value=json_set(value,'$.status','approved',"
+      + "'$.approvedAt',?,'$.approvalResult','unknown') WHERE key=? AND json_extract(value,'$.status')='pending' "
+      + "AND json_extract(value,'$.nonce') IS ? AND json_extract(value,'$.at') IS ? AND json_extract(value,'$.key')=? "
+      + "AND json_extract(value,'$.curator') IS ? AND NOT EXISTS(" + unique + ")")
+      .bind(item.approvedAt, rowKey(id), item.nonce ?? null, item.at ?? null, item.key, item.curator ?? null, rowKey(id), item.key).run();
+    if (!saved.meta.changes) return await env.DB.prepare(unique).bind(rowKey(id), item.key).first()
+      ? answer("У этого преподавателя уже есть подтвержденный аккаунт") : stale();
     const url = appUrl(env, id);
-    await telegram.call("sendMessage", { chat_id: id, parse_mode: "HTML",
+    item.approvalResult = await notifyTelegram(telegram, "sendMessage", { chat_id: id, parse_mode: "HTML",
       text: themeIcon("completed", item.branded) + " <b>Готово, вы преподаватель в МГМК</b>\n"
         + "Ваши уроки с группами и кабинетами — в приложении. Там же неделя, окна и ваши группы",
-      ...(url && { reply_markup: { inline_keyboard: [[themedButton("Открыть приложение", { web_app: { url } }, "app", { branded: item.branded, plain: true })]] } }) }).catch(() => {});
-  }
-  await telegram.call("editMessageText", { chat_id: tap.message.chat.id, message_id: tap.message.message_id, text: ownerText(item, "approved"), parse_mode: "HTML" }).catch(() => {});
-  return answer("Подтверждено");
+      ...(url && { reply_markup: { inline_keyboard: [[themedButton("Открыть приложение", { web_app: { url } }, "app", { branded: item.branded, plain: true })]] } }) });
+    await recordResult(env.DB, id, item, "approvalResult", item.approvalResult);
+  } else if (item.status !== "approved") return stale();
+  await close("approved");
+  return answer(item.approvalResult && item.approvalResult !== "sent"
+    ? "Подтверждено. Доставка уведомления не подтверждена" : "Подтверждено");
 }

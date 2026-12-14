@@ -68,13 +68,16 @@ export class D1StateStore {
 
 // Source discovery uses its own lease and only patches health. A concurrent
 // Telegram snapshot must neither block discovery nor overwrite these fields.
-export async function patchHealth(database, patch, { heartbeatKey, now = new Date(), lane, tick } = {}) {
+export async function patchHealth(database, patch, { heartbeatKey, now = new Date(), lane, tick, teacherStatus } = {}) {
   const serialized = JSON.stringify(patch);
   const args = [JSON.stringify(EMPTY_STATE), serialized, now.toISOString(), serialized];
   let condition = "";
   if (lane && tick) {
     condition = " WHERE COALESCE(json_extract(app_state.json,?),0)<?";
     args.push("$.health." + lane + "Stamp.tick", tick);
+  } else if (teacherStatus) {
+    condition = " WHERE COALESCE(json_extract(app_state.json,'$.health.teacherCards.status'),'ok')<>?";
+    args.push(teacherStatus);
   } else if (heartbeatKey) {
     if (!/^[A-Za-z]+$/u.test(heartbeatKey)) throw new Error("Invalid heartbeat key");
     const clocks = new Set(["lastCronCompletedAt", "lastReconcileSuccessAt", "lastSourcePollAt", "lastSourcePollSuccessAt", "nextSourcePollAt", "lastQueuesSuccessAt", "lastAttentionSuccessAt"]);

@@ -12,12 +12,14 @@ test('background and source cannot consume the manual reserve or poison its admi
   const create=()=>new PersonalStore(f.db,allocation);
   assert.equal((await create().budget(now,1,{lane:'background'})).mode,'stopped');
   const source=create();assert.equal((await source.budget(now,1,{lane:'source'})).mode,'saving');await source.flushBudget(now);
-  await f.store.run('UPDATE budgets SET rows_written=36000');
+  // Simulate other lanes' actual spend without erasing the still-debited
+  // allowance. The local adapter counts one write for the reservation.
+  await f.store.run('UPDATE budgets SET rows_written=?', 36000 + 200 - source.written);
   assert.equal((await create().budget(now,1,{lane:'source'})).mode,'stopped');
   const manual=create();assert.equal((await manual.budget(now,1,{userWork:true})).mode,'saving');await manual.flushBudget(now);
   assert.ok((await f.store.first('SELECT rows_written FROM budgets')).rows_written>=36000,'never reset spent writes');
   // Two simultaneous manual reservations cannot both cross their ceiling.
-  await f.store.run('UPDATE budgets SET rows_written=44750');
+  await f.store.run('UPDATE budgets SET rows_written=?', 44750 + 100 - manual.written);
   const results=await Promise.all([create().budget(now,1,{userWork:true}),create().budget(now,1,{userWork:true})]);
   assert.equal(results.filter(r=>r.mode==='stopped').length,1);
   assert.equal((await f.store.first('SELECT rows_written FROM budgets')).rows_written,44850);

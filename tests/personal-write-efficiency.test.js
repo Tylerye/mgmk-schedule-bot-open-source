@@ -507,6 +507,27 @@ for (const lease of [false, true]) {
     }
     return f;
   }
+  test((lease ? 'profile lease: ' : '') + 'a tap during a clock edit waits for release and the chat interval', async t => {
+    const f = await live(t), now = local('09:00'), inbox = new PersonalStore(f.db, lease ? { PERSONAL_USER_LEASE: "true" } : {});
+    let ms = +now;
+    t.mock.method(Date, "now", () => ms);
+    const tap = async () => processPersonalInbox(inbox, await inbox.first("SELECT * FROM inbox WHERE update_id=1"),
+      new Date(ms), { inlineClient: f.client });
+    const client = { async call() {
+      ms += 100; // global slot available, per-chat interval still active
+      await enqueuePersonalUpdate(inbox, { update_id: 1, userId: 100, action: "settings", messageId: 77, acknowledged: true }, ms);
+      assert.equal(await tap(), false);
+      return true;
+    } };
+    await deliverUser(f.store, client, 100, { now, catchUp: true });
+    assert.equal((await inbox.user(100)).last_api_at, +now);
+    await tap();
+    assert.equal(f.calls.length, 0);
+    assert.ok((await inbox.first("SELECT due FROM jobs WHERE kind='reply'")).due >= +now + 120);
+    ms += 120;
+    await deliverUser(inbox, f.client, 100, { now: new Date(ms), interactive: true });
+    assert.deepEqual(f.calls.map(c => c.body.message_id), [77]);
+  });
   test((lease ? 'profile lease: ' : '') + 'clock edit retains a durable retry deadline after Telegram 429', async t => {
     const f = await live(t), now = local('09:00');
     const client = { async call() { throw Object.assign(Error('limited'), { errorCode: 429, parameters: { retry_after: 33 } }); } };
@@ -556,6 +577,7 @@ for (const lease of [false, true]) {
     } };
     await deliverUser(f.store, client, 100, { now, catchUp: true });
     assert.equal((await f.store.user(100)).next_due, now.getTime());
+    assert.equal((await f.store.user(100)).last_api_at, now.getTime());
     assert.equal((await f.store.card(f.user, f.s.date)).parts[0].hash, null);
     await deliverUser(f.store, f.client, 100, { now: local('09:01'), catchUp: true });
     assert.equal((await f.store.card(f.user, f.s.date)).schedule_hash, newer.hash);

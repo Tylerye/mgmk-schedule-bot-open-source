@@ -1,6 +1,15 @@
 // Request-local capabilities, never sent over HTTP or persisted in a queue.
 // Each parent owns a fresh debit. Losing the parent loses only the refund.
 const read = 2000, written = 100;
+// A card that lost its Telegram slot must not wait behind a whole wave of
+// lower-priority pins. Fund at most one trailing group before rechecking
+// the durable queue. Even a locked card still lets those pins progress.
+export function groupDeliveryRows(rows, lanes) {
+  if (!rows.some(row => row.publishing)) return rows;
+  const tail = rows.findIndex(row => row.first_priority > 1);
+  return tail < 0 ? rows : rows.slice(0, tail + lanes);
+}
+
 export class GroupBudget {
   constructor(store, startedAt) {
     this.store = store;
@@ -14,14 +23,19 @@ export class GroupBudget {
       || now < this.end - 86400000 || now + 30000 >= this.end) return false;
     // Reconcile completed calls on the next debit. Never wait for a slower
     // sibling. Completions arriving during this query belong to the next one.
-    const credit = { ...this.credit };
-    const r = count * read - credit.read, w = count * written - credit.written;
+    const credit = this.credit;
+    this.credit = { read: 0, written: 0 };
+    const pending = this.store.takeCredit(this.day);
+    const r = count * read - credit.read - pending.read, w = count * written - credit.written - pending.written;
     const row = await this.store.first("UPDATE budgets SET requests=requests+?,rows_read=rows_read+?,rows_written=rows_written+?"
       + " WHERE day=? AND requests+?<? AND rows_read+?<? AND rows_written+?<? RETURNING day",
       count, r, w, this.day, ...[count, r, w].flatMap((n, i) => [n, this.store.budgetLimits("background")[i]]));
-    if (!row) return false;
-    this.credit.read -= credit.read;
-    this.credit.written -= credit.written;
+    if (!row) {
+      this.credit.read += credit.read;
+      this.credit.written += credit.written;
+      await this.store.returnCredit(this.day, pending);
+      return false;
+    }
     this.free = count;
     return true;
   }

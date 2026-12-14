@@ -69,7 +69,7 @@ async function claimTelegramSlot(store, user, interval, now, clock, deadline = I
 // Every send has a durable intent. If a process stops between intent and
 // receipt, the attempt remains uncertain and is never resent automatically.
 export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), {
-  queuedEdit = false, checkCardTheme = false, clock, deferEditStamp, preclaimed,
+  queuedEdit = false, checkCardTheme = false, clock, deferEditStamp, preclaimed, inline = false,
 } = {}) {
   const id = `${user.user_id}:${key}`;
   const sendsMessage = sendMethods.includes(method);
@@ -102,7 +102,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
     const [claim] = await store.batch([telegramSlotStatement(first), ...intent(first, "changes()=1")]);
     if (claim?.results?.[0]) { slot = { claimedAt: first }; recorded = true; }
   }
-  slot ??= await claimTelegramSlot(store, user, interval, now, clock, deferEditStamp ? now + 170 : Infinity);
+  slot ??= await claimTelegramSlot(store, user, interval, now, clock, inline ? now + 170 : Infinity);
   if (slot.retryAt) return slot;
   const { claimedAt } = slot;
   if (deferEditStamp) deferEditStamp(claimedAt);
@@ -165,7 +165,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
 
 export async function editInlineScreen(store, client, user, reply, preclaimed) {
   let claimedAt;
-  const options = { queuedEdit: true, clock: Date.now, deferEditStamp: at => { claimedAt = at; } };
+  const options = { queuedEdit: true, inline: true, clock: Date.now, deferEditStamp: at => { claimedAt = at; } };
   const target = { chat_id: user.user_id, message_id: reply.editId, reply_markup: reply.keyboard };
   const rich = richScreen(reply.richHtml);
   if (rich) {
@@ -335,14 +335,14 @@ function ideaNotice(idea, reply, english, branded, app) {
 export async function deliverUser(store, client, id, { now = new Date(), mode = "normal", ownerId, supportDetails, clock,
   catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, onInbox, resume, ideaJob } = {}) {
   const jobMode = interactive ? 'saving' : mode;
-  return store.lock(id, now.getTime(), async (token, claimed, complete, lockGuard) => {
+  return store.lock(id, now.getTime(), async (token, claimed, complete, lockGuard, deferEditStamp) => {
     const work = catchUp ? { user: await store.user(id) } : claimed;
     let { user } = work;
     if (!user || user.blocked) return;
     if (catchUp) {
       if (mode !== "normal" || user.paused || user.next_due === null || user.next_due > now.getTime()) return;
       if (!user.group_id) user = { ...user, group_id: teacherGroup };
-      const due = await enqueueDueLocked(store, user, now, brandedMenu, { client, clock, token, complete, lockGuard, miniAppUrl });
+      const due = await enqueueDueLocked(store, user, now, brandedMenu, { client, clock, token, complete, lockGuard, miniAppUrl, deferEditStamp });
       if (due.handled) return;
       user.next_due = due.next;
       // Preserve the worker's existing per-user delivery cooldown. The job
@@ -700,7 +700,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
 // The overdue deadline survives a crash. Invalidate the old Telegram hash
 // before editing: a new publication could otherwise render the old text and
 // mistake an interrupted edit for an already-correct message.
-async function editDueCard(store, user, candidate, next, date, { client, clock, token, complete, lockGuard }) {
+async function editDueCard(store, user, candidate, next, date, { client, clock, token, complete, lockGuard, deferEditStamp }) {
   const { card, rendered, hash } = candidate;
   const id = user.user_id, group = user.group_id, day = card.date;
   const original = JSON.stringify(card.parts);
@@ -722,7 +722,7 @@ async function editDueCard(store, user, candidate, next, date, { client, clock, 
   const result = await telegramOperation(store, client, user, "", "editMessageText", {
     chat_id: id, message_id: part.id, text: rendered.parts[0], parse_mode: "HTML",
     disable_web_page_preview: true, disable_notification: !user.sound, reply_markup: rendered.keyboard,
-  }, date.getTime(), { queuedEdit: true, checkCardTheme: rendered.parts[0].includes("<tg-emoji "), clock });
+  }, date.getTime(), { queuedEdit: true, checkCardTheme: rendered.parts[0].includes("<tg-emoji "), clock, deferEditStamp });
   if (result.blocked) return true; // telegramOperation already disabled the recipient.
   const statements = [];
   let expectedParts = pending;

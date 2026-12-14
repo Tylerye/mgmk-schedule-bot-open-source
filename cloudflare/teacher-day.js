@@ -3,6 +3,7 @@ import { themedButton } from "../src/chat-theme.js";
 import { previewTeacherCard } from "../src/personal/teacher-card.js";
 import { miniAppMenuUrl, previewAllowed } from "../src/personal/miniapp-access.js";
 import { TelegramClient, isMessageNotModified } from "../src/telegram.js";
+import { patchHealth } from "./d1-store.js";
 import { teacherApplication } from "./teacher-apply.js";
 export { previewTeacherCard };
 
@@ -16,7 +17,10 @@ async function requestCard(env, item, command = {}) {
     body: JSON.stringify({ userId, key, label, curator, ...command }),
   });
   if (!response.ok) throw Error("Teacher card unavailable");
-  return (await response.json()).handled;
+  const result = await response.json();
+  if (!["queued", "pending", "skipped", "busy", "unavailable"].includes(result.outcome))
+    throw Error("Invalid teacher card result");
+  return result.outcome;
 }
 
 export async function publishApprovedTeachers(env) {
@@ -31,9 +35,17 @@ export async function publishApprovedTeachers(env) {
   let failed = false;
   for (let i = 0; i < items.length; i += 4) {
     const batch = await Promise.allSettled(items.slice(i, i + 4).map(item => requestCard(env, item)));
-    if (batch.some(r => r.status === "rejected")) failed = true;
+    if (batch.some(r => r.status === "rejected" || ["busy", "unavailable"].includes(r.value))) failed = true;
   }
   if (failed) throw Error("Teacher publication deferred");
+}
+
+export async function checkTeacherCards(env, now) {
+  let status = "ok";
+  try { await publishApprovedTeachers(env); }
+  catch { status = "failed"; }
+  return patchHealth(env.DB, { teacherCards: { status, failedAt: status === "failed" ? now.toISOString() : null } },
+    { teacherStatus: status, now });
 }
 
 // No stored navigation state. The callback carries the displayed date and
@@ -91,9 +103,11 @@ export async function teacherDayReply(env, update, now = new Date()) {
   if ((auto || !tap) && env.TEACHER_AUTOCARDS === "true" && item.userId === id) {
     try {
       if (auto && !["full", "compact"].includes(nav.action)) return answer();
-      const handled = await requestCard(env, item, auto
+      const outcome = await requestCard(env, item, auto
         ? { view: { date: nav.date, mode: nav.action, messageId: message.message_id } } : { start: true });
-      if (handled) return auto ? answer() : { ok: true, queued: true };
+      if (outcome === "queued") return auto ? answer() : { ok: true, queued: true };
+      if (outcome === "pending") return auto ? answer("Карточка уже в очереди") : send("Карточка уже в очереди");
+      if (outcome !== "skipped") return auto ? answer(retry) : send(retry);
     } catch { return auto ? answer(retry) : send(retry); }
   }
   if (auto) return answer("Откройте кабинет заново через /start");

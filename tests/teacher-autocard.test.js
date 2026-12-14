@@ -4,7 +4,7 @@ import { personalFixture } from "./helpers/personal-fixture.js";
 import { teacherFixture, events, date, at } from "./helpers/teacher-delivery.js";
 import { teacherGroup } from "../src/personal/teacher-card.js";
 import { nextRenderAt } from "../src/personal/view.js";
-import { publishApprovedTeachers, teacherDayReply } from "../cloudflare/teacher-day.js";
+import { checkTeacherCards, publishApprovedTeachers, teacherDayReply } from "../cloudflare/teacher-day.js";
 import { DatabaseSync } from "node:sqlite";
 import { sqliteAdapter } from "./helpers/sqlite-adapter.js";
 
@@ -24,11 +24,12 @@ test("Main passes only confirmed accounts and authenticates a teacher mode tap",
     JSON.stringify({ userId: id === 104 ? 105 : id, status: id === 103 ? "pending" : "approved",
       key: "иванов|аа", label: "Иванов А.А.", first: "private" }));
   const requests = [];
+  let outcome = "queued";
   const env = { DB: sqliteAdapter(db), TEACHER_AUTOCARDS: "true", PERSONAL_ENABLED: "true", MINIAPP_PREVIEW: "all",
     PERSONAL_MINIAPP: "all", MINIAPP_URL: "https://example.invalid/app/", PERSONAL_SHARED_SECRET: "fixture", BOT_TOKEN: "99:fixture",
     PERSONAL: { fetch: async (url, opts) => {
       assert.equal(new URL(url).pathname, "/teacher-card");
-      requests.push(JSON.parse(opts.body)); return Response.json({ handled: true });
+      requests.push(JSON.parse(opts.body)); return Response.json({ outcome });
     } } };
   await publishApprovedTeachers(env);
   assert.deepEqual(requests.map(r => r.userId), [101, 102]);
@@ -43,6 +44,15 @@ test("Main passes only confirmed accounts and authenticates a teacher mode tap",
   tap.from = { id: 102 };
   assert.equal(await teacherDayReply(env, { callback_query: tap }, at("07:00")), null);
   assert.equal(requests.length, 4);
+  tap.from = from;
+  for (outcome of ["pending", "busy", "unavailable"]) {
+    const start = await teacherDayReply(env, { message: { from, chat, text: "/start" } }, at("07:00"));
+    assert.equal(start.queued, undefined);
+    assert.match(start.text, /очереди|через минуту/u);
+    assert.match((await teacherDayReply(env, { callback_query: tap }, at("07:00"))).text, /очереди|через минуту/u);
+  }
+  outcome = "skipped";
+  assert.match((await teacherDayReply(env, { callback_query: tap }, at("07:00"))).text, /start/u);
 });
 
 test("a rejected edit never replaces the teacher's message or sends an alert", async t => {
@@ -138,7 +148,7 @@ test("teacher skips student profiles, deletion, pause and ambiguous first send",
   for (const sql of ["UPDATE users SET group_id='1A'", "UPDATE users SET group_id=NULL,paused=1",
     "UPDATE users SET paused=0,blocked=1", "UPDATE privacy_accounts SET deleting=1", "UPDATE users SET blocked=0"]) {
     await store.run(sql);
-    assert.equal(await publish(at("06:30")), false);
+    assert.equal(await publish(at("06:30")), "skipped");
   }
   await store.run("UPDATE privacy_accounts SET deleting=0");
   client.call = async method => { calls.push(method); throw Error("timeout"); };
@@ -146,4 +156,48 @@ test("teacher skips student profiles, deletion, pause and ambiguous first send",
   await publish(at("06:31")); await drain(at("06:31"));
   assert.deepEqual(calls, ["sendMessage"]);
   assert.equal((await store.first("SELECT status FROM operations WHERE user_id=101")).status, "uncertain");
+});
+
+test("a teacher start reports the actual lock, revision and queue result", async t => {
+  const { store, publish } = await setup(t);
+  const now = at("07:00"), start = () => publish(now, { start: true });
+  await store.lock(101, +now, async () => assert.equal(await start(), "busy"));
+  assert.equal(await store.first("SELECT 1 FROM jobs"), null);
+  assert.equal(await start(), "queued");
+  assert.equal(await start(), "pending");
+  for (const status of ["uncertain", "failed"]) {
+    await store.run("UPDATE jobs SET status=?", status);
+    assert.equal(await start(), "unavailable");
+    assert.equal((await store.first("SELECT status FROM jobs")).status, status);
+  }
+  await store.run("UPDATE jobs SET status='done'");
+  const lock = store.lock.bind(store);
+  store.lock = async (...args) => {
+    await store.run("UPDATE jobs SET revision=revision+1");
+    return lock(...args);
+  };
+  assert.equal(await start(), "busy");
+  assert.equal((await store.first("SELECT status FROM jobs")).status, "done");
+});
+
+test("Main persists only teacher failure and recovery transitions", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE teacher_settings(key TEXT PRIMARY KEY,value TEXT); CREATE TABLE app_state(id INTEGER PRIMARY KEY,json TEXT,updated_at TEXT)");
+  db.prepare("INSERT INTO teacher_settings VALUES('apply:101',?)").run(JSON.stringify({
+    userId: 101, key: "key", label: "label", status: "approved" }));
+  db.prepare("INSERT INTO app_state VALUES(1,?,NULL)").run(JSON.stringify({ health: { other: 1 } }));
+  let failed = true;
+  const env = { DB: sqliteAdapter(db), TEACHER_AUTOCARDS: "true", PERSONAL_ENABLED: "true",
+    MINIAPP_PREVIEW: "all", PERSONAL_SHARED_SECRET: "fixture",
+    PERSONAL: { fetch: async () => failed ? new Response(null, { status: 503 }) : Response.json({ outcome: "skipped" }) } };
+  const health = () => JSON.parse(db.prepare("SELECT json FROM app_state").get().json).health;
+  for (const [time, expected] of [["07:00", 1], ["07:01", 0], ["07:02", 1], ["07:03", 0]]) {
+    failed = time < "07:02";
+    await checkTeacherCards(env, at(time));
+    assert.equal(db.prepare("SELECT changes() n").get().n, expected);
+    assert.equal(health().other, 1);
+    assert.equal(health().teacherCards.status, failed ? "failed" : "ok");
+    assert.equal(health().teacherCards.failedAt ?? null, failed ? at("07:00").toISOString() : null);
+  }
 });

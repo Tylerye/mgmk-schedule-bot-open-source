@@ -19,7 +19,13 @@ const teacherList = (db, prefix) => db.prepare("SELECT value FROM teacher_settin
 // walking its PK range, so late edits cannot move an item behind the cursor.
 export async function eraseTeacherData(db, userId) {
   const prefix = "thwt:" + userId + ":";
-  await db.prepare("DELETE FROM teacher_settings WHERE key=?").bind("apply:" + userId).run();
+  // A single anonymous generation invalidates in-flight applications without
+  // retaining an account ID after deletion. Both changes commit together.
+  await db.batch([
+    db.prepare("INSERT INTO teacher_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+      .bind("application-generation", JSON.stringify(crypto.randomUUID())),
+    db.prepare("DELETE FROM teacher_settings WHERE key=?").bind("apply:" + userId),
+  ]);
   const jobs = "thwj:" + userId + ":";
   await db.prepare("DELETE FROM teacher_settings WHERE key>=? AND key<?").bind(jobs, upper(jobs)).run();
   for (;;) {

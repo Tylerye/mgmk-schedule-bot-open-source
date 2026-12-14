@@ -11,7 +11,7 @@ import { ensureDesiredState } from "../src/reconcile.js";
 import { reapplyFutureBellSchedule } from "../src/schedule/reapply-bells.js";
 import { hasSourceChanged, inspectNewestDriveFiles, listDriveFiles } from "../src/source/drive.js";
 import { decideTeacher } from "./teacher-apply.js";
-import { publishApprovedTeachers, teacherDayReply } from "./teacher-day.js";
+import { checkTeacherCards, teacherDayReply } from "./teacher-day.js";
 import { acknowledgeScheduleCallbacks, isReadOnlyTelegramUpdate, processTelegramUpdates, TelegramClient } from "../src/telegram.js";
 import { D1StateStore, patchHealth, sourceTickSeen, withStateLock } from "./d1-store.js";
 import { drainParserResults, queueParserResult } from "./parser-results.js";
@@ -701,9 +701,12 @@ export default {
           }
         } catch { /* Readiness fails without exposing credentials or service errors. */ }
       }
+      const teacherCards = env.TEACHER_AUTOCARDS === "true"
+        ? { status: state.health.teacherCards?.status ?? "ok", failedAt: state.health.teacherCards?.failedAt ?? null } : null;
+      const degraded = personal?.degraded === true || teacherCards?.status === "failed";
       return json({
-        ok: !failure && !stale && personal?.ok !== false && !personal?.degraded,
-        degraded: personal?.degraded === true,
+        ok: !failure && !stale && personal?.ok !== false && !degraded,
+        degraded, teacherCards,
         background,
         ...(personal ? { personal } : {}),
         stale,
@@ -716,7 +719,7 @@ export default {
         lastParserSuccessAt: state.health.lastParserSuccessAt,
         lastTelegramSuccessAt: state.health.lastTelegramSuccessAt,
         lastError: failure ? { at: failure.at, event: failure.event } : null,
-      }, failure || stale || personal?.ok === false || personal?.degraded ? 503 : 200);
+      }, failure || stale || personal?.ok === false || degraded ? 503 : 200);
     }
     if (request.method === "POST" && url.pathname === "/telegram/webhook") return await handleWebhook(request, env, config, logger, context);
     if (url.pathname === "/internal/personal/teacher-homework") {
@@ -750,7 +753,7 @@ export default {
           console.warn(JSON.stringify({ event: "main_inbox_retention_deferred" }))));
       context.waitUntil(dispatchMaintenance(env, tick));
       if (env.TEACHER_AUTOCARDS === "true" && backgroundPolicy(tick).run)
-        context.waitUntil(publishApprovedTeachers(env).catch(() => console.warn("teacher_publication_deferred")));
+        context.waitUntil(checkTeacherCards(env, tick).catch(() => console.warn("teacher_publication_deferred")));
       if (env.MINIAPP_PREVIEW && env.MINIAPP_PREVIEW !== "off" && env.PERSONAL_ENABLED === "true")
         context.waitUntil(dispatchTeacherBatch(env).catch(() => console.warn("teacher_batch_deferred")));
       return;

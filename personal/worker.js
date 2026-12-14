@@ -1,4 +1,4 @@
-import { GroupBudget } from "../src/personal/group-budget.js";
+import { GroupBudget, groupDeliveryRows } from "../src/personal/group-budget.js";
 import { pendingPublications, claimPublication, ownsPublication } from "../src/personal/night-publication.js";
 import { reminderAllowed, reminderTime, reminderCandidates, sendReminder } from "../src/personal/homework-reminder.js";
 import { bearerMatches } from "../src/secret-compare.js";
@@ -375,14 +375,15 @@ export default {
         if (paused || !miniAppMenuUrl(env, id) || !previewAllowed(env.MINIAPP_PREVIEW, id, null, env.ADMIN_USER_ID)
           || typeof item.key !== "string" || typeof item.label !== "string") return json({ ok: false }, 403);
         const interactive = Boolean(item.start || item.view);
-        const handled = await publishTeacher(store, item, now, async () => {
+        const outcome = await publishTeacher(store, item, now, async () => {
           if (started) return true;
           const budget = await store.budget(now, 1, { lane: interactive ? "interactive" : "background" });
           started = true;
           return budget.mode === "normal";
         });
+        const handled = outcome === "queued";
         if (handled && interactive) context.waitUntil(deliverInteractive(env, id).catch(() => {}));
-        return json({ ok: true, handled });
+        return json({ ok: true, handled, outcome });
       }
       if (path === "/teacher-recipients") {
         if (!appEnabled(env) || paused) return json({ ok: false }, 503);
@@ -881,11 +882,14 @@ export default {
         const range = resume ? " AND json_extract(j.payload,'$.publication')=?" : publication ? "" : priorityRange;
         const scope = resume ? [resume.id] : [];
         const eligibility = (budget.mode === "normal" ? commandsWhenIdle("j") : manualJobsOnly(budget.mode)) + deliveryInboxPriority("j");
-        const rows = await store.all(prefix + "SELECT user_id FROM (SELECT j.user_id,j.priority,j.due,u.last_api_at FROM jobs j "
+        const rows = await store.all(prefix + "SELECT user_id,MIN(priority) AS first_priority,MAX(priority=1 AND kind='card') AS publishing "
+          + "FROM (SELECT j.user_id,j.priority,j.kind,j.due,u.last_api_at FROM jobs j "
           + "JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.last_api_at+" + deliveryChatInterval + "<=?"
           + range + eligibility + " AND u.blocked=0 ORDER BY j.priority,j.due LIMIT 128) "
           + "GROUP BY user_id ORDER BY MIN(priority),MIN(due),MIN(last_api_at) LIMIT ?", now.getTime(), now.getTime(), ...scope, DELIVERY_WAVE_USERS);
-        await runUserLanes(env, store, context, rows, now.getTime(), { publication: resume?.id, owner });
+        const batch = env.PERSONAL_GROUP_BUDGET === "true" && context.exports?.Background
+          ? groupDeliveryRows(rows, DELIVERY_LANES) : rows;
+        await runUserLanes(env, store, context, batch, now.getTime(), { publication: resume?.id, owner });
         // Skip still-cooling users without allocating their locks, intents and
         // HTTP lanes. Other subscribers can advance immediately; only a wave
         // with no eligible recipient waits for the earliest durable deadline.

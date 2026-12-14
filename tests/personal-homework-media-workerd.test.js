@@ -58,7 +58,7 @@ test("photo and document collection honors owner, size, captions and the video e
 async function bundled(entry, name, baseline) {
   const contents = `
     import worker from './${entry}';
-    let writes = 0, reads = 0; const byTable = {};
+    let writes = 0, reads = 0, active = 0; const byTable = {};
     const wrapped = new WeakMap();
     const bound = new WeakMap();
     const measure = (r,sql) => {
@@ -87,7 +87,13 @@ async function bundled(entry, name, baseline) {
     export default { async fetch(request, env, ctx) {
       const url = new URL(request.url);
       if (url.pathname === '/test-meta') return Response.json({ writes, reads, byTable });
-      return worker.fetch(request, { ...env, DB: wrap(env.DB) }, ctx);
+      if (url.pathname === '/test-active') return Response.json(active);
+      return worker.fetch(request, { ...env, DB: wrap(env.DB) }, {
+        waitUntil(task) {
+          active++;
+          ctx.waitUntil(Promise.resolve(task).finally(() => { active--; }));
+        },
+      });
     }};`;
   return { name, modules: true, script: (await build({ stdin: { contents, resolveDir: process.cwd() }, bundle: true,
     write: false, format: "esm", platform: "neutral", external: ["node:crypto"],
@@ -111,6 +117,14 @@ async function migrate(db, directory) {
 
 test("Main and Personal preserve attachments, account D1 usage and deliver albums once", async () => {
   const calls = [];
+  // The real album timer can expire while a slow runner is still posting
+  // files. Hold only the consumer until the fixture has submitted the burst.
+  let collecting;
+  const burst = async send => {
+    collecting = Promise.withResolvers();
+    try { await send(); }
+    finally { collecting.resolve(); collecting = null; }
+  };
   let rejectMedia = false, transientSend = false, ambiguousSend = false;
   const [mainOptions, personalOptions] = await Promise.all([bundled("cloudflare/worker.js", "main"), bundled("personal/worker.js", "personal")]);
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
@@ -118,7 +132,12 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
       PERSONAL_SHARED_SECRET: "test-personal", TELEGRAM_WEBHOOK_SECRET: "test-hook", LOG_LEVEL: "error" },
     serviceBindings: { PERSONAL: "personal" } },
     { ...personalOptions, bindings: { ADMIN_USER_ID: String(owner), PERSONAL_SHARED_SECRET: "test-personal",
-      BOT_TOKEN: "fake", PERSONAL_DELIVERY_ENABLED: "true", PERSONAL_BRANDED_MENU: "true" }, serviceBindings: { SELF: "personal" },
+      BOT_TOKEN: "fake", PERSONAL_DELIVERY_ENABLED: "true", PERSONAL_BRANDED_MENU: "true" }, serviceBindings: {
+      SELF: async (request, runtime) => {
+        if (new URL(request.url).pathname.startsWith("/inbox/")) await collecting?.promise;
+        return (await runtime.getWorker("personal")).fetch(request);
+      },
+    },
     outboundService: async request => {
       const method = new URL(request.url).pathname.split("/").at(-1), body = await request.json();
       calls.push({ method, body });
@@ -158,7 +177,8 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
     const pending = () => db.prepare("SELECT (SELECT count(*) FROM inbox WHERE status='pending')+(SELECT count(*) FROM jobs WHERE status='pending') AS n").first("n");
     const settled = async (count, label) => {
       for (let i = 0; i < 160; i++) {
-        if (calls.length >= count && await pending() === 0) return;
+        if (calls.length >= count && await pending() === 0
+          && await (await personal.fetch("http://local/test-active")).json() === 0) return;
         await new Promise(resolve => setTimeout(resolve, 45));
       }
       assert.fail(`${label}: calls ${calls.length}/${count}, pending ${await pending()}`);
@@ -202,9 +222,9 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
       await simulateFreshAdmission();
       await gate();
     }
-    const inputAlbum = async (type, amount, prefix, caption = "") => {
+    const inputAlbum = (type, amount, prefix, caption = "") => burst(async () => {
       for (let i = 0; i < amount; i++) await message(incoming(type, i, prefix, i === amount - 1 ? caption : ""));
-    };
+    });
     const matrix = {};
     for (const name of ["text", "one-photo", "15-photos", "five-files", "15-photos-five-files"]) {
       await draft();
@@ -339,13 +359,15 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
 
     await draft();
     const admission = await readCosts(), admissionsStart = id, rowCount = calls.length;
-    await message(incoming("p", 0, "oneAlbum"));
-    const firstItem = await readCosts();
-    for (let i=1;i<15;i++) await message(incoming("p", i, "oneAlbum", i===14 ? "Tail caption" : ""));
-    const continuation = breakdown(firstItem, await readCosts());
-    assert.deepEqual(continuation, { main: {}, personal: { settings: 14 } });
-    await message(incoming("p", 2, "oneAlbum"));
-    await message(incoming("p", 18, "oneAlbum"));
+    await burst(async () => {
+      await message(incoming("p", 0, "oneAlbum"));
+      const firstItem = await readCosts();
+      for (let i=1;i<15;i++) await message(incoming("p", i, "oneAlbum", i===14 ? "Tail caption" : ""));
+      const continuation = breakdown(firstItem, await readCosts());
+      assert.deepEqual(continuation, { main: {}, personal: { settings: 14 } });
+      await message(incoming("p", 2, "oneAlbum"));
+      await message(incoming("p", 18, "oneAlbum"));
+    });
     await settled(rowCount + 1, "one album and duplicate");
     const album = (await state()).draft;
     assert.equal(album.media.length, 15);

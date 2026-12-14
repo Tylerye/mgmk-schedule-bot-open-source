@@ -1235,7 +1235,8 @@ test("at 22:00 Minsk moderation sends immediately, a busy lease recovers on the 
   const firstReply = (await writes()) - start;
   assert.equal(messages.length, 2);
   assert.match(messages[1].text, /Статус: Предложена\nОтвет: Спасибо/u);
-  assert.deepEqual([ownStatus, ownReply], [4, 3]);
+  // The next reservation absorbs the unused budget without a separate write.
+  assert.deepEqual([ownStatus, ownReply], [3, 2]);
   assert.ok(firstStatus <= 20 && firstReply <= 19);
   t.diagnostic(JSON.stringify({ ownStatus, ownReply, firstStatus, firstReply }));
   await clock(5000);

@@ -8,7 +8,7 @@ import { attachmentFingerprint, attachmentIndexValid, makeFileLink, verifyFileLi
 import { accountRequest } from "./account-privacy.js";
 import { authorCopy, dispatchTeacherBatch } from "./teacher-batch.js";
 import { groupHomework, teacherHomework } from "./teacher-homework.js";
-import { applicationView, applyTeacher, teacherApplication } from "./teacher-apply.js";
+import { applicationGeneration, applicationView, applyTeacher, teacherApplication } from "./teacher-apply.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 import { ideaRequest, ideasAllowed } from "../src/personal/ideas.js";
 
@@ -248,6 +248,8 @@ async function handle(request, env, route, mark = () => {}, context) {
     if (String(id) === String(env.ADMIN_USER_ID)) result.headers.set("X-Owner-Timing", "1");
     return result;
   }
+  // Snapshot before checking Personal, including time spent waiting for the directory.
+  const generation = route === "teacher" ? await applicationGeneration(env.DB) : null;
   const preferences = await account(false);
   mark("privacy");
   if (!preferences.allowed) return fail(403);
@@ -276,7 +278,7 @@ async function handle(request, env, route, mark = () => {}, context) {
     try { user = JSON.parse(fields.get("user")); } catch { /* Verified above; names are optional. */ }
     // Names, keys and groups are taken from the same directory the client lists.
     const directory = async kind => (await (await personal("miniapp/directory", { kind })).json()).items;
-    const outcome = await applyTeacher(env, id, user, await readJson(request, 1024), directory);
+    const outcome = await applyTeacher(env, id, user, await readJson(request, 1024), directory, generation);
     if (!outcome.ok) return fail(outcome.status);
     return bootstrap(1);
   }
