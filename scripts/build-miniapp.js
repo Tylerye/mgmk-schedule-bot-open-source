@@ -1,3 +1,4 @@
+import { transform } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -13,7 +14,12 @@ export async function buildMiniApp(out) {
     const path = join(file.parentPath, file.name);
     const key = relative(fileURLToPath(new URL("app/", root)), path).replaceAll("\\", "/");
     if (key === "index.html") continue;
-    const bytes = await readFile(path);
+    let bytes = await readFile(path);
+    if (!key.startsWith("vendor/") && /\.(?:js|css)$/u.test(key)) {
+      const loader = key.endsWith(".css") ? "css" : "js";
+      const result = await transform(bytes, { loader, minify: true, charset: "utf8", target: "es2022" });
+      bytes = Buffer.from(result.code);
+    }
     hash.update(JSON.stringify([key, bytes.length])).update(bytes);
     assets.set(key, bytes);
   }

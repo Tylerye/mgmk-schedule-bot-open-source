@@ -475,6 +475,9 @@ async function exerciseActions({ db, main, personal, group, date, item, storeHom
   const afterThumbs = await meters(personal);
   assert.equal(afterThumbs.writes, beforeThumbs.writes);
   assert.equal(afterThumbs.reads - beforeThumbs.reads, 5); // entry and attachment access include privacy checks
+  const beforeCached = traffic.length;
+  assert.equal((await (await thumbs([keys[0]])).arrayBuffer()).byteLength, 8);
+  assert.deepEqual(traffic.slice(beforeCached), ["tiny.jpg"]);
   uploadMode.value = "huge";
   assert.deepEqual([...new Uint8Array(await (await thumbs([keys[0]])).arrayBuffer())], [0,0,0,0]);
   uploadMode.value = "success";
@@ -825,7 +828,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     const mainCost = await meters(main), personalCost = await meters(personal);
     assert.deepEqual(mainCost, { sql: 0, reads: 0, writes: 0 });
     assert.equal(personalCost.writes, 0);
-    assert.equal(personalCost.sql, 50);
+    assert.equal(personalCost.sql, 40);
     assert.ok(personalCost.reads <= 2000, JSON.stringify(personalCost));
     console.log("Mini App D1, ten opens:", JSON.stringify({ main: mainCost, personal: personalCost }));
     for (let i = 0; i !== 10; i++) {
@@ -839,7 +842,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     const v1Cost = (after, before) => Object.fromEntries(Object.keys(before).map(key => [key, after[key] - before[key]]));
     const v1Main = v1Cost(await meters(main), mainCost), v1Personal = v1Cost(await meters(personal), personalCost);
     assert.deepEqual(v1Main, { sql: 0, reads: 0, writes: 0 });
-    assert.equal(v1Personal.sql, 50);
+    assert.equal(v1Personal.sql, 40);
     assert.equal(v1Personal.writes, 0);
     console.log("Mini App v1 D1, ten opens:", JSON.stringify({ main: v1Main, personal: v1Personal }));
     assert.equal(await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value"), JSON.stringify(state));

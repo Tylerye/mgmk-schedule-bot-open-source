@@ -104,7 +104,7 @@ test("homework and ideas links open once after the first eligible ready bootstra
       URLSearchParams, location: { search }, state, document, ideasScreen,
       notice: "loading", syncing: 0, foreground: false, consentPolicy: false, renderedData: undefined,
       renderedPending: undefined, renderedFlash: undefined, status: {}, progress: {}, webApp: null,
-      accept: result => { state.data = result; }, words: () => ({}), legalWords: () => ({}),
+      recoverAlbums() {}, accept: result => { state.data = result; }, words: () => ({}), legalWords: () => ({}),
       fadeNote() {}, discardCache() {}, Screen: () => ({}), renderLegal() {},
       showShell: ready => calls.push(ready ? "ready" : "waiting"),
       switchTab: (name, { root, then }) => { assert.equal(root, true); calls.push(name); then(); },

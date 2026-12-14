@@ -49,11 +49,37 @@ async function telegram(token, method, body, headers) {
   return { rejected };
 }
 
-async function telegramFile(token, id, limit = Infinity) {
-  const { result } = await telegram(token, "getFile", new URLSearchParams({ file_id: id }));
-  const path = result?.file_path;
-  if (result?.file_size > limit || typeof path !== "string" || !/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/u.test(path)) return null;
-  return fetch("https://api.telegram.org/file/bot" + token + "/" + path, { redirect: "manual" });
+// Authorization and attachment-key validation still run on every request.
+const filePaths = new Map();
+let bot;
+async function telegramFile(token, id, limit = Infinity, signal = AbortSignal.timeout(30000)) {
+  if (bot !== token) { filePaths.clear(); bot = token; }
+  let hit = filePaths.get(id);
+  if (hit && hit.expires <= Date.now()) { filePaths.delete(id); hit = null; }
+  for (;;) {
+    let file = hit;
+    if (!file) {
+      const { result } = await telegram(token, "getFile", new URLSearchParams({ file_id: id }));
+      const path = result?.file_path;
+      if (typeof path !== "string" || !/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/u.test(path)) return null;
+      file = { path, size: result.file_size, expires: Date.now() + 50 * 60000 };
+      if (filePaths.size >= 500) filePaths.delete(filePaths.keys().next().value);
+      if (bot === token) filePaths.set(id, file);
+    }
+    if (file.size > limit) return null;
+    const bytes = await fetch("https://api.telegram.org/file/bot" + token + "/" + file.path, { redirect: "manual", signal });
+    if (hit && [403, 404].includes(bytes.status)) {
+      await bytes.body?.cancel();
+      filePaths.delete(id);
+      hit = null;
+      continue;
+    }
+    if (bytes.status === 429 || bytes.status >= 500) {
+      await bytes.body?.cancel();
+      throw Object.assign(Error("file unavailable"), { status: bytes.status, retryAfter: bytes.headers.get("retry-after") });
+    }
+    return bytes;
+  }
 }
 
 // Up to ten JPEGs, 48 KiB each. Enforce the bound even for chunked downloads.
@@ -161,8 +187,14 @@ async function handle(request, env, route, mark = () => {}, context) {
   // Recovering an interrupted album is not a new Mini App open.
   const opening = route === "bootstrap" && url.searchParams.get("sync") !== "media";
   const bootstrap = async v => {
-    const result = await personal("miniapp/bootstrap", { v, countOpen: opening });
+    const response = personal("miniapp/bootstrap", { v, checkEntry: route === "bootstrap", lang: url.searchParams.get("lang"), countOpen: opening });
+    const result = await response;
     const data = await result.json();
+    if (route === "bootstrap") {
+      mark("privacy");
+      if (["consent", "deleting"].includes(data.status)) return Response.json(data, { headers: jsonHeaders });
+      if (result.headers.get("x-app-entry") !== "1") return fail(503);
+    }
     return Response.json({ ...data, privacy: true, ...(ideas && data.status === "ready" && { ideas: true }) }, { headers: jsonHeaders });
   };
   if (route === "consent") {
@@ -171,20 +203,14 @@ async function handle(request, env, route, mark = () => {}, context) {
     if (!(await account(false, input.version)).allowed) return fail(409);
     return bootstrap(1);
   }
-  {
-    const result = await account(opening);
-    mark("privacy");
-    if (route === "bootstrap" && (result.prompt || !result.allowed)) {
-      return Response.json({ ok: true, status: result.deleting ? "deleting" : "consent", lang: result.lang,
-        version: privacyVersion, existing: result.allowed }, { headers: jsonHeaders });
-    }
-    if (!result.allowed) return fail(403);
-  }
   if (route === "bootstrap") {
     const result = await bootstrap(url.searchParams.get("v") === "1" ? 1 : 0);
     if (String(id) === String(env.ADMIN_USER_ID)) result.headers.set("X-Owner-Timing", "1");
     return result;
   }
+  const preferences = await account(false);
+  mark("privacy");
+  if (!preferences.allowed) return fail(403);
   if (route === "ideas") {
     // A 500-character answer fits even with four UTF-8 bytes per character.
     const idea = ideaRequest(await readJson(request, 4096));

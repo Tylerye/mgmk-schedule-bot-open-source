@@ -22,7 +22,7 @@ import { directoryView } from "../src/personal/miniapp-directory.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
 import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
-import { accountPrivacy, deleteAccount, deletionState, privacyAccountStatement } from "../src/personal/privacy.js";
+import { accountPrivacy, deleteAccount, deletionState, privacyAccountStatement, privacyVersion } from "../src/personal/privacy.js";
 import { maintainPersonalRecords } from "../src/personal/retention.js";
 import { changeIdea, ideaRequest, ideasAllowed, ideasView } from "../src/personal/ideas.js";
 
@@ -555,9 +555,16 @@ export default {
           return json({ caption, reservationId, grant: { reservationId, day: now.toISOString().slice(0, 10),
             reserved: store.reserved, read: store.read, written: store.written } });
         }
+        if (input.checkEntry) {
+          const user = await store.appEntry(userId, privacyAccountStatement(userId), input.v === 1);
+          const consent = await accountPrivacy(store, userId, { now: now.getTime(), channel: "app",
+            entry: input.countOpen === true, legacy: Boolean(user) });
+          if (consent.prompt || !consent.allowed) return json({ ok: true, status: consent.deleting ? "deleting" : "consent",
+            lang: user?.language ?? (input.lang === "en" ? "en" : "ru"), version: privacyVersion, existing: consent.allowed });
+        }
         return new Response(await miniAppView(store, userId, now, input.v === 1,
           input.countOpen === true && String(userId) !== String(env.ADMIN_USER_ID), reminderAllowed(env, userId)),
-          { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+          { headers: { "x-app-entry": input.checkEntry ? "1" : "0", "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
       }
       const update = path === "/inbox" ? await readJson(request, 8192) : null;
       const app = update?.source === "miniapp";

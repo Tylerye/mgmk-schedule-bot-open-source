@@ -111,6 +111,13 @@ export class PersonalStore {
   settingStatement(key, value) {
     return ["INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value", key, JSON.stringify(value)];
   }
+  async appEntry(id, privacy, v1) {
+    const user = v1 ? selectUser(id) : ["SELECT group_id,language,blocked FROM users WHERE user_id=?", id];
+    const statements = [privacy, user, ["SELECT value FROM settings WHERE key=?", "homework:" + id]];
+    const results = await this.batch(statements);
+    this.prime(statements, results);
+    return results[1].results[0];
+  }
   async user(id, { commandKeys, privacy } = {}) {
     return decodeUser(await this.first(...selectUser(id, commandKeys, privacy)));
   }
