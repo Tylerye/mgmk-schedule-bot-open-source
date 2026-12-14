@@ -157,7 +157,7 @@ export function choosePersonalPin(cards, current, now = new Date(), verify = fal
   const eligible = cards.filter(c => c.hasContent && c.messageId && c.date >= today).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
   const todayCard = eligible.find(c => c.date === today);
   const future = eligible.find(c => c.date > today);
-  const scheduled = time >= "16:30" ? future ?? (!current?.messageId ? todayCard : undefined)
+  const scheduled = time >= (eligible[0]?.teacher ? "16:00" : "16:30") ? future ?? (!current?.messageId ? todayCard : undefined)
     : todayCard ?? (!current?.messageId ? future : undefined);
   if (scheduled && (!current?.date || scheduled.date >= current.date)) {
     return verify || scheduled.messageId !== current?.messageId ? scheduled : null;
@@ -318,10 +318,15 @@ export function renderPersonal(schedule, user, { mode = "compact", now = new Dat
 export function nextRenderAt(schedule, now = new Date(), { mode = "compact" } = {}) {
   // The pilot also renders lesson starts. Pin deadlines remain independent.
   const timeline = scheduleViewTimeline(schedule);
-  const boundaries = timeline.filter(e => e.end && (mode !== "full" || e.type === "lesson"))
+  const boundaries = timeline.filter(e => e.end && (schedule.teacherDay || mode !== "full" || e.type === "lesson"))
     .map(e => Date.parse(`${schedule.date}T${e.end}:00+03:00`)).filter(ms => ms > now.getTime());
   const midnight = Date.parse(`${addDays(schedule.date, 1)}T00:00:00+03:00`);
-  if (hasLessonSummary(schedule)) {
+  if (schedule.teacherDay) {
+    for (const event of timeline) {
+      const start = Date.parse(`${schedule.date}T${event.start}:00+03:00`);
+      if (start > now.getTime()) boundaries.push(start);
+    }
+  } else if (hasLessonSummary(schedule)) {
     const lessons = timeline.filter(e => e.type === "lesson" && e.start && e.end);
     if (lessons.length) {
       boundaries.push(...[`00:00`, ...lessons.map(e => e.start)]
@@ -336,7 +341,7 @@ export function nextRenderAt(schedule, now = new Date(), { mode = "compact" } = 
 export function nextPersonalPinAt(cards, current, now = new Date()) {
   // Evaluate actual candidates with the same monotonic rule as delivery.
   const boundaries = cards.filter(c => c.hasContent && c.messageId).flatMap(c => [
-    Date.parse(`${c.date}T00:00:00+03:00`), Date.parse(`${c.date}T16:30:00+03:00`),
+    Date.parse(`${c.date}T00:00:00+03:00`), Date.parse(`${c.date}T${c.teacher ? "16:00" : "16:30"}:00+03:00`),
   ]).filter(ms => ms > now.getTime()).sort((a,b) => a-b);
   return boundaries.find(ms => choosePersonalPin(cards, current, new Date(ms))) ?? null;
 }

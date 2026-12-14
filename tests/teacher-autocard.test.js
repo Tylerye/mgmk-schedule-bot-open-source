@@ -1,0 +1,149 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { personalFixture } from "./helpers/personal-fixture.js";
+import { teacherFixture, events, date, at } from "./helpers/teacher-delivery.js";
+import { teacherGroup } from "../src/personal/teacher-card.js";
+import { nextRenderAt } from "../src/personal/view.js";
+import { publishApprovedTeachers, teacherDayReply } from "../cloudflare/teacher-day.js";
+import { DatabaseSync } from "node:sqlite";
+import { sqliteAdapter } from "./helpers/sqlite-adapter.js";
+
+async function setup(t) {
+  const f = await personalFixture(["0008_account_privacy.sql","0012_user_lease.sql"]);
+  t.after(() => f.close());
+  f.store.userLease = f.store.leaseSchema = true;
+  return { ...f, ...await teacherFixture(f.store) };
+}
+const correction = room => events.map((e,i) => i === 4 ? { ...e, room } : e);
+
+test("Main passes only confirmed non-pilot accounts and authenticates a teacher mode tap", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE teacher_settings(key TEXT PRIMARY KEY,value TEXT);CREATE TABLE teacher_users(user_id INTEGER UNIQUE);INSERT INTO teacher_users VALUES(102)");
+  for (const id of [101,102,103,104]) db.prepare("INSERT INTO teacher_settings VALUES(?,?)").run("apply:" + id,
+    JSON.stringify({ userId: id === 104 ? 105 : id, status: id === 103 ? "pending" : "approved",
+      key: "иванов|аа", label: "Иванов А.А.", first: "private" }));
+  const requests = [];
+  const env = { DB: sqliteAdapter(db), TEACHER_AUTOCARDS: "true", PERSONAL_ENABLED: "true", MINIAPP_PREVIEW: "all",
+    PERSONAL_MINIAPP: "all", MINIAPP_URL: "https://example.invalid/app/", PERSONAL_SHARED_SECRET: "fixture", BOT_TOKEN: "99:fixture",
+    PERSONAL: { fetch: async (url, opts) => {
+      assert.equal(new URL(url).pathname, "/teacher-card");
+      requests.push(JSON.parse(opts.body)); return Response.json({ handled: true });
+    } } };
+  await publishApprovedTeachers(env);
+  assert.deepEqual(requests.map(r => r.userId), [101]);
+  assert.equal(requests[0].first, undefined);
+  const chat = { type: "private", id: 101 }, from = { id: 101 };
+  assert.equal((await teacherDayReply(env, { message: { from, chat, text: "/start" } }, at("07:00"))).queued, true);
+  const data = "tcard:101:full:" + date;
+  const tap = { from, data, id: "tap", message: { chat, from: { id: 99, is_bot: true }, message_id: 11,
+    reply_markup: { inline_keyboard: [[{ callback_data: data }]] } } };
+  assert.equal((await teacherDayReply(env, { callback_query: tap }, at("07:00"))).method, "answerCallbackQuery");
+  assert.deepEqual(requests.at(-1).view, { mode: "full", date, messageId: 11 });
+  tap.from = { id: 102 };
+  assert.equal(await teacherDayReply(env, { callback_query: tap }, at("07:00")), null);
+  assert.equal(requests.length, 3);
+});
+
+test("a rejected edit never replaces the teacher's message or sends an alert", async t => {
+  const { calls, publish, drain, source, client, store } = await setup(t);
+  await publish(at("06:30")); await drain(at("06:30"));
+  const original = client.call;
+  client.call = async (method, body) => {
+    if (method === "editMessageText") throw Object.assign(Error("missing"), {
+      apiRejected: true, errorCode: 400, description: "message to edit not found" });
+    return original(method, body);
+  };
+  await source("b", correction("303"));
+  await publish(at("07:00")); await drain(at("07:00"));
+  await publish(at("07:01")); await drain(at("07:01"));
+  assert.equal((await store.user(101)).pin_message_id, 11);
+  assert.equal(calls.length, 3);
+  assert.equal((await store.first("SELECT status FROM jobs WHERE kind='card'")).status, "failed");
+});
+
+test("teacher uses the card, pin and due lanes, retains the receipt on a correction", async t => {
+  const { calls, publish, drain, deliver, source, store } = await setup(t);
+  await publish(at("06:30"));
+  await drain(at("06:30"));
+  assert.deepEqual(calls.map(c => c.method), ["sendMessage","pinChatMessage","unpinChatMessage"]);
+  assert.equal(calls[2].body.message_id, 5);
+  const user = await store.user(101);
+  assert.equal(user.group_id, null);
+  assert.equal(user.pin_message_id, 11);
+  assert.equal(user.next_due, at("08:15").getTime());
+  await publish(at("06:31"));
+  await drain(at("06:31"));
+  assert.equal(calls.length, 3);
+  await deliver(at("08:15"), true);
+  assert.match(calls.at(-1).body.text, /Сейчас/u);
+  assert.equal(calls.at(-1).body.message_id, 11);
+  await store.run("UPDATE users SET next_due=? WHERE user_id=101", at("08:18").getTime());
+  await deliver(at("08:18"), true);
+  assert.equal(calls.length, 4);
+  await deliver(at("09:00"), true);
+  assert.doesNotMatch(calls.at(-1).body.text, /Сейчас/u);
+  const before = calls.length;
+  await source("b", correction("303"));
+  await publish(at("09:01"));
+  await drain(at("09:01"));
+  assert.deepEqual(calls.slice(before).map(c => c.method), ["editMessageText","sendMessage"]);
+  assert.match(calls.at(-2).body.text, /303/u);
+  assert.equal(calls.at(-2).body.message_id, 11);
+  assert.match(calls.at(-1).body.text, /изменилось/u);
+  assert.equal((await store.card({ user_id: 101, group_id: teacherGroup }, date)).parts[0].id, 11);
+  await source("c", correction("303"));
+  await publish(at("09:02"));
+  await drain(at("09:02"));
+  assert.equal(calls.length, before + 2);
+});
+
+test("teacher changes coalesce, respect preferences and keep an empty day on the same ID", async t => {
+  const { calls, publish, drain, deliver, source, store } = await setup(t);
+  await publish(at("06:30")); await drain(at("06:30"));
+  await source("b", correction("202"));
+  await publish(at("07:00")); await deliver(at("07:00"));
+  await source("c", correction("303"));
+  await publish(at("07:01")); await drain(at("07:01"));
+  assert.equal(calls.filter(c => c.method === "sendMessage").length, 2);
+  assert.match(calls.at(-1).body.text, /изменилось/u);
+  await store.run("UPDATE users SET changes=0 WHERE user_id=101");
+  await source("d", []);
+  await publish(at("07:03")); await drain(at("07:03"));
+  assert.equal(calls.at(-1).body.message_id, 11);
+  assert.match(calls.at(-1).body.text, /не указаны/u);
+  assert.equal(calls.filter(c => c.method === "sendMessage").length, 2);
+});
+
+test("teacher navigation and pin rollover never replace an existing card", async t => {
+  const { calls, publish, drain, source, store } = await setup(t);
+  await publish(at("06:30")); await drain(at("06:30"));
+  await publish(at("09:05"), { view: { date, mode: "full", messageId: 11 } });
+  await drain(at("09:05"));
+  assert.equal(calls.at(-1).body.message_id, 11);
+  assert.match(calls.at(-1).body.text, /08:15/u);
+  await source("tomorrow", events, "2026-12-16");
+  await publish(at("15:59")); await drain(at("15:59"));
+  assert.equal((await store.user(101)).pin_message_id, 11);
+  await publish(at("16:00")); await drain(at("16:00"));
+  assert.equal((await store.user(101)).pin_date, "2026-12-16");
+  assert.equal(calls.at(-1).body.message_id, 11);
+  assert.equal(calls.filter(c => c.method === "sendMessage").length, 2);
+  assert.equal(nextRenderAt({ teacherDay: true, date, timeline: [{ type: "curator_hour", start: "09:00", end: "09:30" }] },
+    at("08:30"), { mode: "full" }), at("09:00").getTime());
+});
+
+test("teacher skips student profiles, deletion, pause and ambiguous first send", async t => {
+  const { calls, publish, drain, client, store } = await setup(t);
+  for (const sql of ["UPDATE users SET group_id='1A'", "UPDATE users SET group_id=NULL,paused=1",
+    "UPDATE users SET paused=0,blocked=1", "UPDATE privacy_accounts SET deleting=1", "UPDATE users SET blocked=0"]) {
+    await store.run(sql);
+    assert.equal(await publish(at("06:30")), false);
+  }
+  await store.run("UPDATE privacy_accounts SET deleting=0");
+  client.call = async method => { calls.push(method); throw Error("timeout"); };
+  await publish(at("06:30")); await drain(at("06:30"));
+  await publish(at("06:31")); await drain(at("06:31"));
+  assert.deepEqual(calls, ["sendMessage"]);
+  assert.equal((await store.first("SELECT status FROM operations WHERE user_id=101")).status, "uncertain");
+});

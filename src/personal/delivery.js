@@ -12,6 +12,7 @@ import { backgroundPolicy } from '../background-policy.js';
 import { matchesCardScreen, readScreenState, screenHash as hashScreen, richScreen } from './screen-state.js';
 import { affectedHomeworkCards, homeworkMediaRequests, homeworkOnCard, readCardHomework, readHomework } from "./homework.js";
 import { missingGroupText } from './missing-groups.js';
+import { renderTeacher, teacherChange, teacherGroup } from "./teacher-card.js";
 import { PRIVATE_COMMAND_LANGUAGES, privateCommands, privateCommandsVersion } from "../bot-commands.js";
 
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -266,11 +267,18 @@ async function deliverHomeworkMedia(store, client, user, job, requests, now, clo
 }
 
 const pinCards = cards => cards.map(c => ({ date: c.date, messageId: c.parts[0]?.id,
-  hasContent: Boolean(c.schedule?.lessons?.length || c.schedule?.statuses?.length) }));
+  teacher: Boolean(c.schedule?.teacherDay),
+  hasContent: Boolean(c.schedule?.teacherDay ? c.schedule.timeline.length : c.schedule?.lessons?.length || c.schedule?.statuses?.length) }));
 const currentPin = user => ({ messageId: user.pin_message_id, date: user.pin_date });
 const needsLegacyPinTheme = (user, card, branded) => branded && user.auto_pin && !user.paused && user.pin_message_id
   && card.date === user.pin_date && card.parts[0]?.id === user.pin_message_id && card.parts[0].themeAccepted === undefined;
-async function loadCards(store, user, excludeDate = "") {
+async function loadCards(store, user, excludeDate = "", now = new Date()) {
+  if (user.group_id === teacherGroup) {
+    const rows = await store.all("SELECT * FROM cards WHERE user_id=? AND group_id=? AND date>=? AND date<>? ORDER BY date",
+      user.user_id, teacherGroup, dateInTimezone(now, "Europe/Minsk"), excludeDate);
+    const cards = rows.map(c => ({ ...c, parts: JSON.parse(c.parts), schedule: JSON.parse(c.schedule_payload) }));
+    return { cards, schedules: cards.map(c => c.schedule).filter(Boolean) };
+  }
   const rows = await store.all("SELECT c.*,s.payload AS active_payload FROM cards c LEFT JOIN active_versions a ON a.date=c.date "
     + "LEFT JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=c.group_id "
     + "WHERE c.user_id=? AND c.group_id=? AND c.date<>? ORDER BY c.date", user.user_id, user.group_id, excludeDate);
@@ -303,7 +311,8 @@ async function pinStatement(store, user, cards, now, manual = false, publication
   }
   // New timetable cards have priority 1. Finish sending them before follow-up
   // background pins; explicit requests keep their original priority.
-  return [store.jobStatement(user, "pin", "", { priority: manual ? 1 : 2, due: now.getTime(), payload: { ...(manual ? { manual: true } : {}), publication } })];
+  return [store.jobStatement(user, "pin", "", { priority: manual ? 1 : 2, due: now.getTime(),
+    payload: { ...(user.group_id === teacherGroup && { teacherPin: true }), ...(manual ? { manual: true } : {}), publication } })];
 }
 
 function ideaNotice(idea, reply, english, branded, app) {
@@ -328,11 +337,12 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
   const jobMode = interactive ? 'saving' : mode;
   return store.lock(id, now.getTime(), async (token, claimed, complete, lockGuard) => {
     const work = catchUp ? { user: await store.user(id) } : claimed;
-    const { user } = work;
+    let { user } = work;
     if (!user || user.blocked) return;
     if (catchUp) {
       if (mode !== "normal" || user.paused || user.next_due === null || user.next_due > now.getTime()) return;
-      const due = await enqueueDueLocked(store, user, now, brandedMenu, { client, clock, token, complete, lockGuard });
+      if (!user.group_id) user = { ...user, group_id: teacherGroup };
+      const due = await enqueueDueLocked(store, user, now, brandedMenu, { client, clock, token, complete, lockGuard, miniAppUrl });
       if (due.handled) return;
       user.next_due = due.next;
       // Preserve the worker's existing per-user delivery cooldown. The job
@@ -342,6 +352,15 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const job = catchUp ? await store.pendingJob(id, now.getTime(), jobMode) : work.job;
     if (!job) return;
     const payload = JSON.parse(job.payload);
+    const teacher = (job.kind === "card" && payload.teacher?.teacherDay === true)
+      || (job.kind === "pin" && payload.teacherPin === true) || (job.kind === "alert" && payload.teacherAlert === true);
+    if (teacher) {
+      if ((user.group_id && user.group_id !== teacherGroup) || user.paused || !miniAppUrl
+        || !await store.first("SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0", id)) {
+        await finishJob(store, job, "cancelled"); return;
+      }
+      user = { ...user, group_id: teacherGroup };
+    }
     if (resume && (payload.publication !== resume.id || !await resume.valid())) return;
     // Old pending rows must never fall through to generic delivery.
     if (job.kind === "rating-response" || (job.kind === "alert" && /^(?:(?:format-)?rating-|miniapp-v17|beta-|notice-20261202-v18|miniapp-release-v2-|(?:theme-)?updates-20261124-v14|ideas-20261210-v2-1)/u.test(job.date))) {
@@ -429,7 +448,11 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       if (await applyOutcome(store, job, result)) await finishJob(store, job);
     } else if (job.kind === "reply" || job.kind === "alert" || job.kind === "diagnostics") {
       if (job.kind === "alert" && payload.scheduleHash) {
-        const latest = await store.first("SELECT s.hash FROM active_versions a JOIN snapshots s ON s.dataset_id=a.dataset_id WHERE a.date=? AND s.group_id=?", payload.date, user.group_id);
+        const latest = payload.teacherAlert
+          ? user.changes && await store.first("SELECT schedule_hash AS hash FROM cards WHERE user_id=? AND group_id=? AND date=? "
+            + "AND NOT EXISTS(SELECT 1 FROM jobs WHERE id=? AND status='pending' AND json_extract(payload,'$.teacher.hash')<>?)",
+          id, teacherGroup, payload.date, `${id}:card:${payload.date}`, payload.scheduleHash)
+          : await store.first("SELECT s.hash FROM active_versions a JOIN snapshots s ON s.dataset_id=a.dataset_id WHERE a.date=? AND s.group_id=?", payload.date, user.group_id);
         if (latest?.hash !== payload.scheduleHash) { await finishJob(store, job, "superseded"); return; }
       }
       if (job.kind === "alert" && payload.pinMessageId) { await finishJob(store, job, "superseded"); return; }
@@ -517,6 +540,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       }
       const result = await op(`pin:${user.epoch}:${job.revision}:${desired.messageId}`, "pinChatMessage", { chat_id: id, message_id: desired.messageId, disable_notification: true });
       if (result.missingPin) {
+        if (teacher) { await finishJob(store, job, "failed"); return; }
         // Only a definite missing-message response permits replacement. Preserve
         // the old ID in the send key so a crash/timeout cannot duplicate it.
         const card = cards.find(c => c.date === desired.date);
@@ -532,7 +556,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       if (await applyOutcome(store, job, result)) {
         // Pin announcements removed: the automatic pin itself is sufficient
         if (samePin) { await finishJob(store, job); return; }
-        const schedules = await store.schedulesForDates(user.group_id, cards.map(c => c.date));
+        const schedules = teacher ? decoded.map(c => c.schedule).filter(Boolean)
+          : await store.schedulesForDates(user.group_id, cards.map(c => c.date));
         const next = nextDue({ ...user, pin_message_id: desired.messageId, pin_date: desired.date }, schedules, decoded, now);
         // Persist the new pin and its deadline in one row update. Leave the
         // indexed deadline out of the statement when it is already current.
@@ -547,7 +572,12 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         await complete(statements, pin);
       }
     } else if (job.kind === "card") {
-      const snapshot = await store.scheduleAndCard(user, job.date);
+      if (teacher && (payload.teacher.date !== job.date || !await store.first(
+        "SELECT 1 FROM active_versions WHERE date=? AND dataset_id=?", job.date, payload.teacher.dataset))) {
+        await finishJob(store, job, "superseded"); return;
+      }
+      const snapshot = teacher ? { schedule: payload.teacher, card: await store.card(user, job.date) }
+        : await store.scheduleAndCard(user, job.date);
       if (!snapshot) {
         // Keep a previously published card (including its pin) intact. A new
         // notice uses the same send identity a future real card would use.
@@ -576,8 +606,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       const { schedule } = snapshot;
       const card = snapshot.card ?? { parts: [], mode: "compact", schedule: null };
       const lessonChanges = lessonDetailsChanges(schedule, card);
-      const base = renderPersonal(schedule, user, { mode: card.mode, now, branded: brandedMenu, lessonChanges });
-      const rendered = homeworkOnCard(base, schedule, user, await readCardHomework(store, user, now, schedule.date), brandedMenu);
+      const options = { mode: payload.mode ?? card.mode, now, branded: brandedMenu, lessonChanges, miniAppUrl };
+      const rendered = teacher ? renderTeacher(schedule, user, options)
+        : homeworkOnCard(renderPersonal(schedule, user, options), schedule, user, await readCardHomework(store, user, now, schedule.date), brandedMenu);
       const parts = [...card.parts];
       const count = Math.max(parts.length, rendered.parts.length);
       let changed = false;
@@ -600,7 +631,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         const key = method === "sendMessage" ? `send-card:${user.group_id}:${job.date}:${index}${parts[index]?.replacementFor ? ":replace:"+parts[index].replacementFor : ""}`
           : `edit-card:${user.epoch}:${job.revision}:${user.group_id}:${job.date}:${index}:${parts[index].id}:${hash}`;
         const result = await op(key, method, body, index === 0 && brandedMenu);
-        if (result.failed && result.replaceable && parts[index]?.id && !payload.existingOnly) {
+        if (!teacher && result.failed && result.replaceable && parts[index]?.id && !payload.existingOnly) {
           parts[index]={...parts[index],id:null,hash:null,replacementFor:parts[index].id};
           await store.run("UPDATE cards SET parts=? WHERE user_id=? AND group_id=? AND date=?", JSON.stringify(parts),id,user.group_id,job.date);
           return;
@@ -623,7 +654,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
           }
         } else return;
       }
-      const changes = subjectChanges(card.schedule, schedule, user.language);
+      const changes = teacher ? [teacherChange(schedule, user, brandedMenu)] : subjectChanges(card.schedule, schedule, user.language);
       if (parts[0]?.lessonChanges !== lessonChanges) {
         if (lessonChanges) parts[0].lessonChanges = lessonChanges;
         else delete parts[0].lessonChanges;
@@ -631,6 +662,10 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       }
       const statements = [];
       const serialized = JSON.stringify(schedule);
+      if (teacher && options.mode !== card.mode) {
+        statements.push(["UPDATE cards SET mode=? WHERE user_id=? AND group_id=? AND date=?", options.mode, id, teacherGroup, job.date]);
+        card.mode = options.mode;
+      }
       if (changed || card.schedule_hash !== schedule.hash || card.schedule_payload !== serialized) {
         statements.push(["INSERT INTO cards(user_id,group_id,date,parts,schedule_hash,schedule_payload) VALUES(?,?,?,?,?,?) ON CONFLICT(user_id,group_id,date) DO UPDATE SET parts=excluded.parts,schedule_hash=excluded.schedule_hash,schedule_payload=excluded.schedule_payload WHERE cards.parts IS NOT excluded.parts OR cards.schedule_hash IS NOT excluded.schedule_hash OR cards.schedule_payload IS NOT excluded.schedule_payload",
           id, user.group_id, job.date, JSON.stringify(parts), schedule.hash, serialized]);
@@ -639,11 +674,12 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         // An alert is coalesced by date. A restart never replays intermediate
         // versions; the latest text replaces a still-pending alert.
         statements.push(store.jobStatement(user, "alert", `change:${job.date}`, { priority: 1, due: now.getTime(),
-          payload: { texts: noticeParts(`${t(user).changed} · ${job.date}`, changes), scheduleHash: schedule.hash, date: job.date } }));
+          payload: { ...(teacher && { teacherAlert: true }), texts: teacher ? changes : noticeParts(`${t(user).changed} · ${job.date}`, changes),
+            scheduleHash: schedule.hash, date: job.date } }));
       }
       if (!user.paused && !payload.history && !payload.existingOnly) {
-        const { cards, schedules } = await loadCards(store, user, job.date);
-        if (card.schedule_hash !== schedule.hash) {
+        const { cards, schedules } = await loadCards(store, user, job.date, now);
+        if (!teacher && card.schedule_hash !== schedule.hash) {
           for (const date of await affectedHomeworkCards(store, user, now, schedule.date, card.schedule, cards)) {
             if (!await store.first("SELECT 1 FROM jobs WHERE id=? AND status='pending' AND epoch=?", `${id}:card:${date}`, user.epoch))
               statements.push(store.jobStatement(user, "card", date, { priority: 3, due: now.getTime(), payload: { existingOnly: true } }));
@@ -669,10 +705,14 @@ async function editDueCard(store, user, candidate, next, date, { client, clock, 
   const id = user.user_id, group = user.group_id, day = card.date;
   const original = JSON.stringify(card.parts);
   const pending = JSON.stringify([{ ...card.parts[0], hash: null }]);
-  const guard = lockGuard
-    + " AND EXISTS(SELECT 1 FROM users WHERE user_id=? AND group_id=? AND epoch=? AND paused=0 AND blocked=0 AND next_due=?)"
-    + " AND EXISTS(SELECT 1 FROM active_versions a JOIN snapshots s ON a.dataset_id=s.dataset_id WHERE a.date=? AND s.group_id=? AND s.hash=?)";
-  const args = [id, token, id, group, user.epoch, user.next_due, day, group, card.schedule_hash];
+  const teacher = group === teacherGroup;
+  const guard = lockGuard + (teacher
+    ? " AND EXISTS(SELECT 1 FROM users WHERE user_id=? AND group_id IS NULL AND epoch=? AND paused=0 AND blocked=0 AND next_due=?)"
+      + " AND EXISTS(SELECT 1 FROM active_versions WHERE date=? AND dataset_id=?)"
+    : " AND EXISTS(SELECT 1 FROM users WHERE user_id=? AND group_id=? AND epoch=? AND paused=0 AND blocked=0 AND next_due=?)"
+      + " AND EXISTS(SELECT 1 FROM active_versions a JOIN snapshots s ON a.dataset_id=s.dataset_id WHERE a.date=? AND s.group_id=? AND s.hash=?)");
+  const args = teacher ? [id, token, id, user.epoch, user.next_due, day, card.schedule.dataset]
+    : [id, token, id, group, user.epoch, user.next_due, day, group, card.schedule_hash];
   const update = "UPDATE cards SET parts=? WHERE user_id=? AND group_id=? AND date=? AND parts=?" + guard;
   const marked = await store.run(update + " AND NOT EXISTS(SELECT 1 FROM jobs WHERE user_id=? AND status='pending')"
     + " AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='pending')",
@@ -686,7 +726,7 @@ async function editDueCard(store, user, candidate, next, date, { client, clock, 
   if (result.blocked) return true; // telegramOperation already disabled the recipient.
   const statements = [];
   let expectedParts = pending;
-  if (result.done || result.replaceable) {
+  if (result.done || (result.replaceable && !teacher)) {
     const updated = result.done ? { ...part, hash, themeAccepted: result.result.themeAccepted }
       : { ...part, id: null, hash: null, replacementFor: part.id };
     const parts = [updated];
@@ -697,12 +737,13 @@ async function editDueCard(store, user, candidate, next, date, { client, clock, 
   const cardArgs = [id, group, day, expectedParts];
   if (!result.done) {
     // Recheck ownership in the same transaction as the fallback enqueue.
-    const job = store.jobStatement(user, 'card', day, { priority: 3, due: result.retryAt ?? date.getTime() });
+    const job = store.jobStatement(user, 'card', day, { priority: 3, due: result.retryAt ?? date.getTime(),
+      payload: teacher ? { teacher: card.schedule, existingOnly: true } : {} });
     job[0] = job[0].replace("VALUES(?,?,?,?,?,?,?,?)", "SELECT * FROM (VALUES(?,?,?,?,?,?,?,?)) WHERE 1=1" + guard + cardGuard)
       + " WHERE jobs.status<>'pending'";
     job.push(...args, ...cardArgs);
     statements.push(job);
-    if (result.failed && !result.replaceable)
+    if (result.failed && (teacher || !result.replaceable))
       statements.push(["UPDATE jobs SET status='failed' WHERE id=? AND revision=(SELECT value FROM job_revision_sequence WHERE id=1)", job[1]]);
   }
   await complete(statements, ["UPDATE users SET next_due=? WHERE user_id=?" + guard + cardGuard, next, id, ...args, ...cardArgs]);
@@ -710,25 +751,28 @@ async function editDueCard(store, user, candidate, next, date, { client, clock, 
 }
 
 async function enqueueDueLocked(store, fresh, date, brandedMenu, direct) {
-  const now = date.getTime(), { schedules, cards } = await loadCards(store, fresh);
+  const now = date.getTime(), { schedules, cards } = await loadCards(store, fresh, "", date);
   const through = schedules.at(-1)?.date;
-  const homework = through ? await readCardHomework(store, fresh, date, through) : null;
+  const teacher = fresh.group_id === teacherGroup;
+  const homework = through && !teacher ? await readCardHomework(store, fresh, date, through) : null;
   const statements = [];
   let candidate;
   for (const schedule of schedules) {
     const card = cards.find(c => c.date === schedule.date);
     // New publications are queued by durable fanout, never by a clock tick.
     if (!card) continue;
-    const base = renderPersonal(schedule, fresh, { mode: card.mode, now: date, branded: brandedMenu, lessonChanges: lessonDetailsChanges(schedule, card) });
-    const rendered = homeworkOnCard(base, schedule, fresh, homework, brandedMenu);
+    const options = { mode: card.mode, now: date, branded: brandedMenu, lessonChanges: lessonDetailsChanges(schedule, card) };
+    const rendered = teacher ? renderTeacher(schedule, fresh, { ...options, miniAppUrl: direct?.miniAppUrl })
+      : homeworkOnCard(renderPersonal(schedule, fresh, options), schedule, fresh, homework, brandedMenu);
     const count = Math.max(card.parts.length, rendered.parts.length);
     // Older receipts recorded the intended hash even after losing custom emoji.
     // Check just the active pin on a scheduled pass, alongside ordinary edits.
-    if (needsLegacyPinTheme(fresh, card, brandedMenu) || !Array.from({ length: count }, (_, i) =>
+    if ((!teacher && needsLegacyPinTheme(fresh, card, brandedMenu)) || !Array.from({ length: count }, (_, i) =>
       matchesCardScreen(card.parts[i]?.hash, rendered.parts[i] ?? t(fresh).emptyPart, i ? undefined : rendered.keyboard)).every(Boolean)) {
       const pending = await store.first("SELECT 1 FROM jobs WHERE id=? AND status='pending' AND epoch=?", `${fresh.user_id}:card:${schedule.date}`, fresh.epoch);
       if (!pending) {
-        statements.push(store.jobStatement(fresh, "card", schedule.date, { priority: 3, due: now }));
+        statements.push(store.jobStatement(fresh, "card", schedule.date, { priority: 3, due: now,
+          payload: teacher ? { teacher: schedule } : {} }));
         if (direct && count === 1 && card.parts[0]?.id && rendered.parts.length === 1
           && card.schedule_hash === schedule.hash && card.schedule_payload === JSON.stringify(schedule))
           candidate = { card, rendered, hash: digest([rendered.parts[0], rendered.keyboard]) };
@@ -752,7 +796,7 @@ export async function enqueueDue(store, now = Date.now(), userId = null, branded
     await store.lock(user.user_id, now, async () => {
       const fresh = await store.user(user.user_id);
       if (!fresh || fresh.paused || fresh.blocked || fresh.next_due === null || fresh.next_due > now) return;
-      await enqueueDueLocked(store, fresh, new Date(now), brandedMenu);
+      await enqueueDueLocked(store, fresh.group_id ? fresh : { ...fresh, group_id: teacherGroup }, new Date(now), brandedMenu);
     });
   }
 }

@@ -21,6 +21,7 @@ import { appMedia, miniAppView } from "../src/personal/miniapp.js";
 import { directoryView } from "../src/personal/miniapp-directory.js";
 import { noticeRecipients, readTeacherItems, rememberPreview } from "../src/personal/teacher-notices.js";
 import { teacherWeek } from "../src/personal/teacher-day.js";
+import { publishTeacher } from "../src/personal/teacher-publication.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
 import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
@@ -368,6 +369,21 @@ export default {
     };
     try {
 
+      if (path === "/teacher-card") {
+        const item = await readJson(request, 2048);
+        const id = item?.userId;
+        if (paused || !miniAppMenuUrl(env, id) || !previewAllowed(env.MINIAPP_PREVIEW, id, null, env.ADMIN_USER_ID)
+          || typeof item.key !== "string" || typeof item.label !== "string") return json({ ok: false }, 403);
+        const interactive = Boolean(item.start || item.view);
+        const handled = await publishTeacher(store, item, now, async () => {
+          if (started) return true;
+          const budget = await store.budget(now, 1, { lane: interactive ? "interactive" : "background" });
+          started = true;
+          return budget.mode === "normal";
+        });
+        if (handled && interactive) context.waitUntil(deliverInteractive(env, id).catch(() => {}));
+        return json({ ok: true, handled });
+      }
       if (path === "/teacher-recipients") {
         if (!appEnabled(env) || paused) return json({ ok: false }, 503);
         const { author, group } = await readJson(request, 512);

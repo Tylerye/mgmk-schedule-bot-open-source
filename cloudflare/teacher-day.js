@@ -1,18 +1,46 @@
-import { addDays, dateInTimezone, timeInTimezone } from "../src/dates.js";
-import { heading, lessonHeading, themedButton, themeIcon } from "../src/chat-theme.js";
-import { personalDateLabel } from "../src/personal/view.js";
-import { escapeHtml } from "../src/schedule/format.js";
+import { addDays, dateInTimezone } from "../src/dates.js";
+import { themedButton } from "../src/chat-theme.js";
+import { previewTeacherCard } from "../src/personal/teacher-card.js";
 import { miniAppMenuUrl, previewAllowed } from "../src/personal/miniapp-access.js";
 import { TelegramClient, isMessageNotModified } from "../src/telegram.js";
 import { teacherApplication } from "./teacher-apply.js";
+export { previewTeacherCard };
 
 const zone = "Europe/Minsk";
 const botId = env => Number(env.BOT_TOKEN?.split(":", 1)[0]);
 
+async function requestCard(env, item, command = {}) {
+  const { userId, key, label, curator } = item;
+  const response = await env.PERSONAL.fetch("https://personal.internal/teacher-card", {
+    method: "POST", headers: { authorization: "Bearer " + env.PERSONAL_SHARED_SECRET, "content-type": "application/json" },
+    body: JSON.stringify({ userId, key, label, curator, ...command }),
+  });
+  if (!response.ok) throw Error("Teacher card unavailable");
+  return (await response.json()).handled;
+}
+
+export async function publishApprovedTeachers(env) {
+  if (env.TEACHER_AUTOCARDS !== "true" || env.PERSONAL_ENABLED !== "true" || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return;
+  const { results } = await env.DB.prepare("SELECT key,value FROM teacher_settings WHERE key>='apply:' AND key<'apply;' "
+    + "AND json_extract(value,'$.status')='approved' AND NOT EXISTS(SELECT 1 FROM teacher_users "
+    + "WHERE user_id=json_extract(teacher_settings.value,'$.userId')) ORDER BY key").all();
+  const items = results.map(row => {
+    const item = JSON.parse(row.value);
+    return row.key === "apply:" + item.userId && item.key && item.label
+      && previewAllowed(env.MINIAPP_PREVIEW, item.userId, null, env.ADMIN_USER_ID) ? item : null;
+  }).filter(Boolean);
+  let failed = false;
+  for (let i = 0; i < items.length; i += 4) {
+    const batch = await Promise.allSettled(items.slice(i, i + 4).map(item => requestCard(env, item)));
+    if (batch.some(r => r.status === "rejected")) failed = true;
+  }
+  if (failed) throw Error("Teacher publication deferred");
+}
+
 // No stored navigation state. The callback carries the displayed date and
 // owner, never a teacher key or an edit target supplied by the caller.
 function navigation(env, tap) {
-  const match = /^tday:(\d{1,16}):(today|tomorrow|previous|next|full|compact):(\d{4}-\d{2}-\d{2})$/u.exec(tap.data);
+  const match = /^(?:tday|tcard):(\d{1,16}):(today|tomorrow|previous|next|full|compact):(\d{4}-\d{2}-\d{2})$/u.exec(tap.data);
   const message = tap.message;
   if (!tap.id || !match || match[1] !== String(tap.from.id) || !message.from?.is_bot || message.from.id !== botId(env)
     || !Number.isSafeInteger(message.message_id) || message.message_id <= 0
@@ -30,42 +58,6 @@ function keyboard(id, date, full, url, branded, en = false) {
     [button((en ? "Earlier" : "Раньше"), "previous", "back"), button((en ? "Next day" : "Ближайший день"), "next", "next")],
     [full ? button((en ? "Remaining classes" : "Оставшиеся пары"), "compact", "view") : button((en ? "Show all classes" : "Показать все пары"), "full", "view")],
   ] };
-}
-
-export function previewTeacherCard(item, days, nav, now, branded, en = false) {
-  const today = dateInTimezone(now, zone), time = timeInTimezone(now, zone);
-  const { action, date } = nav;
-  const remaining = (event, day) => day.date > today || (day.date === today && event.end > time);
-  let day;
-  if (action === "previous") day = days.filter(d => d.date < date && d.events.length).at(-1);
-  else if (action === "next") day = days.find(d => d.events.some(e => remaining(e, d)));
-  else day = days.find(d => d.date === date);
-  // Preserve the reference on a failed lookup so an old card still has
-  // working controls. Today/tomorrow always mean the exact calendar date.
-  const shown = day?.date ?? date;
-  const full = action === "full" || (action === "previous" && Boolean(day));
-  const name = escapeHtml(item.label.replace(/(\p{Lu}\.)(?=\p{Lu}\.)/gu, "$1 "));
-  const lines = [heading("schedule", (en ? "Schedule · " : "Расписание · ") + name, branded), personalDateLabel({ date: shown }, { language: en ? "en" : "ru" })];
-  if (day?.preliminary) lines.push((en ? "<i>Weekly plan</i>" : "<i>По недельному плану</i>"));
-  if (!day && action === "previous") lines.push("", (en ? "No classes in the previous seven days" : "За предыдущие семь дней занятий не нашлось"));
-  else if (!day && action === "next") lines.push("", (en ? "No classes in the next seven days" : "На ближайшие семь дней занятий пока нет"));
-  else if (!day || (day.source === "none" && !day.events.length)) lines.push("", (en ? "No schedule yet for this day" : "Расписания на этот день пока нет"));
-  else if (!day.events.length) lines.push("", (en ? "No classes listed" : "Занятия не указаны"));
-  else {
-    const events = full ? day.events : day.events.filter(e => remaining(e, day));
-    if (!events.length) lines.push("", (en ? "<i>Classes are over</i>" : "<i>Занятия закончились</i>"), (en ? "Tap “Show all classes” to see past lessons" : "Нажмите «Показать все пары», чтобы посмотреть прошедшие"));
-    for (const event of events) {
-      const current = shown === today && event.start <= time && time < event.end;
-      const title = event.type === "curator_hour" ? (en ? "<b>Tutor period</b> · " : "<b>Кураторский час</b> · ") + event.start + "–" + event.end : lessonHeading(event, en);
-      const groups = event.groups.length > 1 ? (en ? "Groups " : "Группы ") : (en ? "Group " : "Группа ");
-      const place = groups + escapeHtml(event.groups.join(", ")) + (event.room ? (en ? " · room " : " · каб. ") + escapeHtml(event.room) : "");
-      const marker = current ? (en ? " · Now" : " · Сейчас") : !remaining(event, day) && branded ? "  " + themeIcon("completed", true) : "";
-      const block = title + marker + "\n<b>" + place + "</b>";
-      if (lines.join("\n").length + block.length > 3950) { lines.push("", (en ? "See all classes in the app" : "Все занятия — в приложении")); break; }
-      lines.push("", block);
-    }
-  }
-  return { text: lines.join("\n"), date: shown, full };
 }
 
 export async function teacherDayReply(env, update, now = new Date()) {
@@ -96,6 +88,17 @@ export async function teacherDayReply(env, update, now = new Date()) {
     disable_notification: true, reply_markup: replyMarkup,
   });
   const retry = "Не получилось загрузить расписание. Попробуйте через минуту";
+  const auto = tap?.data.startsWith("tcard:");
+  if ((auto || !tap) && env.TEACHER_AUTOCARDS === "true" && item.userId === id
+    && !await env.DB.prepare("SELECT 1 FROM teacher_users WHERE user_id=?").bind(id).first()) {
+    try {
+      if (auto && !["full", "compact"].includes(nav.action)) return answer();
+      const handled = await requestCard(env, item, auto
+        ? { view: { date: nav.date, mode: nav.action, messageId: message.message_id } } : { start: true });
+      if (handled) return auto ? answer() : { ok: true, queued: true };
+    } catch { return auto ? answer(retry) : send(retry); }
+  }
+  if (auto) return answer("Откройте кабинет заново через /start");
   let card, en;
   try {
     const response = await env.PERSONAL.fetch("https://personal.internal/miniapp/directory", {

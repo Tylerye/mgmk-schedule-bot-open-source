@@ -11,7 +11,7 @@ import { ensureDesiredState } from "../src/reconcile.js";
 import { reapplyFutureBellSchedule } from "../src/schedule/reapply-bells.js";
 import { hasSourceChanged, inspectNewestDriveFiles, listDriveFiles } from "../src/source/drive.js";
 import { decideTeacher } from "./teacher-apply.js";
-import { teacherDayReply } from "./teacher-day.js";
+import { publishApprovedTeachers, teacherDayReply } from "./teacher-day.js";
 import { acknowledgeScheduleCallbacks, isReadOnlyTelegramUpdate, processTelegramUpdates, TelegramClient } from "../src/telegram.js";
 import { D1StateStore, patchHealth, sourceTickSeen, withStateLock } from "./d1-store.js";
 import { drainParserResults, queueParserResult } from "./parser-results.js";
@@ -239,7 +239,7 @@ async function routeWebhook(update, env, config, logger, context) {
   }
   // Read-only preview navigation uses the Worker rate limiter, not the
   // durable inbox. Reject foreign taps before any admission writes.
-  if (typeof tap?.data === "string" && tap.data.startsWith("tday:")) {
+  if (typeof tap?.data === "string" && /^(?:tday|tcard):/u.test(tap.data)) {
     return json(await teacherDayReply(env, update) ?? { ok: true });
   }
   // The owner confirms or ignores a teacher request (preview accounts).
@@ -277,6 +277,7 @@ async function routeWebhook(update, env, config, logger, context) {
   if (privacy && !update.callback_query && update.message?.chat?.type === "private") {
     const card = await teacherDayReply(env, update);
     if (card) {
+      if (card.queued) return respond(json(card));
       if (!account.notice) return json(card);
       // A legacy account may also need its one-time privacy notice.
       const client = new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 });
@@ -836,6 +837,8 @@ export default {
         context.waitUntil(retainMainInbox(env.DB, tick.getTime()).catch(() =>
           console.warn(JSON.stringify({ event: "main_inbox_retention_deferred" }))));
       context.waitUntil(dispatchMaintenance(env, tick));
+      if (env.TEACHER_AUTOCARDS === "true" && backgroundPolicy(tick).run)
+        context.waitUntil(publishApprovedTeachers(env).catch(() => console.warn("teacher_publication_deferred")));
       if (env.MINIAPP_PREVIEW && env.MINIAPP_PREVIEW !== "off" && env.PERSONAL_ENABLED === "true")
         context.waitUntil(dispatchTeacherBatch(env).catch(() => console.warn("teacher_batch_deferred")));
       return;
