@@ -464,10 +464,11 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         supersedeNavigation[0] += " AND id<>?";
         supersedeNavigation.push(screenId);
       }
-      for (const [index, { after, ...payload }] of replies.entries()) jobs.push(job(user, "reply", payload.editId && !action.startsWith("hw:edit:") ? "screen" : `${row.update_id}:${index}`, {
-        // Cards are 0 and the first pin 1, so 2 lands below both.
-        priority: after ? 2 : -2, replacePending: Boolean(payload.editId), ...(retryAt && { due: retryAt }),
-        payload: { ...payload, ...(replace && { editId: null }), ...(textOnly && { richHtml: null }),
+      for (const [index, payload] of replies.entries()) jobs.push(job(user, "reply", payload.editId && !action.startsWith("hw:edit:") ? "screen" : `${row.update_id}:${index}`, {
+        // Cards are 0 and the first pin 1, so 2 lands below both. Delivery
+        // also holds an `after` reply until no card or pin is pending.
+        priority: payload.after ? 2 : -2, replacePending: Boolean(payload.editId), ...(retryAt && { due: retryAt }),
+        payload: { ...payload, ...(payload.after && { queuedAt: now.getTime() }), ...(replace && { editId: null }), ...(textOnly && { richHtml: null }),
           manual: true, ...(navigation != null && { navigation }),
           ...(action === "hw" || action.startsWith("hw:") ? { homework: true } : {}) },
       }));

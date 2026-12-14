@@ -61,6 +61,29 @@ test('switching groups removes the old automatic pin even before the new group h
  assert.deepEqual([...pins], [99]);
 });
 
+test('a new group gets a short note, then the timetable and its pin, and the menu last', async t => {
+ const f = await personalFixture(); t.after(() => f.close());
+ const schedule = await sampleSchedule(); await installSchedules(f.store, [schedule]);
+ await f.store.run("INSERT OR IGNORE INTO catalog(id,payload) VALUES(?,?)", schedule.canonicalGroup, JSON.stringify({id:schedule.canonicalGroup}));
+ await f.store.run("INSERT INTO users(user_id) VALUES(100)");
+ const start = Date.parse('2026-11-12T07:00:00+03:00');
+ await enqueuePersonalUpdate(f.store, {update_id:1,userId:100,action:'group:'+schedule.canonicalGroup,messageId:77,acknowledged:true}, start);
+ await processPersonalInbox(f.store, await f.store.first('SELECT * FROM inbox WHERE update_id=1'), new Date(start));
+ // In production a send slot or budget can postpone the card while the menu is already due.
+ await f.store.run("UPDATE jobs SET due=due+3000 WHERE user_id=100 AND kind='card' AND status='pending'");
+ const sent = [];
+ const client = { async call(method, body) {
+   sent.push({method, text: body.text ?? ''});
+   return method === 'sendMessage' ? {message_id: 1000 + sent.length} : true;
+ } };
+ for (let step = 0; step < 60; step++) await deliverUser(f.store, client, 100, {now: new Date(start + step * 300)});
+ const note = sent.findIndex(c => c.method === 'editMessageText' && /Сейчас пришлю расписание/u.test(c.text));
+ const card = sent.findIndex(c => c.method === 'sendMessage' && /МАТЕМАТИКА/u.test(c.text));
+ const pin = sent.findIndex(c => c.method === 'pinChatMessage');
+ const menu = sent.findIndex(c => c.method === 'sendMessage' && /Привет! Это расписание МГМК/u.test(c.text));
+ assert.ok(note === 0 && card > note && pin > card && menu > pin, JSON.stringify(sent.map(c => c.method + ':' + c.text.slice(0, 40))));
+});
+
 test('opening the menu from a timetable sends a separate message and leaves the pin untouched', async t => {
  const f = await personalFixture(); t.after(() => f.close());
  const schedule = await sampleSchedule(); await installSchedules(f.store, [schedule]);

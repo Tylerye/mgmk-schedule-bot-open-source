@@ -441,6 +441,18 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         if (String(id) !== String(ownerId)) { await finishJob(store, job, "cancelled"); return; }
         text = await diagnosticText(store, now, null, { showUpdateRating: true });
       }
+      // The menu after a new group waits for the timetable and its pin: the
+      // per-user send interval can delay a card past an already due reply.
+      // After a minute it goes anyway, so a stuck card never hides the menu.
+      if (job.kind === "reply" && payload.after && now.getTime() - (payload.queuedAt ?? 0) < 60000) {
+        const ahead = await store.first("SELECT MAX(due) AS due FROM jobs WHERE user_id=? AND status='pending' "
+          + "AND kind IN ('card','pin') AND epoch=?", id, user.epoch);
+        if (ahead?.due != null) {
+          await store.run("UPDATE jobs SET due=? WHERE id=? AND revision=?",
+            Math.max(ahead.due, now.getTime()) + sendInterval, job.id, job.revision);
+          return;
+        }
+      }
       // Old queued replies also pass here. Never let navigation edit a
       // timetable or the current pin, even if the target changed since enqueue.
       const cacheScreen = job.kind === "reply" && String(id) !== String(ownerId);
