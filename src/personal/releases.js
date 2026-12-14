@@ -4,6 +4,23 @@ import { backToMenu, button, screenText, t } from "./view.js";
 // Add new releases at the top. Keep the version IDs stable for old buttons.
 const releases = [
   {
+    version: "V3.0", date: "14.12.2026",
+    ru: ["Огромное зимнее обновление", [
+      "Новое приложение: карточка «Сейчас» с кабинетом, преподавателем и временем до звонка, полоска недели",
+      "Преподаватели выдают ДЗ группе в приложении. Бот сразу присылает уведомление, а после правки — «ДЗ изменено»",
+      "Учеба: кнопка «Готово», свайп влево убирает задание, фото можно прикреплять альбомом",
+      "Тема, порядок вкладок и легкий режим для слабых телефонов. Зима со снегом до 15 февраля",
+      "Свой кабинет для преподавателей: пары, группы и неделя. Новая аватарка и адрес @MGMK_app",
+    ]],
+    en: ["Big winter update", [
+      "A new app: the Now card with the room, teacher and time to the bell, plus a week strip",
+      "Teachers assign homework to a group in the app. The bot notifies you at once, and again when it is edited",
+      "Study: a Done button, swipe left to remove a task, attach photos as an album",
+      "Theme, tab order and a light mode for slower phones. Winter with snow until February 15",
+      "A cabinet for teachers: lessons, groups and week. A new avatar and the @MGMK_app address",
+    ]],
+  },
+  {
     version: "V2.1", date: "10.12.2026",
     ru: ["Идеи для бота", [
       "В приложении открой Профиль → «Идеи для бота». Предлагай, что улучшить, и ставь сердечки идеям других",

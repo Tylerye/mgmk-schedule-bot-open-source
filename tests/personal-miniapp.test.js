@@ -35,14 +35,14 @@ test("Telegram thumbnails select a small photo without changing the original", (
   for (const change of [{ s: "../file" }, { s: "a".repeat(513) }, { t: "d", s: "photo_320" }])
     assert.ok(!validHomeworkMedia({ ...result, media: { ...result.media, ...change } }));
 });
-test("V2.1 opens as the latest release in both languages", () => {
+test("V3.0 opens as the latest release in both languages", () => {
   for (const language of ["ru", "en"]) {
     const release = releasePage({ language }, "0", true);
-    assert.match(release.text, / · V2\.1<\/b>/u);
-    assert.equal(release.keyboard.inline_keyboard[0][0].callback_data, "personal:updates:v2.0");
+    assert.match(release.text, / · V3\.0<\/b>/u);
+    assert.equal(release.keyboard.inline_keyboard[0][0].callback_data, "personal:updates:v2.1");
     const history = releasePage({ language }, "history", true);
-    assert.match(history.text, /V2\.0[\s\S]*◆ <b>V2\.1<\/b>/u);
-    assert.ok(history.keyboard.inline_keyboard.flat().some(button => button.callback_data === "personal:updates:v2.1"));
+    assert.match(history.text, /V2\.1[\s\S]*◆ <b>V3\.0<\/b>/u);
+    assert.ok(history.keyboard.inline_keyboard.flat().some(button => button.callback_data === "personal:updates:v3.0"));
   }
 });
 function signed(id = owner, time = now, user = true) {
