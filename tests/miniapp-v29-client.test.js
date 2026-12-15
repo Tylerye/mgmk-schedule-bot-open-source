@@ -9,7 +9,7 @@ class Element {
     this.children = [];
     this.dataset = {};
     this.style = { setProperty() {} };
-    this.classList = { add: value => { this.className = ((this.className ?? "") + " " + value).trim(); }, remove: value => { this.className = (this.className ?? "").split(" ").filter(name => name && name !== value).join(" "); }, toggle() {} };
+    this.classList = { contains: name => this.className?.split(" ").includes(name), add: value => { this.className = ((this.className ?? "") + " " + value).trim(); }, remove: value => { this.className = (this.className ?? "").split(" ").filter(name => name && name !== value).join(" "); }, toggle() {} };
   }
   append(...children) { this.attach(children); this.children.push(...children); }
   prepend(...children) { this.attach(children); this.children.unshift(...children); }
@@ -19,7 +19,7 @@ class Element {
     child.parent = this.parent;
     this.parent.children[this.parent.children.indexOf(this)] = child;
   }
-  setAttribute(name, value) { this[name] = value; }
+  setAttribute(name, value) { this[name === "class" ? "className" : name] = value; }
   addEventListener(name, callback) { this[name] = callback; }
   querySelector(selector) {
     const [, number] = selector.match(/^\[data-lesson="(\d+)"\]$/);
@@ -42,6 +42,7 @@ globalThis.localStorage = { getItem: key => values.get(key), setItem: (key, valu
 // opening the independent homework screen.
 const bundle = await build({
   stdin: { contents: `
+    export {loadPreview} from "./miniapp/app/preview.js";
     export {assignmentDate} from "./miniapp/app/assignment-date.js";
     export {assignSheet, teacherWeek} from "./miniapp/app/screens/teacher.js";
     export {today} from "./miniapp/app/model.js";
@@ -63,7 +64,7 @@ const bundle = await build({
     }));
   } }],
 });
-const { assignmentDate, assignSheet, teacherWeek, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const { loadPreview, assignmentDate, assignSheet, teacherWeek, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const byClass = (node, name) => node.findAll(element => element.className?.split(" ").includes(name));
 const lesson = (number, start, end, subject = "Физика") => ({ type: "lesson", number, start, end, subject, variants: [] });
 const day = (date, events = [], extra = {}) => ({ date, source: "pdf", events, ...extra });
@@ -411,4 +412,32 @@ test("each assignment opens with fresh options, no week or curator fallback on H
   assert.doesNotMatch(sheet.text, /8Са|ПРОИЗВ/u);
   await open();
   assert.equal(calls, 4);
+});
+
+test("winter profile counts taps in lite mode without animation and leaves teachers alone", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.UTC(2026, 11, 15) });
+  await loadPreview();
+  document.body.classList.add("lite");
+  t.after(() => document.body.classList.remove("lite"));
+  state.data = { preview: true, group: { label: "A" }, settings: {}, ideas: true };
+  for (const lang of ["ru", "en"]) {
+    state.lang = lang;
+    const screen = new Element("article");
+    profile(screen);
+    assert.equal(byClass(screen, "row-icon").length, 7);
+    const [owl] = byClass(screen, "owl-tap"), [reply] = byClass(screen, "owl-reply");
+    owl.click();
+    assert.match(reply.lastChild.text, /2|Two/);
+    owl.click();
+    assert.match(reply.lastChild.text, /Еще один|One more/);
+    owl.click();
+    assert.equal(reply.textContent, lang === "ru" ? "Загадай желание!" : "Make a wish!");
+    t.mock.timers.tick(2500);
+    assert.equal(reply.textContent, "");
+  }
+  state.data.teacher = { status: "approved", label: "Teacher" };
+  const teacher = new Element("article");
+  profile(teacher);
+  assert.equal(byClass(teacher, "owl-tap").length, 0);
+  assert.equal(byClass(teacher, "row-icon").length, 1);
 });

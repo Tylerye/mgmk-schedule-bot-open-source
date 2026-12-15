@@ -1,4 +1,4 @@
-import { modestDevice, today, webApp } from "./model.js";
+import { haptic, modestDevice, today, webApp } from "./model.js";
 // Same rule as nav.js lowMotion, kept here so this module has no screen imports.
 const lowMotion = () => document.body.classList.contains("lite") || matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -18,8 +18,8 @@ const owlBody = wait => `<g transform="rotate(-7,106,108)">
 <path d="M69 68Q60 57 66 44L85 54Q110 46 128 55L147 43Q153 55 146 70C167 117 126 116 102 116S46 106 69 68" fill="url(#§fur)"/>
 <path d="M104 79C127 54 154 78 141 99Q133 112 103 112Q68 112 65 93C62 71 90 61 104 79Z" fill="url(#§face)"/>
 ${wait ? `<path d="M78 90q8 7 16 0M114 90q8 7 16 0" stroke="#311f19" stroke-width="3.4" stroke-linecap="round" fill="none"/>`
-  : `<g fill="#311f19"><ellipse cx="86" cy="89" rx="9" ry="11"/><ellipse cx="122" cy="89" rx="9" ry="11"/></g>
-<g fill="white"><circle cx="83" cy="85" r="3.2"/><circle cx="119" cy="85" r="3.2"/><circle cx="89" cy="92" r="1.45"/><circle cx="125" cy="92" r="1.45"/></g>`}
+  : `<g class="owl-eyes"><g fill="#311f19"><ellipse cx="86" cy="89" rx="9" ry="11"/><ellipse cx="122" cy="89" rx="9" ry="11"/></g>
+<g fill="white"><circle cx="83" cy="85" r="3.2"/><circle cx="119" cy="85" r="3.2"/><circle cx="89" cy="92" r="1.45"/><circle cx="125" cy="92" r="1.45"/></g></g>`}
 <g fill="#fa9962"><ellipse cx="77" cy="100" rx="6" ry="3"/><ellipse cx="131" cy="100" rx="6" ry="3"/></g>
 <path fill="#f38a19" d="M98 97Q104 90 110 97L104 104Z"/>
 <path d="M72 106Q107 119 140 106L144 119Q108 135 68 117Z" fill="url(#§wool)"/>
@@ -114,6 +114,76 @@ export function owl(size = 72, wait = false) {
   box.setAttribute("aria-hidden", "true");
   box.innerHTML = `<svg width="${size}" height="${Math.round(size * 140 / 124)}" viewBox="38 16 124 140"><defs>${OWL_DEFS}</defs>${owlBody(wait)}</svg>`.replaceAll("§", "m" + (++uid) + "-");
   return box;
+}
+
+// One short-lived snow shower, independent of the ambient snow setting.
+// Paint each depth once and let the compositor move it, even on slow phones.
+function shower() {
+  document.querySelector(".owl-shower")?.remove();
+  const layer = document.createElement("div");
+  layer.className = "owl-shower";
+  layer.setAttribute("aria-hidden", "true");
+  for (const near of [false, true]) {
+    const sheet = document.createElement("canvas");
+    const w = sheet.width = Math.min(innerWidth, 720), h = sheet.height = Math.min(innerHeight, 1100);
+    const ctx = sheet.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = document.documentElement.dataset.scheme === "light" ? "#b3cde6" : "#fff8ed";
+    for (let i = 0; i < w * h / (near ? 440 : 135); i++) {
+      ctx.globalAlpha = .35 + Math.random() * .65;
+      ctx.beginPath();
+      ctx.arc(Math.random() * w, Math.random() * h, (near ? 3 : 1) + Math.random() * (near ? 6 : 3), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    layer.append(sheet);
+  }
+  document.body.append(layer);
+  setTimeout(() => layer.remove(), 1900);
+}
+
+export function profileOwl(title, lang) {
+  const bird = owl(62);
+  if (!winterSeason()) return bird;
+  const en = lang === "en";
+  const tap = document.createElement("button");
+  tap.type = "button";
+  tap.className = "owl-tap";
+  tap.setAttribute("aria-label", en ? "Say hello to the owl" : "Поздороваться с совой");
+  tap.append(bird);
+  const reply = document.createElement("span");
+  reply.className = "owl-reply";
+  reply.setAttribute("role", "status");
+  title.classList.add("owl-title");
+  title.append(reply);
+  let count = 0, last = 0, timer, nod;
+  tap.addEventListener("click", () => {
+    const now = performance.now();
+    count = now - last < 1400 ? count + 1 : 1;
+    last = now;
+    const surprise = count === 3;
+    if (!lowMotion()) haptic(surprise ? "success" : "select");
+    const lines = en ? ["Happy holidays!", "Two more taps", "One more tap", "Make a wish!"]
+      : ["С наступающим!", "Нажми еще 2 раза", "Еще один раз", "Загадай желание!"];
+    reply.textContent = lines[surprise ? 3 : 0];
+    if (!surprise) {
+      const hint = document.createElement("small");
+      hint.textContent = lines[count];
+      reply.append(hint);
+    }
+    title.classList.add("speaking");
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      title.classList.remove("speaking");
+      reply.textContent = "";
+    }, surprise ? 2400 : 1400);
+    if (surprise) count = 0;
+    nod?.cancel();
+    if (lowMotion()) return;
+    nod = bird.animate([{ transform: "none" }, { transform: "rotate(9deg) scaleY(.9)" },
+      { transform: "none" }], { duration: 320, easing: "ease-out" });
+    if (surprise && snowPref()) shower();
+  });
+  return tap;
 }
 
 // Theme of this device: like Telegram, light or dark.

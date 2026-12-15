@@ -31,6 +31,8 @@ export const button = (text, className, action) => {
 
 // Line icons on a 24px grid. Static markup only, never user text.
 const paths = {
+  send: '<path d="M3 10.5 21 3l-6.5 18-3.6-7.9L3 10.5Zm7.9 2.6L21 3"/>',
+  book: '<path d="M12 6Q8 3.5 3 5v14q5-1.5 9 1 4-2.5 9-1V5q-5-1.5-9 1v14"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',

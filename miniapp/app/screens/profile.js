@@ -3,7 +3,7 @@ import { state, words, motionLevel, saveMotion, haptic, webApp } from "../model.
 import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, confirmAction } from "../ui.js";
 import { back, push, redraw } from "../nav.js";
 import { acceptBootstrap, act, api, eraseAccount, render, requestId, say, tabSet } from "../app.js";
-import { applyScheme, FIXED_TABS, owl, resetTabOrder, saveScene, saveTabOrder, saveTheme, scenePref, snow, snowPref, tabOrder, themePref, winterSeason } from "../preview.js";
+import { applyScheme, FIXED_TABS, profileOwl, resetTabOrder, saveScene, saveTabOrder, saveTheme, scenePref, snow, snowPref, tabOrder, themePref, winterSeason } from "../preview.js";
 import { groupPicker } from "./find.js";
 import { AUTHOR_CONTACT, legal, legalWords } from "../legal.js";
 import { ideasScreen } from "./ideas.js";
@@ -32,27 +32,36 @@ export function profile(parent) {
   // A confirmed teacher has no student group to pick here.
   const own = settings || state.data.preview ? [ListRow(w.settings, () => push(settingsScreen))] : [];
   const main = Card(...(teacherMode() ? own : [group, ...own]));
-  parent.append(LargeTitle(w.profile), main);
+  const title = LargeTitle(w.profile);
+  parent.append(title, main);
   if (state.data.preview) {
     // Design A: an owl sits on the first card, the main rows get icons.
     const teacherCard = TeacherEntry(), home = HomeScreenRow();
     if (teacherCard) parent.append(teacherCard);
     if (home) parent.append(Card(home));
-    if (!teacherMode()) { main.classList.add("perch"); main.prepend(owl(62)); }
+    if (!teacherMode()) { main.classList.add("perch"); main.prepend(profileOwl(title, state.lang)); }
     const mark = (row, name) => row?.prepend(icon(name, "icon row-icon"));
     if (!teacherMode()) mark(group, "people");
     mark(own[0], "gear");
     mark(home, "plus");
   }
+  function detail(name, ...args) {
+    const row = ListRow(...args);
+    if (state.data.preview && !teacherMode()) {
+      row.prepend(icon(name, "icon row-icon"));
+      if (row.classList.contains("has-value")) row.classList.add("profile-detail");
+    }
+    return row;
+  }
   const feedback = [];
   if (state.data.ideas) {
-    const row = ListRow(w.ideas, () => push(ideasScreen), w.ideasHint);
+    const row = detail("bulb", w.ideas, () => push(ideasScreen), w.ideasHint);
     row.classList.add("idea-entry");
     feedback.push(row);
   }
-  feedback.push(ListRow(w.contact, writeAuthor, w.contactHint));
+  feedback.push(detail("send", w.contact, writeAuthor, w.contactHint));
   parent.append(SectionHeader(w.feedback), Card(...feedback), SectionHeader(w.about),
-    Card(...["guide", "privacy", "terms"].map(kind => ListRow(legal(state.lang, kind).title,
+    Card(...[["guide","book"], ["privacy","shield"], ["terms","doc"]].map(([kind, name]) => detail(name, legal(state.lang, kind).title,
       () => push(view => legalScreen(view, kind))))), Footnote());
   const summary = launchSummary();
   if (summary) parent.append(make("p", summary, "footnote"));
@@ -100,7 +109,7 @@ function LanguageCard(current, choose) {
 function MotionCard() {
   const w = words();
   return Card(make("p", w.motion, "card-label"),
-    Segmented([["off",w.motionOff],["on",w.motionOn],["rich",w.motionRich]], motionLevel(), value => { saveMotion(value); haptic("select"); }),
+    Segmented([["off",w.motionOff],["on",w.motionOn],["rich",w.motionRich]], motionLevel(), value => { saveMotion(value); if (state.data.preview) snow(winterSeason()); haptic("select"); }),
     make("p", w.motionHint, "card-note"));
 }
 function EraseCard() {
