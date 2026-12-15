@@ -569,6 +569,44 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       // A card can be pinned again in the same epoch. Only retries share a receipt.
       const result = await op(`unpin:${job.epoch}:${job.revision}:${payload.messageId}`, "unpinChatMessage", { chat_id: id, message_id: payload.messageId });
       if (await applyOutcome(store, job, result)) await finishJob(store, job);
+    } else if (job.kind === "pin" && (Object.hasOwn(payload, "cleanupOnly") || job.date.startsWith("cleanup-"))) {
+      // A maintenance request may only remove the one historical message
+      // confirmed by the saved receipt. Never fall through to pin/recreate.
+      const messageId = payload.cleanupOnly;
+      const stop = status => finishJob(store, job, status);
+      const today = dateInTimezone(now, "Europe/Minsk");
+      const cutoff = +now < pinMorning(today) ? addDays(today, -1) : today;
+      if (user.paused || !user.auto_pin || messageId !== user.pin_message_id || user.pin_date >= cutoff
+        || user.pin_date !== payload.pinDate || !Number.isSafeInteger(messageId)) return stop("cancelled");
+      const cards = await store.all("SELECT date,parts,schedule_payload FROM cards WHERE user_id=? AND group_id=? AND date>=?",
+        id, user.group_id, user.pin_date);
+      const decoded = cards.map(c => ({ date: c.date, parts: JSON.parse(c.parts), schedule: JSON.parse(c.schedule_payload) }));
+      const eligible = new Date(pinMorning(cutoff));
+      if (!await expiredPin(store, user, decoded, eligible)
+        || pinCards(decoded).some(c => c.date >= cutoff && c.hasContent)
+        || await store.first("SELECT 1 FROM jobs WHERE id IN (?,?) AND status IN ('pending','uncertain')",
+          id + ":unpin:" + messageId, id + ":pin:")) return stop("cancelled");
+      const key = "expire-pin:" + messageId;
+      const prior = await store.first("SELECT status FROM operations WHERE id=?", id + ":" + key);
+      if (prior && prior.status !== "succeeded") return stop(["uncertain", "started"].includes(prior.status) ? "uncertain" : "cancelled");
+      if (!prior) {
+        let chat;
+        try { checkBackgroundHeadroom(store); chat = await client.call("getChat", { chat_id: id }); }
+        catch { return stop("failed"); }
+        if (chat?.id !== id || chat.type !== "private") return stop("cancelled");
+        const top = chat.pinned_message;
+        if (top) {
+          if (top.message_id !== messageId || !top.from?.is_bot || !Number.isSafeInteger(top.from.id)) return stop("cancelled");
+          try {
+            checkBackgroundHeadroom(store);
+            if ((await client.getMe()).id !== top.from.id) return stop("cancelled");
+          } catch { return stop("failed"); }
+          const result = await telegramOperation(store, client, user, key, "unpinChatMessage",
+            { chat_id: id, message_id: messageId }, +now, { clock, once: true });
+          if (!result.done) return stop(result.uncertain ? "uncertain" : "failed");
+        }
+      }
+      await complete([doneJob(job)], ["UPDATE users SET pin_message_id=NULL,pin_date=NULL WHERE user_id=? AND pin_message_id=?", id, messageId]);
     } else if (job.kind === "pin") {
       if (user.paused || user.auto_pin === false || user.auto_pin === 0) { await finishJob(store, job, "cancelled"); return; }
       const cards = await store.all("SELECT date,parts,mode,schedule_payload FROM cards WHERE user_id=? AND group_id=? ORDER BY date", id, user.group_id);

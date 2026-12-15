@@ -761,6 +761,38 @@ for (const scenario of ["foreign", "practice", "uncertain", "empty", "replacemen
   });
 }
 
+for (const scenario of ["old", "gone", "other", "foreign", "uncertain", "timeout"]) {
+  test("receipt-only pin cleanup before morning: " + scenario, async t => {
+    const f = await lastPin(t);
+    const now = local("00:30", "2026-11-15");
+    await installSchedules(f.store, [await sampleSchedule("8ТС", "2026-11-14")], { id: "e".repeat(64) });
+    await f.store.run("UPDATE users SET next_due=NULL WHERE user_id=100");
+    const user = await f.store.user(100);
+    if (scenario === "uncertain") await f.store.run("INSERT INTO operations(id,user_id,method,status,started_at) VALUES('100:expire-pin:98',100,'unpinChatMessage','uncertain',0)");
+    const calls = [];
+    const client = { getMe: async () => ({ id: 17 }), call: async (method, body) => {
+      calls.push([method, body.message_id]);
+      if (method === "getChat") return { id: 100, type: "private", pinned_message: scenario === "gone" ? null
+        : { message_id: scenario === "other" ? 77 : 98, from: { id: scenario === "foreign" ? 19 : 17, is_bot: scenario !== "other" } } };
+      if (scenario === "timeout") throw Error("interrupted");
+      return true;
+    } };
+    const cleanup = async suffix => {
+      await f.store.enqueue(user, "pin", suffix, { due: +now, payload: { cleanupOnly: 98, pinDate: user.pin_date } });
+      await deliverUser(f.store, client, 100, { now });
+    };
+    const before = f.sqlite.prepare("SELECT total_changes() n").get().n;
+    await cleanup("cleanup");
+    const writes = f.sqlite.prepare("SELECT total_changes() n").get().n - before;
+    t.diagnostic("logical changes including queue and triggers: " + writes);
+    assert.ok(writes <= 18);
+    if (scenario === "timeout") await cleanup("again");
+    assert.deepEqual(calls, scenario === "uncertain" ? [] : ["gone","other","foreign"].includes(scenario) ?
+      [["getChat", undefined]] : [["getChat", undefined], ["unpinChatMessage", 98]]);
+    assert.equal((await f.store.user(100)).pin_message_id, ["old", "gone"].includes(scenario) ? null : 98);
+  });
+}
+
 test("/start wakes a legacy dormant pin without refreshing historical messages", async t => {
   const f = await lastPin(t);
   const now = local("11:00", "2026-11-14");
