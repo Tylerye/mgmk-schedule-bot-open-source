@@ -37,8 +37,9 @@ const words = {
     past: (group, day) => "Расписание " + (group ? group + " " : "") + "на " + day + " уже прошло",
     pastDescription: "Здесь видно сегодня и дни вперед",
     absent: (group, day) => "В расписании на " + day + " нет группы " + group,
-    absentDescription: "Сверь с PDF колледжа",
+    absentDescription: "Колледж не выложил эту группу. Сверь с PDF",
     noUpcoming: group => "Расписание " + group + " пока не вышло",
+    notListed: group => group + " нет в расписании на ближайшие дни",
   },
   en: {
     today: "today", tomorrow: "tomorrow", weekdays: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
@@ -56,8 +57,9 @@ const words = {
     past: (group, day) => "The " + (group ? group + " " : "") + "timetable for " + day + " has passed",
     pastDescription: "You can see today and the days ahead",
     absent: (group, day) => group + " isn’t in the timetable for " + day,
-    absentDescription: "Check the college PDF",
+    absentDescription: "The college didn’t list this group. Check the PDF",
     noUpcoming: group => "The " + group + " timetable isn’t out yet",
+    notListed: group => group + " isn’t in the timetable for the next days",
   },
 };
 const lang = value => value === "en" ? "en" : "ru";
@@ -250,6 +252,17 @@ export const ACTIVE_SQL = "SELECT date,dataset_id FROM active_versions WHERE dat
 export const MANIFEST_SQL = "SELECT id,manifest FROM datasets WHERE id IN (SELECT value FROM json_each(?))";
 export const SNAPSHOT_SQL = "SELECT payload FROM snapshots WHERE dataset_id=? AND group_id=?";
 export const USER_SQL = "SELECT group_id FROM users WHERE user_id=?";
+// The small catalog (one row per known group) is read only after a miss in the
+// published days, at most once an hour per isolate. It tells "absent from the
+// latest PDFs" apart from a typo.
+export const CATALOG_SQL = "SELECT id FROM catalog";
+const CATALOG_TTL_MS = 3_600_000;
+
+async function knownGroups(store, cache, nowMs) {
+  if (!(cache.catalog && nowMs - cache.catalog.at < CATALOG_TTL_MS))
+    cache.catalog = { at: nowMs, ids: new Set((await store.all(CATALOG_SQL)).map(row => row.id)) };
+  return cache.catalog.ids;
+}
 
 async function publishedDays(store, cache, today, nowMs) {
   if (!(cache.active?.today === today && nowMs - cache.active.at < ACTIVE_TTL_MS))
@@ -319,8 +332,13 @@ export async function answerInline(store, { userId, query = "", language = "ru",
 
   const days = await publishedDays(store, cache, today, now.getTime());
   const catalog = new Set(days.flatMap(day => [...day.groups]));
-  const groups = personal ? [group] : matchGroups(catalog, group);
-  if (!groups.length) return answer([hint(w.unknownTitle, w.unknownDescription, "unknown")]);
+  let groups = personal ? [group] : matchGroups(catalog, group);
+  // A known group can be missing from the latest PDFs: say so instead of "no such group".
+  if (!groups.length) groups = matchGroups(await knownGroups(store, cache, now.getTime()), group);
+  const unknown = () => answer([hint(w.unknownTitle, w.unknownDescription, "unknown")], { short: true });
+  if (!groups.length) return unknown();
+  // With cards present, a list of absent groups would only add noise.
+  const absentLimit = shown => shown ? (groups.length === 1 ? 1 : 0) : 5;
   const notice = (id, kind, title, description) => article(resultId(kind, id ?? "", parsed.date ?? ""), title, description,
     "<b>" + escapeHtml(title) + "</b>\n" + escapeHtml(description), keyboard(id, options));
 
@@ -336,9 +354,9 @@ export async function answerInline(store, { userId, query = "", language = "ru",
     }
     const present = groups.filter(id => day.groups.has(id));
     const results = await cards(present.map(id => ({ id, day })));
-    for (const id of groups.filter(id => !day.groups.has(id)).slice(0, groups.length === 1 ? 1 : 0))
+    for (const id of groups.filter(id => !day.groups.has(id)).slice(0, absentLimit(results.length)))
       results.push(notice(id, "absent", w.absent(displayGroup(id), label), w.absentDescription));
-    return answer(results.length ? results : [hint(w.unknownTitle, w.unknownDescription, "unknown")], { personal });
+    return results.length ? answer(results, { personal, short: !present.length }) : unknown();
   }
 
   const picks = [], missing = [];
@@ -348,11 +366,11 @@ export async function answerInline(store, { userId, query = "", language = "ru",
     else missing.push(id);
   }
   const results = await cards(picks);
-  if (groups.length === 1) for (const id of missing)
-    results.push(notice(id, "later", w.noUpcoming(displayGroup(id)), w.notYetDescription));
+  for (const id of missing.slice(0, absentLimit(results.length)))
+    results.push(days.length ? notice(id, "absent", w.notListed(displayGroup(id)), w.absentDescription)
+      : notice(id, "later", w.noUpcoming(displayGroup(id)), w.notYetDescription));
   // The next day may be published soon: keep Telegram's cache short meanwhile.
-  return answer(results.length ? results : [hint(w.unknownTitle, w.unknownDescription, "unknown")],
-    { personal, short: results.length < 2 });
+  return results.length ? answer(results, { personal, short: results.length < 2 }) : unknown();
 
   // Read only the snapshots of the chosen (group, day) pairs.
   async function cards(picks) {

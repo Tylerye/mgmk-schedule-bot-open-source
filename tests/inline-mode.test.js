@@ -5,7 +5,7 @@ import personal from "../personal/worker.js";
 import { inlineReply } from "../cloudflare/inline-query.js";
 import { dateInTimezone, addDays } from "../src/dates.js";
 import {
-  ACTIVE_SQL, MANIFEST_SQL, SNAPSHOT_SQL, USER_SQL, INLINE_RESULTS_LIMIT,
+  ACTIVE_SQL, CATALOG_SQL, MANIFEST_SQL, SNAPSHOT_SQL, USER_SQL, INLINE_RESULTS_LIMIT,
   answerInline, groupFromToken, groupToken, matchGroups, parseInlineQuery, startParameter,
 } from "../src/personal/inline.js";
 import { personalFixture, sampleSchedule, installSchedules } from "./helpers/personal-fixture.js";
@@ -281,4 +281,20 @@ test("the consent prompt keeps the inline card link and replays it after agreeme
   status = { allowed: true, accepted: true, lang: "ru" };
   const result = await telegramPrivacy(env, { update_id: 3, callback_query: { id: "c", data: agree, from, message: { message_id: 4, chat } } });
   assert.equal(result.update.message.text, "/start " + link);
+});
+
+test("a known group missing from the latest PDFs is named, and the catalog is read once per hour", async t => {
+  const f = await fixture(t);
+  f.sqlite.prepare("INSERT OR IGNORE INTO catalog(id,payload) VALUES('21МД','{}')").run();
+  f.statements.length = 0;
+  const absent = await ask(f, "21мд");
+  assert.deepEqual(absent.results.map(r => r.title), ["21МД нет в расписании на ближайшие дни"]);
+  assert.equal(absent.cache_time, 60);
+  assert.equal(absent.results[0].reply_markup.inline_keyboard[0][0].url, "https://t.me/MGMK_app?start=" + startParameter("21МД"));
+  assert.deepEqual((await ask(f, "21мд завтра")).results.map(r => r.title), ["В расписании на завтра, ср 16.12 нет группы 21МД"]);
+  const unknown = await ask(f, "999ЯЯ");
+  assert.equal(unknown.cache_time, 60);
+  assert.equal(f.statements.filter(sql => sql === CATALOG_SQL).length, 1);
+  await ask(f, "999ЯЯ", { now: new Date(now.getTime() + 3_600_001) });
+  assert.equal(f.statements.filter(sql => sql === CATALOG_SQL).length, 2);
 });
