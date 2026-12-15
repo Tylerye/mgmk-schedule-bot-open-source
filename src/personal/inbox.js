@@ -132,6 +132,9 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     }
     const upcoming = group => store.upcomingSchedules(group, today);
     const initial = async group => initialDates(await upcoming(group), now);
+    // Already published dates will not fan out again for an unchanged group.
+    // Catch up at subscription time only, bounded to one teaching week.
+    const subscriptionCards = group => store.upcomingSchedules(group, today, 7);
     let catalog;
     const groups = async () => catalog ??= (await store.groups()).sort((a, b) =>
       Number.parseInt(a.id, 10) - Number.parseInt(b.id, 10) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -261,7 +264,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         }
         user.screen = "menu";
         const previewWelcome = preview && !original.group_id;
-        initialCards = await initial(user.group_id);
+        initialCards = group.id === original.group_id ? await initial(group.id) : await subscriptionCards(group.id);
         // A new group: the picker becomes a short note, then the timetable and
         // its pin arrive, and the menu comes last so it stays at the bottom.
         const fresh = group.id !== original.group_id && initialCards.length > 0;
@@ -294,7 +297,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       if (key === "paused") {
         user.epoch++; user.next_due = null;
         if (!user.paused && user.group_id && user.auto_pin && user.pin_message_id) user.next_due = now.getTime();
-        if (!user.paused && user.group_id) for (const s of await initial(user.group_id)) jobs.push(job(user, "card", s.date, { priority: 0, payload: { manual: true } }));
+        if (!user.paused && user.group_id) for (const s of await subscriptionCards(user.group_id)) jobs.push(job(user, "card", s.date, { priority: 0, payload: { manual: true } }));
       }
       await settings();
     } else if (action === "settings") await settings();

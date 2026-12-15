@@ -140,12 +140,12 @@ export class PersonalStore {
   async schedules(group) {
     return (await this.all("SELECT s.payload FROM snapshots s JOIN active_versions a ON a.dataset_id=s.dataset_id WHERE s.group_id=? ORDER BY a.date", group)).map(r => JSON.parse(r.payload));
   }
-  upcomingStatement(group, today) {
+  upcomingStatement(group, today, limit = 2) {
     return ["SELECT s.payload FROM active_versions a CROSS JOIN snapshots s "
-      + "WHERE a.date>=? AND s.dataset_id=a.dataset_id AND s.group_id=? ORDER BY a.date LIMIT 2", today, group];
+      + "WHERE a.date>=? AND s.dataset_id=a.dataset_id AND s.group_id=? ORDER BY a.date LIMIT ?", today, group, limit];
   }
-  async upcomingSchedules(group, today) {
-    const rows = await this.all(...this.upcomingStatement(group, today));
+  async upcomingSchedules(group, today, limit = 2) {
+    const rows = await this.all(...this.upcomingStatement(group, today, limit));
     return rows.map(row => JSON.parse(row.payload));
   }
   async schedule(group, date) {

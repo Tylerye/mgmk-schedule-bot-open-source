@@ -84,6 +84,38 @@ test("a repeat start resumes group selection only after choosing a language", as
   }
 });
 
+test("joining after multiple publications covers later dates even without a new group revision", async t => {
+  const { store, close } = await personalFixture();
+  t.after(close);
+  const at = new Date("2026-12-11T15:40:00+03:00");
+  const dates = ["2026-12-11", "2026-12-12", "2026-12-14"];
+  for (const [i, date] of ["2026-12-10", ...dates].entries()) {
+    await installSchedules(store, [await sampleSchedule("8ТС", date)], { id: "abcd"[i].repeat(64), generation: i + 1 });
+  }
+  async function tap(action, n) {
+    await enqueuePersonalUpdate(store, collectPersonalUpdate(callback(100, action, n)), +at);
+    await processPersonalInbox(store, await store.first("SELECT * FROM inbox WHERE update_id=?", n), at);
+  }
+  const pending = async () => (await store.all("SELECT date FROM jobs WHERE user_id=100 AND kind='card' AND status='pending' ORDER BY date")).map(row => row.date);
+  await tap("group:8ТС", 1);
+  assert.deepEqual(await pending(), dates);
+  await store.run("UPDATE jobs SET status='done' WHERE user_id=100");
+  await tap("group:8ТС", 2);
+  assert.deepEqual(await pending(), dates.slice(0, 2));
+  await tap("toggle:paused", 3);
+  await tap("toggle:paused", 4);
+  assert.deepEqual(await pending(), dates);
+  await store.run("UPDATE jobs SET status='done' WHERE kind<>'card'");
+  const sent = [];
+  const client = { async call(method) {
+    if (method === "sendMessage") { sent.push(method); return { message_id: sent.length }; }
+    return true;
+  } };
+  for (let i = 0; i < 6; i++) await deliverUser(store, client, 100, { now: new Date(+at + 5000 * i) });
+  assert.equal(sent.length, 3);
+  assert.deepEqual((await store.all("SELECT date FROM cards WHERE user_id=100 ORDER BY date")).map(row => row.date), dates);
+});
+
 test("onboarding, duplicate webhook, repeat start, language/group change, support once and pause", async t => {
   const f = await personalFixture(); t.after(() => f.close());
   await installSchedules(f.store, [await sampleSchedule(), await sampleSchedule("8ТС")]);
