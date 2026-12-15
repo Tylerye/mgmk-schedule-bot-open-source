@@ -795,14 +795,7 @@ button:focus:not(:focus-visible) { outline:none }
 .owl-reply { position:absolute; right:86px; bottom:0; max-width:calc(100% - 86px); padding:6px 12px; border-radius:16px 16px 4px 16px; background:var(--tint); color:var(--link); font-size:16px; font-weight:700; line-height:1.2 }
 .owl-reply:empty { display:none }
 .owl-reply small { display:block; font-size:13px; font-weight:500; color:var(--ink); margin-top:2px }
-.owl-shower { mask-image:linear-gradient(transparent, #000 110px); position:fixed; inset:0; z-index:6; overflow:hidden; pointer-events:none }
-.owl-shower canvas { position:absolute; inset:0; width:100%; height:100%; animation:owl-fall 1.8s ease-out both }
-.owl-shower canvas + canvas { animation-duration:1.55s; animation-delay:.1s }
-@keyframes owl-fall {
-  from { transform:translate(2%,-102%) }
-  55% { opacity:1; transform:translate(-1%,0) }
-  to { opacity:0; transform:translate(1%,22%) }
-}
+.owl-shower { position:fixed; inset:0; width:100%; height:100%; z-index:6; pointer-events:none }
 @media (prefers-reduced-motion:no-preference) {
   .owl-tap .owl-eyes { transform-origin:104px 89px; animation:owl-blink 5.4s infinite }
 }

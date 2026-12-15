@@ -116,29 +116,70 @@ export function owl(size = 72, wait = false) {
   return box;
 }
 
-// One short-lived snow shower, independent of the ambient snow setting.
-// Paint each depth once and let the compositor move it, even on slow phones.
-function shower() {
-  document.querySelector(".owl-shower")?.remove();
-  const layer = document.createElement("div");
+// Positions come from elapsed time, so a slow frame never releases a clump of flakes.
+let stopShower;
+function shower(tap) {
+  stopShower?.();
+  const layer = document.createElement("canvas");
+  const ctx = layer.getContext("2d");
+  if (!ctx) return;
   layer.className = "owl-shower";
   layer.setAttribute("aria-hidden", "true");
-  for (const near of [false, true]) {
-    const sheet = document.createElement("canvas");
-    const w = sheet.width = Math.min(innerWidth, 720), h = sheet.height = Math.min(innerHeight, 1100);
-    const ctx = sheet.getContext("2d");
-    if (!ctx) return;
-    ctx.fillStyle = document.documentElement.dataset.scheme === "light" ? "#b3cde6" : "#fff8ed";
-    for (let i = 0; i < w * h / (near ? 440 : 135); i++) {
-      ctx.globalAlpha = .35 + Math.random() * .65;
+  const w = innerWidth, h = innerHeight;
+  const scale = modestDevice ? 1 : Math.min(devicePixelRatio || 1, 1.5);
+  layer.width = w * scale;
+  layer.height = h * scale;
+  ctx.scale(scale, scale);
+  ctx.fillStyle = document.documentElement.dataset.scheme === "light" ? "#a5c5e5" : "#fff8ef";
+
+  const count = Math.min(modestDevice ? 900 : 1800, Math.ceil(w * h / 145));
+  // Batch paths by opacity to keep the canvas work bounded on slower devices.
+  const groups = Array.from({ length: 10 }, () => []);
+  for (let i = 0; i < count; i++) {
+    const depth = Math.random(), radius = (1.2 + 6.5 * depth ** 2) * (modestDevice ? 1.23 : 1);
+    const opacity = Math.floor(6 * Math.random() + 4 * depth);
+    groups[opacity].push({
+      x: Math.random() * w, born: 1.35 * i / count, radius,
+      speed: h * (.35 + .52 * depth + Math.random() * .15),
+      sway: 6 + Math.random() * 22, phase: Math.random() * Math.PI * 2, rate: 1.5 + Math.random() * 2.5
+    });
+  }
+  const start = performance.now(), reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let frame;
+  function stop() {
+    cancelAnimationFrame(frame);
+    document.removeEventListener("visibilitychange", stop);
+    layer.remove();
+    layer.width = 0;
+    stopShower = null;
+  }
+  function draw(now) {
+    if (reduced.matches || document.body.classList.contains("lite") || !tap.isConnected || tap.closest("[inert]")) return stop();
+    const elapsed = (now - start) / 1000;
+    ctx.clearRect(0, 0, w, h);
+    let remaining = false;
+    for (let i = 0; i < groups.length; i++) {
+      ctx.globalAlpha = .33 + i * .073;
       ctx.beginPath();
-      ctx.arc(Math.random() * w, Math.random() * h, (near ? 3 : 1) + Math.random() * (near ? 6 : 3), 0, Math.PI * 2);
+      for (const f of groups[i]) {
+        const age = elapsed - f.born;
+        if (age < 0) { remaining = true; break; }
+        const y = age * f.speed - f.radius;
+        if (y - f.radius > h) continue;
+        remaining = true;
+        const x = f.x + f.sway * Math.sin(f.phase + age * f.rate);
+        ctx.moveTo(x + f.radius, y);
+        ctx.arc(x, y, f.radius, 0, Math.PI * 2);
+      }
       ctx.fill();
     }
-    layer.append(sheet);
+    if (remaining) frame = requestAnimationFrame(draw);
+    else stop();
   }
   document.body.append(layer);
-  setTimeout(() => layer.remove(), 1900);
+  document.addEventListener("visibilitychange", stop);
+  stopShower = stop;
+  frame = requestAnimationFrame(draw);
 }
 
 export function profileOwl(title, lang) {
@@ -181,7 +222,7 @@ export function profileOwl(title, lang) {
     if (lowMotion()) return;
     nod = bird.animate([{ transform: "none" }, { transform: "rotate(9deg) scaleY(.9)" },
       { transform: "none" }], { duration: 320, easing: "ease-out" });
-    if (surprise && snowPref()) shower();
+    if (surprise) shower(tap);
   });
   return tap;
 }
