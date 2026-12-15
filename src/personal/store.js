@@ -223,7 +223,7 @@ export class PersonalStore {
     const target = ideaJob ? " AND kind='idea' AND id=?" : "";
     const admission = dueOnly
       ? ["EXISTS(SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=? AND "
-        + (profile ? "NOT EXISTS(SELECT 1 FROM jobs WHERE user_id=users.user_id AND status='pending')"
+        + (profile ? "NOT EXISTS(SELECT 1 FROM jobs WHERE user_id=users.user_id AND status='pending' AND kind<>'commands')"
           + " AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=users.user_id AND status='pending')" : noWaitingInbox("users.user_id"))
         + ")", id, now]
       : deliveryMode === undefined ? admit ?? ["1"]

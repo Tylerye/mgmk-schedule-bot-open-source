@@ -60,7 +60,7 @@ test('due users are visible even with an empty jobs queue; saving health is degr
   const health=await deliveryHealth(f.store,now);
   assert.equal(health.dueUsers,1);assert.equal(health.dueLagSeconds,1500);
   assert.equal(health.pendingJobs,0);assert.equal(health.late,true);
-  assert.match(await diagnosticText(f.store,now),/Ждут карточку: 1 · задержка 1500 с/u);
+  assert.match(await diagnosticText(f.store,now),/Ждут обновления карточки: 1 · дольше всех 25 мин/u);
   await f.store.run('INSERT INTO budgets(day,rows_written) VALUES(?,43000)',now.toISOString().slice(0,10));
   const response=await worker.fetch(new Request('https://personal.internal/health',{method:'POST',headers:{authorization:'Bearer test'}}),
     {DB:f.db,PERSONAL_SHARED_SECRET:'test',PERSONAL_DAILY_WRITES:'50000',PERSONAL_BACKGROUND_WRITES:'42000',PERSONAL_SOURCE_WRITES:'48000'},{});
@@ -78,4 +78,17 @@ test('main readiness exposes saving instead of reporting a fully healthy persona
   const r=await main.fetch(new Request('https://example.test/internal/health',{headers:{authorization:'Bearer test'}}),env,{});
   assert.equal(r.status,503);const body=await r.json();assert.equal(body.ok,false);
   assert.equal(body.degraded,true);assert.equal(body.personal.dueUsers,4);
+});
+
+test('status warns only about failures and unconfirmed sends from the last 24 hours', async t => {
+  const f=await personalFixture();t.after(()=>f.close());
+  const now=new Date(), old=now.getTime()-3*86400000;
+  await f.store.run("INSERT INTO jobs(id,user_id,epoch,kind,date,priority,due,status) VALUES('1:unpin:5',1,0,'unpin','5',1,?,'failed')",old);
+  await f.store.run("INSERT INTO operations(id,user_id,method,status,started_at) VALUES('1:reply:old',1,'sendMessage','uncertain',?)",old);
+  const quiet=await diagnosticText(f.store,now);
+  assert.doesNotMatch(quiet,/Внимание|Неясные|Ошибки задач/u);
+  assert.match(quiet,/Очередь отправок: 0 · без задержки\nЖдут обновления карточки: никто/u);
+  await f.store.run("INSERT INTO jobs(id,user_id,epoch,kind,date,priority,due,status) VALUES('1:pin:',1,0,'pin','',1,?,'failed')",now.getTime()-60000);
+  await f.store.run("INSERT INTO operations(id,user_id,method,status,started_at) VALUES('1:reply:new',1,'sendMessage','uncertain',?)",now.getTime()-60000);
+  assert.match(await diagnosticText(f.store,now),/\nВнимание, за сутки: 1 не выполнено, 1 без подтверждения доставки\n/u);
 });

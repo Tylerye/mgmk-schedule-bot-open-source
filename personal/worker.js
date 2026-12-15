@@ -878,7 +878,7 @@ export default {
         // Skip accounts that cannot claim a due lease so they cannot keep
         // eight ready accounts out of every successive window.
         const ready = "SELECT user_id FROM users WHERE paused=0 AND blocked=0 AND next_due<=?"
-          + (store.userLease ? " AND NOT EXISTS(SELECT 1 FROM jobs WHERE user_id=users.user_id AND status='pending')"
+          + (store.userLease ? " AND NOT EXISTS(SELECT 1 FROM jobs WHERE user_id=users.user_id AND status='pending' AND kind<>'commands')"
             + " AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=users.user_id AND status='pending')" : "")
           + " ORDER BY next_due,user_id";
         const users = await store.all(ready + " LIMIT 8", now.getTime());

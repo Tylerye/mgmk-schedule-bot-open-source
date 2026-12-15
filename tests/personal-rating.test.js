@@ -23,8 +23,9 @@ test('Russian status reaches the owner only, without poll voters or profile look
   const sent = [], methods = [];
   await deliverUser(f.store,{async call(method,body){methods.push(method);sent.push(body);return {message_id:42};}},ownerId,{now,ownerId});
   assert.equal(methods.includes('getChat'), false);
-  assert.match(sent[0].text,/^Статус личной рассылки\nОчередь: \d+ · задержка \d+ с\nЖдут карточку: \d+ · задержка \d+ с\nДоставка: (вовремя|опаздывает)\n/u);
-  assert.match(sent[0].text,/\nНеясные отправки: \d+ \(не знаю, дошло ли\)\nОшибки задач: \d+\nЛимит Telegram \(429\): \d+\nПарсер PDF: ок\n/u);
+  assert.match(sent[0].text,/^Статус личной рассылки\nДоставка: (вовремя|опаздывает)\nОчередь отправок: \d+ · (без задержки|меньше минуты|\d+ мин)\nЖдут обновления карточки: (никто|\d+ · дольше всех [^\n]+)\nФон: (ночь|день)[^\n]*\nПарсер PDF: ок\n/u);
+  assert.match(sent[0].text,/\nЛимит Telegram \(429\): \d+\nD1 за сутки/u);
+  assert.doesNotMatch(sent[0].text,/Неясные отправки|Ошибки задач/u);
   assert.match(sent[0].text,/\nРежим: обычный\nПриложение: сегодня \d+/u);
   assert.doesNotMatch(sent[0].text,/Queue|Uncertain|Quota|\{"day"|Мини-приложение · Да|student|Нет 21/u);
   assert.equal(sent[0].chat_id, ownerId);

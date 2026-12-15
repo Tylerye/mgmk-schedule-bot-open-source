@@ -69,7 +69,7 @@ async function migrate(db, directory) {
   }
 }
 
-export async function makeTapBench({ root = fileURLToPath(new URL("..", import.meta.url)), d1Ms = 60, telegramMs = 80 } = {}) {
+export async function makeTapBench({ root = fileURLToPath(new URL("..", import.meta.url)), d1Ms = 60, telegramMs = 80, userLease = false } = {}) {
   const resolveDir = resolve(root);
   const bundle = async entry => (await build({ stdin: { contents: workerSource(entry), resolveDir }, bundle: true,
     write: false, format: "esm", platform: "neutral", external: ["node:crypto"] })).outputFiles[0].text;
@@ -116,7 +116,7 @@ export async function makeTapBench({ root = fileURLToPath(new URL("..", import.m
       bindings: { ...shared, PERSONAL_ENABLED: "true", TELEGRAM_WEBHOOK_SECRET: "bench-hook" } },
     { ...base, name: "personal", script: personalScript, d1Databases: { DB: "bench-personal" }, serviceBindings: { SELF: "personal", LEGACY: "main" },
       bindings: { ...shared, PERSONAL_DELIVERY_ENABLED: "true", PERSONAL_DAILY_WRITES: "45000",
-        PERSONAL_BACKGROUND_WRITES: "30000", PERSONAL_SOURCE_WRITES: "35000" } },
+        PERSONAL_BACKGROUND_WRITES: "30000", PERSONAL_SOURCE_WRITES: "35000", ...(userLease && { PERSONAL_USER_LEASE: "true" }) } },
   ] }));
   try {
     const db = await mf.getD1Database("DB", "personal");

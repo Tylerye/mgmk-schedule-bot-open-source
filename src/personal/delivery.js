@@ -887,11 +887,21 @@ export async function deliveryHealth(store, now = new Date()) {
   const late = Math.max(dueLagSeconds, jobLagSeconds) > (backgroundPolicy(now).staleAfterMs / 1000);
   return { dueUsers: due.count, dueLagSeconds, pendingJobs: jobs.count, jobLagSeconds, late };
 }
+// Owner status: first whether everything reaches people, then the technical part.
+// Old failures and unconfirmed sends are history; only the last 24 hours warn.
+const RECENT_MS = 24 * 3600000;
+export function waitText(seconds) {
+  if (!seconds) return "без задержки";
+  if (seconds < 60) return "меньше минуты";
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? minutes + " мин" : Math.floor(minutes / 60) + " ч" + (minutes % 60 ? " " + (minutes % 60) + " мин" : "");
+}
 export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false, sourceError } = {}) {
   delivery ??= await deliveryHealth(store, now);
-  const queue = await store.first("SELECT COUNT(*) count,MIN(due) oldest FROM jobs WHERE status='pending'");
-  const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))");
-  const failed = await store.first("SELECT COUNT(*) count FROM jobs WHERE status='failed'");
+  const since = now.getTime() - RECENT_MS;
+  const queue = await store.first("SELECT COUNT(*) count FROM jobs WHERE status='pending'");
+  const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE (status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))) AND started_at>=?", since);
+  const failed = await store.first("SELECT COUNT(*) count FROM jobs WHERE status='failed' AND due>=?", since);
   const source = sourceError ?? await store.setting("source-error", null);
   const today = dateInTimezone(now, "Europe/Minsk");
   const dates = showUpdateRating ? await store.all(
@@ -908,18 +918,21 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
   const d1 = budget
     ? `D1 за сутки (UTC): записи ${number(budget.rows_written)}${writeLimit ? " из " + number(writeLimit) : ""} · чтения ${number(budget.rows_read)} · запросы ${number(budget.requests)}`
     : "D1 за сутки (UTC): пока пусто";
+  const problems = [failed.count && failed.count + " не выполнено",
+    uncertain.count && uncertain.count + " без подтверждения доставки"].filter(Boolean);
   return [
     "Статус личной рассылки",
-    `Очередь: ${queue.count} · задержка ${delivery.jobLagSeconds} с`,
-    `Ждут карточку: ${delivery.dueUsers} · задержка ${delivery.dueLagSeconds} с`,
     `Доставка: ${delivery.late ? "опаздывает" : "вовремя"}`,
-    `Фон: ${policy.night ? "ночь, раз в 15 мин" : "день, каждую минуту"}`,
-    `Неясные отправки: ${uncertain.count} (не знаю, дошло ли)`,
-    `Ошибки задач: ${failed.count}`,
-    `Лимит Telegram (429): ${await store.setting("429", 0)}`,
+    `Очередь отправок: ${queue.count} · ${waitText(delivery.jobLagSeconds)}`,
+    delivery.dueUsers ? `Ждут обновления карточки: ${delivery.dueUsers} · дольше всех ${waitText(delivery.dueLagSeconds)}`
+      : "Ждут обновления карточки: никто",
+    policy.night ? "Фон: ночь (20:00–06:30), карточки обновляются раз в 15 мин, ответы на нажатия — сразу"
+      : "Фон: день, карточки обновляются каждую минуту",
+    ...(problems.length ? ["Внимание, за сутки: " + problems.join(", ")] : []),
     "Парсер PDF: " + (source ? "ошибка, оставлена прошлая версия" : dates.some(row => row.bad) ? "есть замечания" : "ок"),
     ...(showUpdateRating ? ["Проверка " + today, summary("Сегодня", dates.find(row => row.date === today)),
       summary("Следующая дата", dates.find(row => row.date > today))] : []),
+    `Лимит Telegram (429): ${await store.setting("429", 0)}`,
     d1,
     `Режим: ${mode === "saving" ? "экономия, фон на паузе" : "обычный"}`,
   ].join("\n") + appUsage;

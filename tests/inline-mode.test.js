@@ -238,17 +238,21 @@ test("the webhook answers inline queries directly, with no Main D1 and no admiss
   assert.equal(f.changes(), before);
 });
 
-test("the inline flag is off by default and the limiter answers with nothing", async t => {
+test("the inline flag is off by default; a limited or failed answer still explains itself", async t => {
   const f = await fixture(t);
   const off = mainEnv(f, { INLINE_ENABLED: undefined });
   assert.deepEqual(await webhook(off, inlineUpdate("22мд")), { ok: true, ignored: true });
   assert.equal(off.PERSONAL.calls, 0);
   const limited = mainEnv(f, { INTERACTIVE_BURST: { limit: async () => ({ success: false }) } });
   const answer = await inlineReply(limited, inlineUpdate("22мд").inline_query);
-  assert.deepEqual(answer.results, []);
+  assert.deepEqual([answer.results, answer.button], [[], { text: "Не получилось ответить — набери еще раз", start_parameter: "inline" }]);
   assert.equal(limited.PERSONAL.calls, 0);
+  const softer = mainEnv(f, { INLINE_USER: { limit: async () => ({ success: true }) },
+    INTERACTIVE_BURST: { limit: async () => ({ success: false }) } });
+  assert.equal((await inlineReply(softer, inlineUpdate("22мд").inline_query)).results.length, 1);
   const broken = mainEnv(f, { PERSONAL: { fetch: async () => new Response(null, { status: 503 }) } });
-  assert.deepEqual((await inlineReply(broken, inlineUpdate("22мд").inline_query)).results, []);
+  const failed = await inlineReply(broken, inlineUpdate("22мд").inline_query);
+  assert.deepEqual([failed.results, failed.button.start_parameter], [[], "inline"]);
   for (const query of [{ ...inlineUpdate("x").inline_query, from: { id: 7, is_bot: true } },
     { ...inlineUpdate("x".repeat(300)).inline_query }, { id: "q", query: "x" }])
     assert.deepEqual(await inlineReply(mainEnv(f), query), { ok: true, ignored: true });

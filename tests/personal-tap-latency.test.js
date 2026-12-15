@@ -417,13 +417,16 @@ test("workerd Cron closes a stale update even behind a fresh one", async () => {
 });
 
 test("a tap serves the person's overdue card at once instead of waiting for the night due lane", async () => {
-  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 1 });
+  const bench = await makeTapBench({ d1Ms: 1, telegramMs: 1, userLease: true });
   try {
     await bench.tap(1, "today");
     await bench.drain();
     const overdue = Date.now() - 600000;
     await bench.db.prepare("UPDATE users SET next_due=?,last_api_at=0 WHERE user_id=100").bind(overdue).run();
     await bench.db.prepare("UPDATE rate_gate SET next_at=0").run();
+    // A menu sync waits for the daytime wave; it must not hold the card back.
+    await bench.db.prepare("INSERT OR REPLACE INTO jobs(id,user_id,epoch,kind,date,priority,due,payload) "
+      + "SELECT '100:commands:ru',100,epoch,'commands','ru',5,0,'{}' FROM users WHERE user_id=100").run();
     const response = await bench.personalPost("/delivery/100");
     assert.equal(response.status, 200);
     await bench.drain();
