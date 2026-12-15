@@ -399,6 +399,8 @@ export function showShell(available, options) {
     overlayBack?.();
     tabs.clear(); host.replaceChildren(); active = requested = firstTab();
   } else {
+    // Drop the standalone welcome / application screen before mounting the first tab.
+    if (!tabs.size) host.replaceChildren();
     getTab(active);
     selectButton(requested);
     position(index(requested));

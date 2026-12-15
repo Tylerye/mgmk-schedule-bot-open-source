@@ -593,6 +593,12 @@ button:focus:not(:focus-visible) { outline:none }
 /* Preview: "Я преподаватель" */
 .teacher-pending { display:grid; grid-template-columns:64px 1fr; gap:var(--s3); align-items:center; padding:14px var(--s4); border-radius:20px; background:var(--surface); box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--accent) 50%,transparent) }
 .teacher-pending b { display:block; font-size:17px }
+.teacher-rejected { display:grid; gap:var(--s3); text-align:center; overflow-wrap:anywhere }
+.teacher-rejected.card { padding:var(--s4) }
+.teacher-rejected b { font-size:18px }
+.teacher-rejected p { color:var(--hint); font-size:15px }
+.teacher-rejected .rejected-name { color:var(--ink); font-weight:600 }
+.teacher-rejected .link { white-space:nowrap; text-decoration:none }
 .teacher-pending p { margin-top:2px; color:var(--hint); font-size:14px }
 .teacher-search { width:100%; min-height:46px; margin:var(--s3) 0; padding:0 var(--s4); border:0; border-radius:var(--r-m); background:var(--fill); color:inherit; font:inherit }
 .teacher-list { display:grid; border-radius:var(--r-l); background:var(--surface) }

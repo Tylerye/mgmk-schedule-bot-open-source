@@ -6,6 +6,7 @@ import { closeSheet, dirty, redraw, Sheet } from "../nav.js";
 import { acceptBootstrap, api, say } from "../app.js";
 import { DayPager } from "./day.js";
 import { applyScheme, owl, saveTheme } from "../winter.js";
+import { AUTHOR_CONTACT } from "../legal.js";
 
 // Preview: "Я преподаватель". The teacher picks themself from the college PDF,
 // optionally the curator group, and the owner confirms it in the bot. After
@@ -34,15 +35,42 @@ export function ThemeButton() {
   return el;
 }
 
+function rejection(item, compact = false) {
+  const box = make("section", null, "teacher-rejected" + (compact ? " card" : ""));
+  const contact = make("a", "@" + AUTHOR_CONTACT, "link");
+  contact.href = "https://t.me/" + AUTHOR_CONTACT;
+  contact.addEventListener("click", event => {
+    if (webApp?.openTelegramLink) { event.preventDefault(); webApp.openTelegramLink(contact.href); }
+  });
+  const note = make("p", en() ? "Questions? Write to " : "Если есть вопросы, напишите ");
+  note.append(contact);
+  const retry = button(en() ? "Apply again" : "Подать заново", "secondary", () => {
+    if (Date.now() < item.retryAfter) {
+      const minutes = Math.ceil((item.retryAfter - Date.now()) / 60000);
+      showToast(en() ? "Try again in " + minutes + " min" : "Попробуйте через " + minutes + " мин");
+      return;
+    }
+    openTeacherApply(item.retryVersion);
+  });
+  if (!compact) box.append(owl(104));
+  box.append(make(compact ? "b" : "h1", en() ? "Request not approved" : "Заявку не подтвердили"),
+    make("p", item.label, "rejected-name"), note, retry);
+  return box;
+}
+
 // A newcomer without a student group: pick the role. A teacher who already
 // sent a request sees its status here.
 export function TeacherWelcome(parent, teacher) {
   parent.classList.add("welcome");
   const close = () => webApp?.close?.();
+  if (teacher?.status === "rejected") {
+    parent.append(rejection(teacher), button(en() ? "Close" : "Закрыть", "link welcome-close", close));
+    return;
+  }
   if (teacher?.status === "pending") {
     parent.append(owl(112, true), make("h1", en() ? "Request under review" : "Заявка на проверке"),
-      make("p", en() ? "The owner will check the profile. The bot will write to the chat once it is confirmed"
-        : "Владелец посмотрит профиль и подтвердит. Бот напишет в чат, как только это случится", "welcome-lead"));
+      make("p", en() ? "The owner will review your request. Check back here for the result"
+        : "Владелец проверит заявку. Результат появится здесь", "welcome-lead"));
     const card = make("div", null, "welcome-card");
     card.append(icon("cap"), make("div"));
     card.lastChild.append(make("b", teacher.label), make("small", teacher.curator ? (en() ? "Curator of " : "Куратор ") + teacher.curator : (en() ? "Not a curator" : "Без кураторства")));
@@ -65,6 +93,7 @@ export function TeacherWelcome(parent, teacher) {
 
 export function TeacherEntry() {
   const item = teacherOf();
+  if (item?.status === "rejected") return rejection(item, true);
   if (item?.status === "pending") {
     const box = make("div", null, "teacher-pending");
     const text = make("div");
@@ -101,7 +130,7 @@ const collator = new Intl.Collator("ru", { numeric: true });
 
 // The whole list, by first letter. It grows with the page: no inner scroll in
 // the sheet, so a drag up the list never turns into closing the sheet.
-export function openTeacherApply() {
+export function openTeacherApply(retryVersion) {
   if (teacherOf()?.status === "approved") return;
   let q = "", picked = null, curator = null, curatorQ = "", sending = false, failed = false;
   Sheet(en() ? "I am a teacher" : "Я преподаватель", parent => {
@@ -136,18 +165,23 @@ export function openTeacherApply() {
     who.append(button(en() ? "Change" : "Изменить", "link", () => { picked = null; redraw({ sheet: true }); }));
     parent.append(who);
     parent.append(CuratorPicker(() => curator, value => { curator = value; }, () => curatorQ, value => { curatorQ = value; }));
-    parent.append(make("p", en() ? "Only the bot owner sees the request and confirms it after checking the profile"
-      : "Заявку увидит только владелец бота. Посмотрит профиль и подтвердит", "card-note"));
+    parent.append(make("p", en() ? "Only the bot owner can review your request"
+      : "Заявку увидит и проверит только владелец бота", "card-note"));
     const send = button(en() ? "Send request" : "Отправить заявку", "primary", async () => {
       if (sending) return;
       sending = true; send.disabled = true;
       try {
-        const result = await api("teacher", { key: picked.id, label: picked.label, curator });
+        const result = await api("teacher", { key: picked.id, label: picked.label, curator,
+          ...(typeof retryVersion === "string" && { retryVersion }) });
         haptic("success");
         closeSheet(true);
         acceptBootstrap(result);
         redraw({ all: true });
-      } catch { sending = false; send.disabled = false; say(words().failed); }
+      } catch (error) {
+        sending = false; send.disabled = false;
+        if (error.status === 409) showToast(en() ? "Reopen the app to check the request" : "Откройте приложение заново, чтобы проверить заявку");
+        else say(error.status === 429 ? words().busy : words().failed);
+      }
     });
     parent.append(send);
   });

@@ -8,7 +8,7 @@ import main from "../cloudflare/worker.js";
 import personal from "../personal/worker.js";
 import { personalFixture, sampleSchedule, installSchedules } from "./helpers/personal-fixture.js";
 import { clearDirectoryCache } from "../src/personal/miniapp-directory.js";
-import { applicationVersion, applyTeacher, decideTeacher, teacherApplication } from "../cloudflare/teacher-apply.js";
+import { applicationView, pendingTeachers, applicationVersion, applyTeacher, decideTeacher, teacherApplication } from "../cloudflare/teacher-apply.js";
 import { clearLessonCache, eraseTeacherData, teacherHomework, studentAssignments } from "../cloudflare/teacher-homework.js";
 import { TelegramClient } from "../src/telegram.js";
 import { addDays, dateInTimezone } from "../src/dates.js";
@@ -299,7 +299,7 @@ test("duplicate pending application sends one applicant receipt, escapes markup 
   assert.match(messages[0].text, /Иванов &lt;А\. А\.&gt; · куратор 2К\nКлюч в расписании: иванов\|аа/u);
   assert.doesNotMatch(messages[0].text, /Кто угодно/u);
   assert.equal(messages[1].chat_id, 3);
-  assert.match(messages[1].text, /Заявка отправлена.*Иванов &lt;А\. А\.&gt;.*Куратор группы 2К.*Владелец проверит профиль, бот напишет сюда/su);
+  assert.match(messages[1].text, /Заявка отправлена.*Иванов &lt;А\. А\.&gt;.*Куратор группы 2К.*Статус заявки можно посмотреть в приложении/su);
   await applyTeacher(env, 3, {}, { ...input, curator: null }, directory);
   assert.equal(messages.length, 3);
   assert.match(messages.at(-1).text, /Без кураторской группы/u);
@@ -413,7 +413,7 @@ const directoryItems = Array.from({ length: 5 }, (_, i) => ({ id: "test" + i, la
 const apply = (env, id, index = 0) => applyTeacher(env, id, {}, { key: "test" + index }, async () => directoryItems);
 const decision = data => ({ id: "q", data, from: { id: 1 }, message: { chat: { id: 1 }, message_id: 7 } });
 
-test("one owner notice per ten minutes, versioned ignore and atomic competing approvals", async t => {
+test("one owner notice per ten minutes, versioned rejection and atomic competing approvals", async t => {
   const { env } = setup(t);
   const messages = [];
   t.mock.method(TelegramClient.prototype, "call", async (method, body) => { messages.push({ method, ...body }); });
@@ -460,4 +460,85 @@ for (const rejected of [true, false]) test("application receipts distinguish rej
   const saved = await teacherApplication(env.DB, 3);
   assert.equal(saved.approvalResult, code);
   assert.equal(saved.decisionResult, code);
+});
+
+test("owner can reopen hidden requests and reject only the displayed version, without notifying the applicant", async t => {
+  const { env, sql, post } = setup(t);
+  const calls = [];
+  t.mock.method(TelegramClient.prototype, "call", async (method, body) => calls.push({ method, ...body }));
+  const command = { text: "/applications", from: { id: 1 }, chat: { type: "private", id: 1 } };
+  assert.equal(await pendingTeachers(env, { ...command, from: { id: 2 }, chat: { id: 2, type: "private" } }), null);
+  assert.equal(await pendingTeachers(env, { ...command, chat: { type: "group", id: 1 } }), null);
+  sql.exec("CREATE TABLE runtime_locks(name TEXT PRIMARY KEY,owner TEXT,locked_until INTEGER)");
+  env.TELEGRAM_WEBHOOK_SECRET = "fixture";
+  const batch = env.DB.batch;
+  env.DB.batch = queries => queries[0].query.includes("runtime_locks")
+    ? [{ meta: { changes: 1 } }, { meta: { changes: 1 }, results: [{ accepted: 1 }] }] : batch(queries);
+  const response = await main.fetch(new Request("https://example.invalid/telegram/webhook", {
+    method: "POST", headers: { "x-telegram-bot-api-secret-token": "fixture" },
+    body: JSON.stringify({ update_id: 1, message: command })
+  }), env, {});
+  const page = await response.json();
+  assert.equal(page.method, "sendMessage");
+  const view = page.reply_markup.inline_keyboard[0][0].callback_data;
+  assert.equal(view, "tapply:view:5");
+  await decideTeacher(env, decision(view));
+  const buttons = calls.at(-1).reply_markup.inline_keyboard[0];
+  assert.equal(buttons[1].text, "Отказать");
+  const reject = buttons[1].callback_data;
+  await decideTeacher(env, decision(reject.replace(":reject:", ":no:")));
+  assert.equal((await teacherApplication(env.DB, 5)).status, "pending");
+  const results = await Promise.all([reject, reject].map(code => decideTeacher(env, decision(code))));
+  assert.equal(results.filter(r => r.text === "В заявке отказано").length, 1);
+  assert.match((await decideTeacher(env, decision(buttons[0].callback_data))).text, /изменилась/u);
+  assert.ok(calls.every(call => call.method === "editMessageText" && call.chat_id === 1));
+  const item = await teacherApplication(env.DB, 5);
+  assert.equal(item.status, "rejected");
+  assert.ok(Date.parse(item.rejectedAt));
+  assert.equal((await pendingTeachers(env, command)).reply_markup, undefined);
+  assert.equal((await post(5, {}, "bootstrap")).data.teacher.status, "rejected");
+  assert.equal((await post(5, task)).status, 403);
+  await eraseTeacherData(env.DB, 5);
+  assert.equal(await teacherApplication(env.DB, 5), null);
+  assert.equal((await applyTeacher(env, 5, {}, { key: "test0", retryVersion: applicationVersion(item) },
+    async () => directoryItems)).status, 409);
+});
+
+test("resubmission requires the rejection version and respects the owner notification window", async t => {
+  const { env } = setup(t);
+  const calls = [];
+  t.mock.method(TelegramClient.prototype, "call", async (method, body) => calls.push({ method, ...body }));
+  const first = (await apply(env, 3)).item;
+  const reject = calls[0].reply_markup.inline_keyboard[0][1].callback_data;
+  await decideTeacher(env, decision(reject));
+  const view = applicationView(await teacherApplication(env.DB, 3));
+  assert.equal((await apply(env, 3)).status, 409);
+  const retry = () => applyTeacher(env, 3, {}, { key: first.key, retryVersion: view.retryVersion }, async () => directoryItems);
+  assert.equal((await retry()).status, 429);
+  t.mock.method(Date, "now", () => view.retryAfter);
+  const next = (await retry()).item;
+  assert.equal(next.status, "pending");
+  assert.notEqual(applicationVersion(next), view.retryVersion);
+  assert.equal(next.rejectedAt, undefined);
+  assert.equal((await retry()).status, 409);
+  assert.match((await decideTeacher(env, decision(reject))).text, /изменилась/u);
+  assert.equal(calls.filter(c => c.method === "sendMessage" && c.chat_id === 1).length, 2);
+});
+
+test("owner can page through pending requests and approve a previously hidden one", async t => {
+  const { env, sql } = setup(t);
+  const calls = [];
+  t.mock.method(TelegramClient.prototype, "call", async (method, body) => calls.push({ method, ...body }));
+  for (let id = 10; id < 20; id++) sql.prepare("INSERT INTO teacher_settings VALUES(?,?)").run("apply:" + id,
+    JSON.stringify({ userId: id, status: "pending", key: "key" + id, label: "Name", decisionResult: "sent" }));
+  const page = await pendingTeachers(env, { from: { id: 1 }, chat: { type: "private", id: 1 }, text: "/applications" });
+  const next = page.reply_markup.inline_keyboard.at(-1)[0].callback_data;
+  assert.match(next, /^tapply:list:/);
+  await decideTeacher(env, decision(next));
+  const rows = calls.at(-1).reply_markup.inline_keyboard;
+  assert.equal(rows.length, 3);
+  await decideTeacher(env, decision(rows[0][0].callback_data));
+  const ok = calls.at(-1).reply_markup.inline_keyboard[0][0].callback_data;
+  assert.equal((await decideTeacher(env, decision(ok))).text, "Подтверждено");
+  assert.equal((await teacherApplication(env.DB, 18)).status, "approved");
 });

@@ -135,7 +135,8 @@ export function render(uploadOnly) {
     // Preview: a newcomer picks a role; a teacher sees the request status.
     if (notice === "no-group" && teacherCover) {
       TeacherWelcome(cover, teacherCover.teacher);
-      if (teacherCover.teacher?.status !== "pending" && openTeacherOnBootstrap) { openTeacherOnBootstrap = false; setTimeout(openTeacherApply, 0); }
+      if (openTeacherOnBootstrap && !teacherCover.teacher) setTimeout(openTeacherApply, 0);
+      openTeacherOnBootstrap = false;
       return;
     }
     if (notice === "no-group") cover.append(LargeTitle(words().choose));

@@ -10,7 +10,7 @@ import { createLogger } from "../src/logger.js";
 import { ensureDesiredState } from "../src/reconcile.js";
 import { reapplyFutureBellSchedule } from "../src/schedule/reapply-bells.js";
 import { hasSourceChanged, inspectNewestDriveFiles, listDriveFiles } from "../src/source/drive.js";
-import { decideTeacher } from "./teacher-apply.js";
+import { decideTeacher, pendingTeachers } from "./teacher-apply.js";
 import { checkTeacherCards, teacherDayReply } from "./teacher-day.js";
 import { acknowledgeScheduleCallbacks, isReadOnlyTelegramUpdate, processTelegramUpdates, TelegramClient } from "../src/telegram.js";
 import { D1StateStore, patchHealth, sourceTickSeen, withStateLock } from "./d1-store.js";
@@ -240,7 +240,7 @@ async function routeWebhook(update, env, config, logger, context) {
   if (typeof tap?.data === "string" && /^(?:tday|tcard):/u.test(tap.data)) {
     return json(await teacherDayReply(env, update) ?? { ok: true });
   }
-  // The owner confirms or ignores a teacher request (preview accounts).
+  // The owner reviews teacher requests in a private chat.
   if (typeof update.callback_query?.data === "string" && update.callback_query.data.startsWith("tapply:")) {
     const reply = await decideTeacher(env, update.callback_query);
     return json(reply ?? { ok: true });
@@ -270,6 +270,8 @@ async function routeWebhook(update, env, config, logger, context) {
   update = account.update ?? update;
   const respond = result => result?.ok && account.notice ? account.notice : result;
   if (privacy && !update.callback_query && update.message?.chat?.type === "private") {
+    const pending = await pendingTeachers(env, update.message);
+    if (pending) return json(pending);
     const card = await teacherDayReply(env, update);
     if (card) {
       if (card.queued) return respond(json(card));

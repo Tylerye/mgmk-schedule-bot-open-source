@@ -6,7 +6,7 @@ import { displayGroup, groupKey } from "../src/personal/catalog.js";
 
 // "Я преподаватель" for the preview accounts. One row per person in the
 // existing key-value table teacher_settings (no migration): a request waits
-// for the owner, who confirms or ignores it in the bot. The schedule itself
+// for the owner, who confirms or rejects it in the bot. The schedule itself
 // comes from the student PDFs (Mini App directory), not from the pilot seats.
 const rowKey = id => "apply:" + id;
 const text = (value, max) => typeof value === "string" ? value.normalize("NFC").replace(/[\u0000-\u001f\u007f]/gu, "").trim().slice(0, max) : "";
@@ -31,7 +31,8 @@ export async function teacherApplication(db, id) {
 }
 
 // What the Mini App needs: status and the chosen teacher.
-export const applicationView = item => item && { status: item.status, key: item.key, label: item.label, curator: item.curator ?? null };
+export const applicationView = item => item && { status: item.status, key: item.key, label: item.label, curator: item.curator ?? null,
+  ...(item.status === "rejected" && { retryVersion: applicationVersion(item), retryAfter: (item.owner?.notifiedAt ?? 0) + 600000 }) };
 
 function client(env) {
   return new TelegramClient({ token: env.BOT_TOKEN, timeoutMs: 8000, abortSignal: AbortSignal.timeout(20000) });
@@ -45,14 +46,14 @@ function ownerText(item, decided) {
     escapeHtml(item.label) + (item.curator ? " · куратор " + escapeHtml(item.curator) : ""),
     "Ключ в расписании: " + escapeHtml(item.key), "Профиль: " + who];
   if (decided === "approved") lines.push("", "Подтверждено");
-  if (decided === "ignored") lines.push("", "Скрыто. У человека остается «на проверке»");
+  if (decided === "rejected") lines.push("", "В заявке отказано");
   return lines.join("\n");
 }
 
 function applicantText(item) {
   return [themeIcon("completed", item.branded) + " <b>Заявка отправлена</b>", escapeHtml(item.label),
     item.curator ? "Куратор группы " + escapeHtml(item.curator) : "Без кураторской группы",
-    "", "Владелец проверит профиль, бот напишет сюда"].join("\n");
+    "", "Статус заявки можно посмотреть в приложении"].join("\n");
 }
 
 // Only the request that actually changed the row may send notifications.
@@ -79,9 +80,15 @@ export async function applyTeacher(env, id, user, input, directory, generation) 
   for (let attempt = 0; attempt < 3; attempt++) {
     const row = await env.DB.prepare("SELECT value FROM teacher_settings WHERE key=?").bind(rowKey(id)).first();
     const old = row && JSON.parse(row.value);
-    if (old && old.status !== "pending") return { ok: true, item: old };
-    const changed = old?.key !== key || old.label !== label || old.curator !== curator;
     const now = Date.now();
+    // Only a form opened from this rejection may start a fresh request.
+    // Never replay a retry after deletion, another decision or a competing edit.
+    const retry = old?.status === "rejected";
+    if (input.retryVersion != null && (!retry || input.retryVersion !== applicationVersion(old))) return { ok: false, status: 409 };
+    if (retry && !input.retryVersion) return { ok: false, status: 409 };
+    if (retry && now < applicationView(old).retryAfter) return { ok: false, status: 429 };
+    if (old && !retry && old.status !== "pending") return { ok: true, item: old };
+    const changed = retry || old?.key !== key || old.label !== label || old.curator !== curator;
     const item = changed ? { ...identity, status: "pending", at: new Date(now).toISOString(),
       nonce: crypto.randomUUID(), owner: old?.owner, applicantResult: "unknown" } : old;
     const notify = !item.owner || item.owner.result === "rejected"
@@ -128,7 +135,7 @@ function ownerMessage(env, item) {
     link_preview_options: { is_disabled: true },
     reply_markup: { inline_keyboard: [[
       themedButton("Подтвердить", { callback_data: "tapply:ok:" + suffix }, "completed", { branded, plain: true }),
-      themedButton("Игнорировать", { callback_data: "tapply:no:" + suffix }, "paused", { branded, plain: true }),
+      themedButton("Отказать", { callback_data: "tapply:reject:" + suffix }, "paused", { branded, plain: true }),
     ]] } };
 }
 
@@ -143,18 +150,44 @@ function recordResult(db, id, item, field, result) {
     .bind("$." + field, result, rowKey(id), item.nonce ?? null, item.at ?? null).run();
 }
 
+// Include old hidden requests. Opening a page or a card never decides it.
+async function pendingPage(env, after = "") {
+  const { results } = await env.DB.prepare("SELECT key,value FROM teacher_settings WHERE key>? AND key<'apply;' "
+    + "AND json_extract(value,'$.status')='pending' ORDER BY key LIMIT 9").bind(rowKey(after)).all();
+  const style = { branded: env.TEACHER_BRANDED_MENU === "true", plain: true };
+  const rows = results.slice(0, 8).map(({ key, value }) => {
+    const item = JSON.parse(value);
+    return [themedButton(item.label, { callback_data: "tapply:view:" + key.slice(6) }, "group", style)];
+  });
+  if (results.length > 8) rows.push([themedButton("Дальше", { callback_data: "tapply:list:" + results[7].key.slice(6) }, "next", style)]);
+  return { chat_id: Number(env.ADMIN_USER_ID), text: rows.length ? "Заявки преподавателей · выберите заявку" : "Нет заявок на проверке",
+    ...(rows.length && { reply_markup: { inline_keyboard: rows } }) };
+}
+
+export async function pendingTeachers(env, message) {
+  if (!/^\/applications(?:@\w+)?$/iu.test(message?.text?.trim() ?? "") || message.chat?.type !== "private"
+    || !Number.isSafeInteger(message.from?.id) || message.from.is_bot || message.sender_chat
+    || message.chat.id !== message.from.id || String(message.from.id) !== String(env.ADMIN_USER_ID)) return null;
+  return { method: "sendMessage", ...(await pendingPage(env)) };
+}
+
 // The owner's tap in the bot. Only the owner, only in the private chat.
 export async function decideTeacher(env, tap) {
-  const match = /^tapply:(ok|no):(\d{1,15})(?::([0-9a-z]{1,8}))?$/u.exec(tap?.data ?? "");
-  if (!match || String(tap.from?.id) !== String(env.ADMIN_USER_ID) || tap.message?.chat?.id !== tap.from.id) return null;
+  const match = /^tapply:(ok|no|reject|view|list):(\d{1,15})(?::([0-9a-z]{1,8}))?$/u.exec(tap?.data ?? "");
+  if (!match || !Number.isSafeInteger(tap.from?.id) || tap.from.is_bot || String(tap.from.id) !== String(env.ADMIN_USER_ID)
+    || tap.message?.chat?.id !== tap.from.id || (tap.message.chat.type && tap.message.chat.type !== "private")) return null;
   const id = Number(match[2]);
+  const answer = message => ({ method: "answerCallbackQuery", callback_query_id: tap.id, text: message });
+  const telegram = client(env);
+  const show = async body => answer(await notifyTelegram(telegram, "editMessageText",
+    { ...body, message_id: tap.message.message_id }) === "sent" ? "" : "Откройте /applications еще раз");
+  if (match[1] === "list") return show(await pendingPage(env, match[2]));
   const row = await env.DB.prepare("SELECT value FROM teacher_settings WHERE key=?").bind(rowKey(id)).first();
   let item = null;
   try { item = row ? JSON.parse(row.value) : null; } catch { /* A broken row is treated as missing. */ }
-  const answer = message => ({ method: "answerCallbackQuery", callback_query_id: tap.id, text: message });
-  if (!item) return answer("Заявка не найдена");
+  if (!item || item.userId !== id) return answer("Заявка не найдена");
   const stale = () => answer("Заявка изменилась. Проверьте ее еще раз");
-  const telegram = client(env);
+  if (match[1] === "view") return item.status === "pending" ? show(ownerMessage(env, item)) : stale();
   if (match[3] !== applicationVersion(item)) {
     // A throttled edit may have no newer message. A stale approval may
     // refresh the owner's buttons, but can never approve the changed data.
@@ -171,9 +204,16 @@ export async function decideTeacher(env, tap) {
     await recordResult(env.DB, id, item, "decisionResult", result);
     return result;
   };
-  if (match[1] === "no") {
+  // Old messages still say "Ignore". Never turn those taps into a rejection.
+  if (match[1] === "no") return item.status === "pending" ? show(ownerMessage(env, item)) : stale();
+  if (match[1] === "reject") {
     if (item.status !== "pending") return stale();
-    return answer(await close("ignored") === "sent" ? "Скрыто" : "Не удалось скрыть заявку");
+    const saved = await env.DB.prepare("UPDATE teacher_settings SET value=json_set(value,'$.status','rejected','$.rejectedAt',?) "
+      + "WHERE key=? AND json_extract(value,'$.status')='pending' AND json_extract(value,'$.nonce') IS ? "
+      + "AND json_extract(value,'$.at') IS ? AND json_extract(value,'$.key')=? AND json_extract(value,'$.curator') IS ?")
+      .bind(new Date().toISOString(), rowKey(id), item.nonce ?? null, item.at ?? null, item.key, item.curator ?? null).run();
+    if (!saved.meta.changes) return stale();
+    return answer(await close("rejected") === "sent" ? "В заявке отказано" : "Отказ сохранен, сообщение не обновилось");
   }
   if (item.status === "pending") {
     const unique = "SELECT 1 FROM teacher_settings WHERE key>='apply:' AND key<'apply;' AND key<>? "
