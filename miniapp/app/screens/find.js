@@ -5,6 +5,18 @@ import { act, api } from "../app.js";
 import { DayPager } from "./day.js";
 import { specialtyCode, specialtyLabel } from "../specialties.js";
 
+const failure = e => e?.status === 429 ? "busy" : e?.status === 503 ? "unavailable" : "offline";
+const cooldowns = new Map();
+async function lookup(body) {
+  const key = JSON.stringify(body), now = Date.now();
+  for (const [k, until] of cooldowns) if (until <= now) cooldowns.delete(k);
+  if (cooldowns.has(key)) throw Object.assign(Error("busy"), { status: 429 });
+  try { return await api("directory", body); }
+  catch (error) {
+    if (error.status === 429) cooldowns.set(key, Date.now() + 60000);
+    throw error;
+  }
+}
 const kinds = ["group","teacher","room"];
 const labels = () => ({ group:words().groups, teacher:words().teachers, room:words().rooms });
 const display = (kind,item) => kind === "room" ? roomName(item.label) : kind === "teacher" ? person(item.label) : item.label;
@@ -33,7 +45,7 @@ function directory(key) {
   if (!lists.has(key)) {
     listsAt.set(key, Date.now());
     const cache = lists, copy = key !== "room" && stored(key);
-    const load = () => api("directory",{kind:key}).then(value => { if (key !== "room") store(key, value); return value; });
+    const load = () => lookup({kind:key}).then(value => { if (key !== "room") store(key, value); return value; });
     const request = copy ? Promise.resolve(copy.value) : load();
     cache.set(key, request.catch(error => { cache.delete(key); throw error; }));
     if (copy && Date.now() - copy.at >= LIST_FRESH_MS)
@@ -112,11 +124,11 @@ function openDetail(key, item) {
   // A copy is fresh for five minutes and only on the day it was loaded.
   function refresh() {
     if (loading || (result && shownDate === today() && Date.now() - shownAt < DETAIL_FRESH_MS)) return;
-    loading = api("directory",{kind:key,id:item.id,week:true}).then(value => {
+    loading = lookup({kind:key,id:item.id,week:true}).then(value => {
       result = value; shownAt = Date.now(); shownDate = today(); failed = false; error = null;
       keepDetail(key, item.id, value);
       if (key === "group" && value.label) syncSaved("group", [{ id: item.id, label: value.label }]);
-    }, e => { if (result) failed = true; else error = e.status === 429 ? "busy" : "offline"; })
+    }, e => { if (result) failed = true; else error = failure(e); })
       .finally(() => { loading = null; show(); });
   }
   refresh();
@@ -279,7 +291,7 @@ export function find(parent) {
         }
         if (!found) {
           const failed = values.find(value => value.status === "rejected");
-          list.append(failed ? Banner(words()[failed.reason?.status === 429 ? "busy" : "offline"]) : EmptyState(words().nothingFound));
+          list.append(failed ? Banner(words()[failure(failed.reason)]) : EmptyState(words().nothingFound));
         }
         return;
       }
@@ -292,7 +304,7 @@ export function find(parent) {
       list.append(items.length ? section(result,segment,items,false) : EmptyState(words().nothingFound));
     } catch (error) {
       if (turn !== version) return;
-      message.remove(); list.append(Banner(words()[error.status === 429 ? "busy" : "offline"]));
+      message.remove(); list.append(Banner(words()[failure(error)]));
     }
   }
   parent.append(LargeTitle(words().find),input,filters,results); void fill();
@@ -313,7 +325,7 @@ export function groupPicker() {
         };
         box.replaceChildren(SectionHeader(words().myGroup), Card(make("p",current.label,"card-value")),
           items.length ? GroupGrid(items, choose, {compact:true}) : EmptyState(words().nothingFound));
-      } catch (e) { box.replaceChildren(Banner(words()[e.status === 429 ? "busy" : "offline"])); }
+      } catch (e) { box.replaceChildren(Banner(words()[failure(e)])); }
     }
     parent.append(input,box);
     if (state.flash) parent.append(Banner(state.flash));

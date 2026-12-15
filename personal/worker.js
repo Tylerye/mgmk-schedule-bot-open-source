@@ -18,7 +18,7 @@ import { albumDelay, attachmentKeyValid, homeworkAttachmentKey } from "../src/pe
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
 import { appEnabled, miniAppMenuUrl, previewAllowed } from "../src/personal/miniapp-access.js";
 import { appMedia, miniAppView } from "../src/personal/miniapp.js";
-import { directoryView } from "../src/personal/miniapp-directory.js";
+import { directoryView, reserveDirectoryRead } from "../src/personal/miniapp-directory.js";
 import { noticeRecipients, readTeacherItems, rememberPreview } from "../src/personal/teacher-notices.js";
 import { teacherWeek } from "../src/personal/teacher-day.js";
 import { nextTeacherCheck, publishTeacher } from "../src/personal/teacher-publication.js";
@@ -529,9 +529,11 @@ export default {
           // Only a cache miss reads the snapshots; it is charged to the daily budget.
           const result = await directoryView(store, userId, input, now, { charge: async () => {
             const budget = await store.budget(now, 1, { lane: "directory" }); started = true;
-            return budget.mode !== "stopped";
+            if (budget.mode !== "stopped") return true;
+            return reserveDirectoryRead(store, now, input.application === true);
           } });
-          return json(result, result.status === "busy" ? 429 : 200);
+          // A daily safeguard cannot be cleared by waiting one rate-limit window.
+          return json(result, result.status === "busy" ? 503 : 200);
         }
         if (path === "/miniapp/file" || path === "/miniapp/upload" || path === "/miniapp/thumbs") {
           if (!itemIdValid(input.itemId)) return json({ ok: false }, 403);

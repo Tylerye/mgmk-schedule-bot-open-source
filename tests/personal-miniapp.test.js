@@ -99,6 +99,48 @@ async function withAccountWorkers(check, preview = "owner") {
   } finally { await mf.dispose(); }
 }
 
+test("cold search and a newcomer application still work after the shared directory read threshold", () =>
+  withAccountWorkers(async ({ db, main, app, telegram }) => {
+    const id = 222, lesson = await sampleSchedule("22МД", "2026-12-05");
+    const api = (path, body) => app(path, body, id);
+    const ok = async (path, body) => {
+      const response = await api(path, body);
+      assert.equal(response.status, 200, path);
+      return response.json();
+    };
+    await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES(?,?,1,'{}',1,'ready')").bind(lesson.date, lesson.date).run();
+    await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,?,1)").bind(lesson.date, lesson.date).run();
+    await db.prepare("INSERT INTO snapshots(dataset_id,group_id,hash,payload) VALUES(?,?,?,?)")
+      .bind(lesson.date, "22МД", lesson.hash, JSON.stringify(lesson)).run();
+    await db.prepare("INSERT INTO catalog(id,payload) VALUES('22МД','{}')").run();
+    await db.prepare("INSERT INTO budgets(day,rows_read) VALUES(?,757116)").bind(lesson.date).run();
+    assert.equal((await ok("consent", { version: privacyVersion })).status, "no-group");
+    await main.fetch("http://local/test/read-limit");
+    assert.equal((await ok("bootstrap?v=1")).status, "no-group");
+    const list = async kind => (await ok("directory", { kind })).items;
+    const [group] = await list("group"), teachers = await list("teacher");
+    const week = (kind, item) => ok("directory", { kind, id: item.id, week: true });
+    assert.equal(teachers.length, 2);
+    for (const person of teachers) await week("teacher", person);
+    await week("room", (await list("room"))[0]);
+    await week("group", group);
+    assert.equal((await main.fetch("http://local/test/meters").then(r => r.json())).browse, 8);
+    await db.prepare("UPDATE active_versions SET generation=2 WHERE date=?").bind(lesson.date).run();
+    const used = n => db.prepare("UPDATE settings SET value=json_set(value,'$.used',?) WHERE key='directory:reserve'").bind(n).run();
+    await used(200);
+    assert.equal((await api("directory", { kind: "room", application: true })).status, 503);
+    const form = { key: teachers[0].id, label: "ignored", curator: group.label };
+    const result = await ok("teacher", form);
+    assert.equal(result.status, "no-group");
+    assert.deepEqual(result.teacher, { status: "pending", key: form.key, label: teachers[0].label, curator: group.label });
+    await ok("teacher", form);
+    assert.deepEqual(telegram.map(call => call.chat_id).sort(), [owner, id]);
+    await db.prepare("UPDATE active_versions SET generation=3 WHERE date=?").bind(lesson.date).run();
+    await used(240);
+    assert.equal((await api("teacher", form)).status, 503);
+    assert.equal(telegram.length, 2);
+  }, "all"));
+
 test("curator can only assign personal lessons in the group and receives one immediate copy", () =>
   withAccountWorkers(async ({ main, personal, db, mainDb, app, telegram }) => {
     await app("consent", { version: privacyVersion });
@@ -901,12 +943,14 @@ async function instrumented(entry) {
       if (path === "/test/delivery") { delivery = new URL(request.url).searchParams.get("enabled"); return new Response(); }
       if (path === "/test/mode") { mode = new URL(request.url).searchParams.get("mode"); return new Response(); }
       if (path === "/test/ideas-mode") { ideasMode = new URL(request.url).searchParams.get("mode"); return new Response(); }
+      if (path === "/test/read-limit") { count.browse = 0; count.actions = 0; return new Response(); }
       if (path === "/test/limit") { limited = true; return new Response(); }
       // Measure through durable job creation. Delivery has its own workerd suite.
       const self = { fetch: (url, options) => new URL(url).pathname.startsWith("/delivery/")
         ? Response.json({ pending: false }) : env.SELF.fetch(url, options) };
       return worker.fetch(request, { ...env, PERSONAL_DELIVERY_ENABLED: delivery, SELF: self, DB: wrap(env.DB), PERSONAL_MINIAPP: mode, PERSONAL_IDEAS: ideasMode ?? env.PERSONAL_IDEAS,
-        MINIAPP_USER: { limit: async ({key}) => ({ success: !limited && Boolean(key) }) } }, ctx);
+        MINIAPP_READ: count.browse == null ? undefined : { limit: async () => ({ success: ++count.browse <= 36 }) },
+        MINIAPP_USER: { limit: async ({key}) => ({ success: !limited && Boolean(key) && (count.actions == null || ++count.actions <= 20) }) } }, ctx);
     } };
   `;
   const result = await build({ stdin: { contents, resolveDir: process.cwd() }, bundle: true, write: false,

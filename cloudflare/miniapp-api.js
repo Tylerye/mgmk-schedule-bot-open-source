@@ -179,7 +179,8 @@ async function handle(request, env, route, mark = () => {}, context) {
   const id = linked ? (proof ? Number(proof.user) : null) : await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
   if (!Number.isSafeInteger(id) || id <= 0) return fail(403);
   if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
-  const limiter = route === "media" ? env.MINIAPP_UPLOAD ?? env.MINIAPP_USER : env.MINIAPP_USER;
+  const reading = ["bootstrap", "directory", "thumbs", "file", "file-link"].includes(route);
+  const limiter = (route === "media" ? env.MINIAPP_UPLOAD : reading ? env.MINIAPP_READ : null) ?? env.MINIAPP_USER;
   if (!(await limiter.limit({ key: String(id) })).success) return fail(429);
   mark("auth");
   mark("main");
@@ -277,7 +278,7 @@ async function handle(request, env, route, mark = () => {}, context) {
     let user = null;
     try { user = JSON.parse(fields.get("user")); } catch { /* Verified above; names are optional. */ }
     // Names, keys and groups are taken from the same directory the client lists.
-    const directory = async kind => (await (await personal("miniapp/directory", { kind })).json()).items;
+    const directory = async kind => (await (await personal("miniapp/directory", { kind, application: true })).json()).items;
     const outcome = await applyTeacher(env, id, user, await readJson(request, 1024), directory, generation);
     if (!outcome.ok) return fail(outcome.status);
     return bootstrap(1);

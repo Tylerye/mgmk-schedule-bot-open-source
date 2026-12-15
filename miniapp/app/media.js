@@ -65,7 +65,7 @@ async function loadThumbs(item, entries) {
       try { data = await batch(); break; }
       catch (error) {
         if (error?.status !== 429) throw error;
-        quietUntil = Date.now() + 30000;
+        quietUntil = Date.now() + 60000;
         await previewSlot(() => pending().length > 0);
         if (!pending().length) return;
         previewStarts.push(Date.now());
@@ -81,7 +81,7 @@ async function loadThumbs(item, entries) {
       entry.finish(part?.blob);
     });
   }).catch(error => {
-    if (error?.status === 429) quietUntil = Date.now() + 30000;
+    if (error?.status === 429) quietUntil = Date.now() + 60000;
     for (const entry of pending()) {
       if ([403, 404, 409, 429].includes(error?.status)) entry.fail(error);
       else entry.finish(null);
@@ -140,7 +140,7 @@ function photoUrl(item, index, wanted = false, fullOnly = false) {
       resolvePhoto(blob);
     } catch (error) {
       if (error?.status === 429) {
-        quietUntil = Date.now() + 30000;
+        quietUntil = Date.now() + 60000;
         if (background && !entry.wanted && active()) { entry.queued = true; return; }
       }
       rejectPhoto(error);
@@ -475,7 +475,7 @@ async function sendFile(item, file, waiting, compact, entry = { id: requestId() 
       form.set("file", file, file.name);
       return await api("media", null, { form, compact, timeout: Math.min(90000, Math.max(1, deadline - Date.now())) });
     } catch (error) {
-      const delay = error?.status === 429 ? 30000 : [3000, 8000, 15000, 30000][Math.min(attempt, 3)];
+      const delay = error?.status === 429 ? 60000 : [3000, 8000, 15000, 30000][Math.min(attempt, 3)];
       if (!retryUpload(error) || Date.now() + delay >= deadline) throw error;
       check = true;
       waiting();

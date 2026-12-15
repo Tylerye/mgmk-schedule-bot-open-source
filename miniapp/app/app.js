@@ -10,10 +10,22 @@ import { legalWords } from "./legal.js";
 import { drafts } from "./album-drafts.js";
 import { recoverAlbums, forgetPhotos, prunePhotos } from "./media.js";
 import { forgetDevicePhotos, pruneDevicePhotos } from "./device-photos.js";
-import { api, bootstrapNotice, takeLaunch, timing, validAge } from "./start.js";
+import { api as request, bootstrapNotice, takeLaunch, timing, validAge } from "./start.js";
 import { applyScheme, snow, tabOrder, winterSeason, previewReady, loadPreview } from "./preview.js";
 import { openTeacherApply, TeacherWelcome, teacherGroups, teacherMode, teacherWeek } from "./preview.js";
-export { api, timing };
+export { timing };
+
+// Remove only the transient rate warning. A full redraw could discard a form
+// or a search in progress. A cold launch still needs a real bootstrap.
+export async function api(...args) {
+  const result = await request(...args);
+  if (state.data && (notice === "busy" || state.flash === words().busy)) {
+    if (notice === "busy") notice = null;
+    if (state.flash === words().busy) state.flash = null;
+    if (!state.flash && !notice) { status.textContent = ""; status.hidden = true; }
+  }
+  return result;
+}
 
 const jsStart = performance.now();
 applyScheme();
@@ -382,8 +394,10 @@ function sameView(before, result) {
   return before?.status === "ready" && content(before) === content(readyView(result));
 }
 let teacherCover = null;
+let retryRefreshAt = 0;
 let bootDate, minute, timer, dateRefreshPending = false, paintedDate = today();
 async function refresh(quiet = false, rollover = false) {
+  if (quiet && Date.now() < retryRefreshAt) return;
   if (policyOnly || consent || notice === "deleted" || notice === "deleting" || refreshing || state.pending || state.upload || syncing) return;
   if (!initData || !validAge()) {
     state.data = null; notice = initData ? "reopen" : "test"; render(); return;
@@ -395,6 +409,7 @@ async function refresh(quiet = false, rollover = false) {
   const launch = takeLaunch();
   try {
     const result = await (launch ?? api("bootstrap"));
+    retryRefreshAt = 0;
     if (launch) {
       const html = performance.getEntriesByType?.("navigation")[0]?.responseStart || 0;
       timing("html", 0, html);
@@ -417,6 +432,7 @@ async function refresh(quiet = false, rollover = false) {
     if ([403,404].includes(error.status)) { state.data = null; discardCache(); notice = error.status === 403 ? "reopen" : "test"; }
     else {
       const next = bootstrapNotice(error);
+      if (next === "busy") retryRefreshAt = Date.now() + 60000;
       if (quiet && (notice === next || hasOverlay() || document.activeElement?.matches("textarea,input"))) return;
       notice = next;
     }

@@ -10,6 +10,30 @@ import { transform } from "esbuild";
 const app = new URL("../miniapp/app/", import.meta.url);
 const bootSource = await readFile(new URL("boot-guard.js", app), "utf8");
 
+test("search rate limit is local to the failed block and successful calls remove the warning", async () => {
+  const main = await readFile(new URL("app.js", app), "utf8");
+  const find = await readFile(new URL("screens/find.js", app), "utf8");
+  const status = {}, calls = [];
+  let now = 0;
+  const lookup = runInNewContext(main.slice(main.indexOf("export async function api"), main.indexOf("const jsStart")).replace("export ", "")
+    + "let notice='busy';\n" + find.slice(find.indexOf("const cooldowns"), find.indexOf("const kinds")) + "lookup", {
+    state: { data: {} }, status, words: () => ({ busy: "busy" }), Date: { now: () => now },
+    request: async (_, { kind }) => {
+      calls.push(kind);
+      if (kind === "room" && now < 60000) throw Object.assign(Error(), { status: 429 });
+      return kind;
+    },
+  });
+  await assert.rejects(lookup({ kind: "room" }), { status: 429 });
+  now = 59999;
+  await assert.rejects(lookup({ kind: "room" }), { status: 429 });
+  assert.equal(await lookup({ kind: "teacher" }), "teacher");
+  assert.equal(status.hidden, true);
+  now++;
+  assert.equal(await lookup({ kind: "room" }), "room");
+  assert.deepEqual(calls, ["room", "teacher", "room"]);
+});
+
 test("bootstrap distinguishes fetch, deadline, HTTP and response errors", async () => {
   const source = (await readFile(new URL("start.js", app), "utf8")).replace(/^import .*$/gmu, "").replaceAll("export ", "");
   let request;

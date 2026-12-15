@@ -137,7 +137,7 @@ test("a lost upload reply is retried with the same requestId, so the server does
 
   const limited = harness([429, done]);
   await limited.run();
-  assert.deepEqual(limited.waits, [30000]);
+  assert.deepEqual(limited.waits, [60000]);
 });
 
 test("a slot held past two minutes keeps the same requestId; permanent errors stop at once", async () => {
@@ -277,9 +277,9 @@ test("a rate limited album retries as one request and never fans out", async () 
     return new Blob([data]);
   });
   const result = Promise.all(item.media.map(file => photoUrl(item, file.index)));
-  await advance(30000);
+  await advance(60000);
   assert.ok((await result).every(Boolean));
-  assert.deepEqual(requests, [[0, "thumbs"], [30000, "thumbs"]]);
+  assert.deepEqual(requests, [[0, "thumbs"], [60000, "thumbs"]]);
 });
 
 test("failed, empty and truncated preview batches fall back to the full queue", async () => {
@@ -319,11 +319,11 @@ test("the 429 preview retries in order after the cooldown", async () => {
   });
   const item = { id: 1, media: [{ index: 0, key: "a" }, { index: 1, key: "b" }] };
   const previews = Promise.all([photoUrl(item, 0), photoUrl(item, 1)]);
-  await advance(29999);
+  await advance(59999);
   assert.deepEqual(requests, [[0, 0]]);
   await advance(1);
   assert.deepEqual(await previews, ["blob:photo-0", "blob:photo-1"]);
-  assert.deepEqual(requests, [[0, 0], [30000, 0], [30000, 1]]);
+  assert.deepEqual(requests, [[0, 0], [60000, 0], [60000, 1]]);
 });
 
 test("the viewer shares an in-flight photo and pruning releases only live URLs", async () => {

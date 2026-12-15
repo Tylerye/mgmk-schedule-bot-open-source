@@ -199,6 +199,25 @@ const SOURCE_ENTRY_BYTES = SOURCE_BYTES / 4, BYTES_PER_CHAR = 4;
 const sourceCache = new Map(), sourceReads = new Map();
 let sourceBytes = 0;
 class DirectoryBusy extends Error {}
+
+// A shared read counter can close the directory for everyone late in the day.
+// Keep a small, atomic allowance for cold reads only, independent of the bot's
+// reservations. Never override a request or write stop. One rolling UTC row,
+// at most 200 misses for browsing and another 40 for application validation.
+export async function reserveDirectoryRead(store, now, application) {
+  const day = now.toISOString().slice(0, 10);
+  const [requests, read, written] = store.budgetLimits("directory");
+  const result = await store.run(
+    "INSERT INTO settings(key,value) SELECT 'directory:reserve',json_object('day',?,'used',1) "
+    + "FROM budgets WHERE day=? AND rows_read+1000>=? AND rows_read+1000<? "
+    + "AND requests+1<? AND rows_written+244<? "
+    + "ON CONFLICT(key) DO UPDATE SET value=CASE WHEN json_extract(settings.value,'$.day')<? THEN excluded.value "
+    + "ELSE json_set(settings.value,'$.used',json_extract(settings.value,'$.used')+1) END "
+    + "WHERE json_extract(settings.value,'$.day')<? OR (json_extract(settings.value,'$.day')=? "
+    + "AND json_extract(settings.value,'$.used')<?)",
+    day, day, read, store.budgetLimits("source")[1], requests, written, day, day, day, application ? 240 : 200);
+  return Boolean(result.meta.changes);
+}
 export function clearDirectoryCache() { sourceCache.clear(); sourceReads.clear(); sourceBytes = 0; }
 
 function forget(key) {

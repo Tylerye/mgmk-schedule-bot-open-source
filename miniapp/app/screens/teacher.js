@@ -180,7 +180,14 @@ export function openTeacherApply(retryVersion) {
       } catch (error) {
         sending = false; send.disabled = false;
         if (error.status === 409) showToast(en() ? "Reopen the app to check the request" : "Откройте приложение заново, чтобы проверить заявку");
-        else say(error.status === 429 ? words().busy : words().failed);
+        else if (error.status === 403) showToast(en() ? "Reopen the app and confirm consent" : "Откройте приложение заново и подтвердите согласие");
+        else if (error.status === 400) {
+          teachers = groups = null;
+          for (const key of Object.values(listCache)) store.set(key, null);
+          picked = curator = null;
+          redraw({ sheet: true });
+          showToast(en() ? "Choose your name and group again" : "Выберите себя и группу заново");
+        } else say(error.status === 429 ? words().busy : error.status === 503 ? words().unavailable : words().failed);
       }
     });
     parent.append(send);
