@@ -65,6 +65,9 @@ Inline-режим (`@бот 22МД завтра` в любом чате) раб�
 `INLINE_ENABLED=true node --env-file=.env scripts/configure-telegram-webhook.js`,
 чтобы webhook получал `inline_query`. Запросы не пишут в D1; лимит на человека —
 rate limiter `INLINE_USER`, а без него — `INTERACTIVE_BURST` с отдельным ключом.
+`INLINE_BRANDED=true` включает премиум-иконки (нужен Fragment-адрес бота): такой ответ
+идет через Bot API, а при отказе Telegram бот отвечает обычными эмодзи. Миниатюра
+результатов — `miniapp/inline-thumb.jpg` (JPEG 256×256), без файла Telegram рисует букву.
 
 Для подписи ссылок на вложения можно задать секрет `MINIAPP_FILE_SIGNING_SECRET`
 в Main. Если он не задан, используется `PERSONAL_SHARED_SECRET`.

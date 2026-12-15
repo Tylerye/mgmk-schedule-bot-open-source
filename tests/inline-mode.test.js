@@ -83,13 +83,15 @@ test("a group shows the nearest school day and the next published one, read-only
   assert.equal(answer.results[0].description, "2 пары, 08:15–16:15");
   const message = answer.results[0].input_message_content;
   assert.equal(message.parse_mode, "HTML");
-  assert.match(message.message_text, /<b>1<\/b> {2}08:15–09:00 {2}Математика · 245/u);
-  assert.match(message.message_text, /Актуально на 10:00 · @MGMK_app/u);
-  assert.doesNotMatch(message.message_text, /tg-emoji|tg-time|Иванов/u);
+  // The bot card layout: heading, lesson lines, one line per subgroup with room and teacher.
+  assert.match(message.message_text, /^📚 <b>Расписание · 22МД<\/b>\nСегодня · /u);
+  assert.match(message.message_text, /<b>1-й урок<\/b> · 08:15–09:00\n<b>МАТЕМАТИКА<\/b>\n<i>Кабинет 245 · Иванов А\.А\.<\/i>/u);
+  assert.match(message.message_text, /Актуально на 10:00 · @MGMK_app<\/i>$/u);
+  assert.doesNotMatch(message.message_text, /tg-emoji|tg-time|До конца/u);
   const [open, other] = answer.results[0].reply_markup.inline_keyboard.flat();
   assert.equal(open.url, "https://t.me/MGMK_app?start=" + startParameter("22МД"));
   assert.equal(other.switch_inline_query_current_chat, "");
-  assert.deepEqual(answer.button, { text: "Открыть расписание", start_parameter: "inline" });
+  assert.deepEqual(answer.button, { text: "Открыть расписание", start_parameter: startParameter("22МД") });
   assert.equal(f.changes(), before);
 });
 
@@ -103,13 +105,15 @@ test("after 16:00 the next published day goes first", async t => {
 test("a requested day: published, not out yet, already passed, bad date", async t => {
   const f = await fixture(t);
   assert.deepEqual((await ask(f, "22md завтра")).results.map(r => r.title), ["22МД · завтра, ср 16.12"]);
+  // Hints are never sendable cards: only the button above the results changes.
   const later = await ask(f, "22мд 18.12");
-  assert.deepEqual(later.results.map(r => r.title), ["Расписание 22МД на пт 18.12 еще не вышло"]);
+  assert.deepEqual(later.results, []);
   assert.equal(later.cache_time, 60);
-  assert.match(later.results[0].input_message_content.message_text, /еще не вышло/u);
-  assert.deepEqual((await ask(f, "22мд 10.12")).results.map(r => r.title), ["Расписание 22МД на чт 10.12 уже прошло"]);
-  assert.deepEqual((await ask(f, "22 18.12")).results.map(r => r.title), ["Расписание на пт 18.12 еще не вышло"]);
-  assert.deepEqual((await ask(f, "22мд 31.02")).results.map(r => r.id), ["date"]);
+  assert.deepEqual(later.button, { text: "Расписание 22МД на пт 18.12 еще не вышло", start_parameter: startParameter("22МД") });
+  assert.equal((await ask(f, "22мд 10.12")).button.text, "Расписание 22МД на чт 10.12 уже прошло");
+  assert.deepEqual((await ask(f, "22 18.12")).button, { text: "Расписание на пт 18.12 еще не вышло", start_parameter: "inline" });
+  const bad = await ask(f, "22мд 31.02");
+  assert.deepEqual([bad.results, bad.button.text], [[], "Не понял день"]);
 });
 
 test("several groups are listed with their nearest day each", async t => {
@@ -119,13 +123,13 @@ test("several groups are listed with their nearest day each", async t => {
   assert.deepEqual((await ask(f, "22 завтра")).results.map(r => r.title), ["22МД · завтра, ср 16.12", "22МО · завтра, ср 16.12"]);
 });
 
-test("an unknown group or garbage gets one hint card, never an error", async t => {
+test("an unknown group or garbage gets a hint button and nothing to send, never an error", async t => {
   const f = await fixture(t);
   for (const query of ["привет", "999ЯЯ", "!!!", "<b>"]) {
     const answer = await ask(f, query);
-    assert.equal(answer.results.length, 1);
-    assert.equal(answer.results[0].id, "unknown");
-    assert.match(answer.results[0].input_message_content.message_text, /@MGMK_app 22МД/u);
+    assert.deepEqual(answer.results, []);
+    assert.deepEqual(answer.button, { text: "Такой группы не нашлось", start_parameter: "inline" });
+    assert.equal(answer.cache_time, 60);
   }
 });
 
@@ -138,7 +142,8 @@ test("an empty query shows a subscriber's own group personally, otherwise a hint
   assert.deepEqual((await ask(f, "завтра")).results.map(r => r.title), ["8Са · завтра, ср 16.12"]);
   const stranger = await answerInline(f.store, { userId: 45, query: "", now });
   assert.equal(stranger.is_personal, true);
-  assert.deepEqual(stranger.results.map(r => r.id), ["hint"]);
+  assert.deepEqual(stranger.results, []);
+  assert.equal(stranger.button.text, "Напиши группу, например 22МД");
 });
 
 test("a status day and a day without classes render like the card", async t => {
@@ -219,13 +224,14 @@ test("the webhook answers inline queries directly, with no Main D1 and no admiss
   const f = await fixture(t, { dates: [date, addDays(date, 1)] });
   const before = f.changes();
   let limited = 0;
-  const env = mainEnv(f, { INTERACTIVE_BURST: { limit: async ({ key }) => { limited++; assert.equal(key, "inline:7"); return { success: true }; } },
+  const env = mainEnv(f, { WORKER_PUBLIC_ORIGIN: "https://example.invalid", INTERACTIVE_BURST: { limit: async ({ key }) => { limited++; assert.equal(key, "inline:7"); return { success: true }; } },
     INTERACTIVE_USER: { limit: async () => assert.fail("admitInteractive must not run") } });
   const answer = await webhook(env, inlineUpdate("22мд"));
   assert.equal(answer.method, "answerInlineQuery");
   assert.equal(answer.inline_query_id, "q1");
   assert.ok(answer.results.length >= 1);
   assert.match(answer.results[0].title, /^22МД · /u);
+  assert.ok(answer.results.every(r => r.thumbnail_url === "https://example.invalid/app/inline-thumb.jpg" && r.thumbnail_width === 256));
   assert.equal(limited, 1);
   assert.equal(f.changes(), before);
 });
@@ -288,13 +294,50 @@ test("a known group missing from the latest PDFs is named, and the catalog is re
   f.sqlite.prepare("INSERT OR IGNORE INTO catalog(id,payload) VALUES('21МД','{}')").run();
   f.statements.length = 0;
   const absent = await ask(f, "21мд");
-  assert.deepEqual(absent.results.map(r => r.title), ["21МД нет в расписании на ближайшие дни"]);
+  assert.deepEqual(absent.results, []);
   assert.equal(absent.cache_time, 60);
-  assert.equal(absent.results[0].reply_markup.inline_keyboard[0][0].url, "https://t.me/MGMK_app?start=" + startParameter("21МД"));
-  assert.deepEqual((await ask(f, "21мд завтра")).results.map(r => r.title), ["В расписании на завтра, ср 16.12 нет группы 21МД"]);
+  assert.deepEqual(absent.button, { text: "21МД нет в расписании на ближайшие дни", start_parameter: startParameter("21МД") });
+  assert.equal((await ask(f, "21мд завтра")).button.text, "В расписании на завтра, ср 16.12 нет группы 21МД");
   const unknown = await ask(f, "999ЯЯ");
   assert.equal(unknown.cache_time, 60);
   assert.equal(f.statements.filter(sql => sql === CATALOG_SQL).length, 1);
   await ask(f, "999ЯЯ", { now: new Date(now.getTime() + 3_600_001) });
   assert.equal(f.statements.filter(sql => sql === CATALOG_SQL).length, 2);
+});
+
+test("branded results use premium icons with plain fallbacks, like the bot card", async t => {
+  const f = await fixture(t);
+  const [card] = (await ask(f, "22мд завтра", { branded: true })).results;
+  assert.match(card.input_message_content.message_text, /^<tg-emoji emoji-id="\d+">📚<\/tg-emoji> <b>Расписание · 22МД<\/b>/u);
+  assert.ok(card.reply_markup.inline_keyboard.flat().every(button => /^\d+$/u.test(button.icon_custom_emoji_id)));
+  const [plain] = (await ask(f, "22мд завтра")).results;
+  assert.ok(plain.reply_markup.inline_keyboard.flat().every(button => !button.icon_custom_emoji_id));
+});
+
+test("a branded answer goes through the Bot API and falls back to plain icons in the webhook", async t => {
+  const { TelegramClient } = await import("../src/telegram.js");
+  const date = dateInTimezone(new Date(), "Europe/Minsk");
+  const f = await fixture(t, { dates: [date, addDays(date, 1)] });
+  const calls = [];
+  let reject = false;
+  t.mock.method(TelegramClient.prototype, "call", async (method, body) => {
+    calls.push({ method, body });
+    if (reject) throw new Error("Bad Request: invalid custom emoji");
+    return true;
+  });
+  const env = mainEnv(f, { INLINE_BRANDED: "true" });
+  assert.deepEqual(await webhook(env, inlineUpdate("22мд")), { ok: true });
+  assert.equal(calls[0].method, "answerInlineQuery");
+  assert.match(calls[0].body.results[0].input_message_content.message_text, /tg-emoji/u);
+  reject = true;
+  const fallback = await webhook(env, inlineUpdate("22мд"));
+  assert.equal(fallback.method, "answerInlineQuery");
+  const text = fallback.results[0].input_message_content.message_text;
+  assert.doesNotMatch(text, /tg-emoji/u);
+  assert.match(text, /^📚 <b>Расписание · 22МД<\/b>/u);
+  assert.ok(fallback.results.every(r => r.reply_markup.inline_keyboard.flat().every(b => !b.icon_custom_emoji_id)));
+  // Hints have nothing to brand and stay in the webhook response.
+  calls.length = 0;
+  assert.deepEqual((await webhook(env, inlineUpdate("999ЯЯ"))).results, []);
+  assert.equal(calls.length, 0);
 });

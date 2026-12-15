@@ -1,10 +1,10 @@
-import { themeIcon, themedButton } from "../chat-theme.js";
+import { heading, themedButton } from "../chat-theme.js";
 import { addDays, dateInTimezone, timeInTimezone } from "../dates.js";
 import { escapeHtml } from "../schedule/format.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { displayGroup, findGroups, groupKey } from "./catalog.js";
 import { degradedNotice } from "./degraded.js";
-import { subjectDisplay } from "./subjects.js";
+import { personalDateLabel, personalEventLines, t } from "./view.js";
 
 // Inline mode serves only public group timetables. It never writes to D1:
 // no admission rows, no budget counters, no query statistics. Every read is a
@@ -24,41 +24,29 @@ const words = {
   ru: {
     today: "сегодня", tomorrow: "завтра", weekdays: ["вс", "пн", "вт", "ср", "чт", "пт", "сб"],
     lessons: n => n % 10 === 1 && n % 100 !== 11 ? "пара" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "пары" : "пар",
-    none: "Пар нет", fresh: "Актуально на", open: "Открыть в МГМК", other: "Другая группа", app: "Открыть расписание",
+    none: "Пар нет", more: "Полностью — в боте", fresh: "Актуально на", open: "Открыть в МГМК", other: "Другая группа", app: "Открыть расписание",
     hintTitle: "Напиши группу, например 22МД",
-    hintDescription: "Можно добавить день: 22МД завтра, 22МД пн, 22МД 16.12",
-    hintText: bot => "<b>Расписание МГМК в любом чате</b>\nНапиши <code>@" + bot + " 22МД</code>, а для другого дня — <code>@" + bot + " 22МД завтра</code>",
     unknownTitle: "Такой группы не нашлось",
-    unknownDescription: "Проверь название, например 22МД или 8Са",
     badDateTitle: "Не понял день",
-    badDateDescription: "Попробуй «завтра», «пн» или дату 16.12",
     notYet: (group, day) => "Расписание " + (group ? group + " " : "") + "на " + day + " еще не вышло",
-    notYetDescription: "Бот пришлет его подписчикам, как только колледж выложит PDF",
     past: (group, day) => "Расписание " + (group ? group + " " : "") + "на " + day + " уже прошло",
-    pastDescription: "Здесь видно сегодня и дни вперед",
     absent: (group, day) => "В расписании на " + day + " нет группы " + group,
-    absentDescription: "Колледж не выложил эту группу. Сверь с PDF",
-    noUpcoming: group => "Расписание " + group + " пока не вышло",
+    noUpcoming: group => "Расписание " + (group ? group + " " : "") + "пока не вышло",
+    notListedMany: "Этих групп нет в расписании на ближайшие дни",
     notListed: group => group + " нет в расписании на ближайшие дни",
   },
   en: {
     today: "today", tomorrow: "tomorrow", weekdays: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
     lessons: n => n === 1 ? "class" : "classes",
-    none: "No classes", fresh: "Updated at", open: "Open in МГМК", other: "Another group", app: "Open timetable",
+    none: "No classes", more: "Full timetable in the bot", fresh: "Updated at", open: "Open in МГМК", other: "Another group", app: "Open timetable",
     hintTitle: "Type a group, for example 22МД",
-    hintDescription: "Add a day if you like: 22МД tomorrow, 22МД mon, 22МД 16.12",
-    hintText: bot => "<b>МГМК timetable in any chat</b>\nType <code>@" + bot + " 22МД</code>, or <code>@" + bot + " 22МД tomorrow</code> for another day",
     unknownTitle: "No such group",
-    unknownDescription: "Check the name, for example 22МД or 8Са",
     badDateTitle: "Couldn’t read the day",
-    badDateDescription: "Try “tomorrow”, “mon” or a date like 16.12",
     notYet: (group, day) => "The " + (group ? group + " " : "") + "timetable for " + day + " isn’t out yet",
-    notYetDescription: "Subscribers get it as soon as the college shares the PDF",
     past: (group, day) => "The " + (group ? group + " " : "") + "timetable for " + day + " has passed",
-    pastDescription: "You can see today and the days ahead",
     absent: (group, day) => group + " isn’t in the timetable for " + day,
-    absentDescription: "The college didn’t list this group. Check the PDF",
-    noUpcoming: group => "The " + group + " timetable isn’t out yet",
+    noUpcoming: group => "The " + (group ? group + " " : "") + "timetable isn’t out yet",
+    notListedMany: "These groups aren’t in the timetable for the next days",
     notListed: group => group + " isn’t in the timetable for the next days",
   },
 };
@@ -172,18 +160,6 @@ function dayLabel(date, today, language) {
   return relative ? relative + ", " + short : short;
 }
 
-function lessonLine(event) {
-  const variants = event.variants.map(variant => {
-    const subject = variant.subject ? subjectDisplay(variant.subject).label : "";
-    return escapeHtml([subject, variant.room].filter(Boolean).join(" · "));
-  }).filter(Boolean);
-  const time = event.start && event.end ? event.start + "–" + event.end : "";
-  const head = "<b>" + escapeHtml(String(event.number)) + "</b>" + (time ? "  " + time : "");
-  const lines = [head + (variants.length ? "  " + variants.join(" / ") : "")];
-  for (const note of event.notes ?? []) if (note?.text) lines.push("<i>" + escapeHtml(note.text) + "</i>");
-  return lines;
-}
-
 export function summarizeSchedule(schedule, language = "ru") {
   const w = words[lang(language)];
   const lessons = scheduleViewTimeline(schedule).filter(event => event.type === "lesson");
@@ -196,26 +172,32 @@ export function summarizeSchedule(schedule, language = "ru") {
   return lessons.length + " " + w.lessons(lessons.length) + span;
 }
 
+// The same layout as the bot's own card (renderPersonal): lesson headings,
+// one line per subgroup with room and teacher, breaks, statuses and notes.
+// A sent inline message never updates, so there is no timer, no "now" and no
+// finished-class folding.
 export function renderInlineSchedule(schedule, { today, now = new Date(), language = "ru", branded = false, bot = DEFAULT_BOT } = {}) {
-  const w = words[lang(language)];
+  const user = { language: lang(language) };
+  const w = words[user.language], card = t(user);
   const group = displayGroup(schedule.displayGroup ?? schedule.canonicalGroup);
-  const title = group + " · " + dayLabel(schedule.date, today, lang(language));
-  const lines = [themeIcon("schedule", branded) + " <b>" + escapeHtml(title) + "</b>", ""];
-  if (schedule.degraded) lines.push("<b>" + escapeHtml(degradedNotice) + "</b>");
-  const lessons = scheduleViewTimeline(schedule).filter(event => event.type === "lesson");
-  for (const event of lessons) lines.push(...lessonLine(event));
-  const notes = (schedule.notes ?? []).filter(note => note?.text && note.text !== degradedNotice);
-  const extra = [...(schedule.statuses ?? []), ...notes].map(item => escapeHtml(item.text)).filter(Boolean);
-  if (extra.length) lines.push(...(lessons.length ? [""] : []), ...extra);
-  if (!lessons.length && !extra.length) lines.push(w.none);
+  const relative = schedule.date === today ? w.today : schedule.date === addDays(today, 1) ? w.tomorrow : "";
+  const date = (relative ? relative[0].toUpperCase() + relative.slice(1) + " · " : "") + personalDateLabel(schedule, user);
+  const head = heading("schedule", card.schedule + " · " + escapeHtml(group), branded) + "\n" + date;
+  const lines = [];
+  if (schedule.degraded) lines.push("", "<b>" + escapeHtml(user.language === "en" ? "Part of the timetable could not be read. Check the PDF" : degradedNotice) + "</b>");
+  const timeline = scheduleViewTimeline(schedule);
+  for (const event of timeline) lines.push("", ...personalEventLines(event, user, { branded }));
+  const notes = (schedule.notes ?? []).filter(note => note?.text && !(schedule.degraded && note.text === degradedNotice));
+  for (const item of [...(schedule.statuses ?? []), ...notes]) if (item?.text) lines.push("", escapeHtml(item.text));
+  if (!timeline.some(event => event.type === "lesson") && !(schedule.statuses ?? []).length) lines.push("", "<i>" + w.none + "</i>");
   const footer = "<i>" + w.fresh + " " + timeInTimezone(now, zone) + " · @" + bot + "</i>";
-  // Telegram's message limit is 4096 characters after entity parsing.
-  let body = "";
-  for (const line of lines) {
-    if (body.length + line.length + footer.length > 3800) { body += "\n…"; break; }
-    body += (body ? "\n" : "") + line;
+  // One message only: Telegram's limit is 4096 characters after parsing.
+  let body = head;
+  for (const [index, line] of lines.entries()) {
+    if (body.length + line.length + footer.length > 3700) { body += "\n\n<i>" + w.more + "</i>"; break; }
+    body += "\n" + line;
   }
-  return { title, text: body + "\n\n" + footer };
+  return { title: group + " · " + dayLabel(schedule.date, today, user.language), text: body + "\n\n" + footer };
 }
 
 function keyboard(id, { language, branded, bot }) {
@@ -306,71 +288,57 @@ function defaultDays(days, group, today, time) {
   return (time >= SWITCH_TIME && later.length ? later : own).slice(0, 2);
 }
 
-export async function answerInline(store, { userId, query = "", language = "ru", now = new Date(), branded = false, bot = DEFAULT_BOT, appUrl = null } = {}) {
+// Only timetable cards are sendable results. Hints ("type a group", "not out
+// yet", "no such group") are the button above the results: Telegram shows it
+// without posting anything to the chat, and a tap opens the bot privately.
+export async function answerInline(store, { userId, query = "", language = "ru", now = new Date(), branded = false, bot = DEFAULT_BOT } = {}) {
   const w = words[lang(language)];
   const cache = cacheFor(store.db);
   const today = dateInTimezone(now, zone), time = timeInTimezone(now, zone);
   const options = { today, now, language, branded, bot };
   const parsed = parseInlineQuery(query, today);
-  const button = appUrl ? { text: w.app, web_app: { url: appUrl } } : { text: w.app, start_parameter: "inline" };
-  const answer = (results, { personal = false, short = false } = {}) => ({
-    results: results.slice(0, INLINE_RESULTS_LIMIT), cache_time: personal || short ? 60 : 300,
-    is_personal: personal, button,
+  const button = (text = w.app, group = null) => ({ text: Array.from(text).slice(0, 64).join(""),
+    start_parameter: group ? startParameter(group) : "inline" });
+  const answer = (results, { personal = false, short = false, hint, group } = {}) => ({
+    results: results.slice(0, INLINE_RESULTS_LIMIT), cache_time: personal || short || !results.length ? 60 : 300,
+    is_personal: personal, button: button(hint, group),
   });
-  const hint = (title = w.hintTitle, description = w.hintDescription, id = "hint") =>
-    article(id, title, description, w.hintText(bot), keyboard(null, options));
+  const hint = (text, options = {}) => answer([], { ...options, hint: text, short: true });
 
   let personal = false, group = parsed.group;
   if (!group) {
     // "@MGMK_app" or "@MGMK_app завтра" from a subscriber shows their own group.
-    if (!Number.isSafeInteger(userId)) return answer([hint()]);
+    if (!Number.isSafeInteger(userId)) return hint(w.hintTitle);
     group = await subscribedGroup(store, cache, userId, now.getTime());
-    if (!group) return answer([hint()], { personal: true });
+    if (!group) return hint(w.hintTitle, { personal: true });
     personal = true;
   }
-  if (parsed.date === null) return answer([hint(w.badDateTitle, w.badDateDescription, "date")], { personal });
+  if (parsed.date === null) return hint(w.badDateTitle, { personal });
 
   const days = await publishedDays(store, cache, today, now.getTime());
   const catalog = new Set(days.flatMap(day => [...day.groups]));
   let groups = personal ? [group] : matchGroups(catalog, group);
   // A known group can be missing from the latest PDFs: say so instead of "no such group".
   if (!groups.length) groups = matchGroups(await knownGroups(store, cache, now.getTime()), group);
-  const unknown = () => answer([hint(w.unknownTitle, w.unknownDescription, "unknown")], { short: true });
-  if (!groups.length) return unknown();
-  // With cards present, a list of absent groups would only add noise.
-  const absentLimit = shown => shown ? (groups.length === 1 ? 1 : 0) : 5;
-  const notice = (id, kind, title, description) => article(resultId(kind, id ?? "", parsed.date ?? ""), title, description,
-    "<b>" + escapeHtml(title) + "</b>\n" + escapeHtml(description), keyboard(id, options));
+  if (!groups.length) return hint(w.unknownTitle);
+  const single = groups.length === 1 ? groups[0] : null;
+  const name = single ? displayGroup(single) : "";
 
+  let picks;
   if (parsed.date) {
     const day = days.find(item => item.date === parsed.date);
     const label = dayLabel(parsed.date, today, lang(language));
-    // One notice for the whole day, not one per matching group.
-    if (!day) {
-      const id = groups.length === 1 ? groups[0] : null, name = id ? displayGroup(id) : "";
-      return answer([parsed.date < today
-        ? notice(id, "past", w.past(name, label), w.pastDescription)
-        : notice(id, "later", w.notYet(name, label), w.notYetDescription)], { personal, short: true });
-    }
-    const present = groups.filter(id => day.groups.has(id));
-    const results = await cards(present.map(id => ({ id, day })));
-    for (const id of groups.filter(id => !day.groups.has(id)).slice(0, absentLimit(results.length)))
-      results.push(notice(id, "absent", w.absent(displayGroup(id), label), w.absentDescription));
-    return results.length ? answer(results, { personal, short: !present.length }) : unknown();
-  }
-
-  const picks = [], missing = [];
-  for (const id of groups) {
-    const chosen = defaultDays(days, id, today, time).slice(0, groups.length > 1 ? 1 : 2);
-    if (chosen.length) for (const day of chosen) picks.push({ id, day });
-    else missing.push(id);
+    if (!day) return hint(parsed.date < today ? w.past(name, label) : w.notYet(name, label), { personal, group: single });
+    picks = groups.filter(id => day.groups.has(id)).map(id => ({ id, day }));
+    if (!picks.length) return hint(single ? w.absent(name, label) : w.notListedMany, { personal, group: single });
+  } else {
+    picks = groups.flatMap(id => defaultDays(days, id, today, time).slice(0, single ? 2 : 1).map(day => ({ id, day })));
+    if (!picks.length) return hint(!days.length ? w.noUpcoming(name) : single ? w.notListed(name) : w.notListedMany,
+      { personal, group: single });
   }
   const results = await cards(picks);
-  for (const id of missing.slice(0, absentLimit(results.length)))
-    results.push(days.length ? notice(id, "absent", w.notListed(displayGroup(id)), w.absentDescription)
-      : notice(id, "later", w.noUpcoming(displayGroup(id)), w.notYetDescription));
   // The next day may be published soon: keep Telegram's cache short meanwhile.
-  return results.length ? answer(results, { personal, short: results.length < 2 }) : unknown();
+  return answer(results, { personal, short: !parsed.date && single && results.length < 2, group: single });
 
   // Read only the snapshots of the chosen (group, day) pairs.
   async function cards(picks) {

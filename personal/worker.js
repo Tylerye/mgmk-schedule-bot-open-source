@@ -383,7 +383,7 @@ export default {
           return json({ ok: false }, 400);
         const bot = typeof item.bot === "string" && /^[A-Za-z][A-Za-z0-9_]{3,31}$/u.test(item.bot) ? item.bot : undefined;
         return json(await answerInline(store, { userId, query, now, bot, branded: item.branded === true,
-          language: item.language === "en" ? "en" : "ru", appUrl: miniAppMenuUrl(env, userId) }));
+          language: item.language === "en" ? "en" : "ru" }));
       }
       if (path === "/teacher-card") {
         const item = await readJson(request, 2048);

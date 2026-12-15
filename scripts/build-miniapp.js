@@ -32,5 +32,9 @@ export async function buildMiniApp(out) {
     await writeFile(path, bytes);
   }
   await writeFile(join(out, "app/index.html"), html);
+  // A stable address for the inline result thumbnail. The public distribution
+  // ships without the brand image, so the file is optional.
+  try { await writeFile(join(out, "app/inline-thumb.jpg"), await readFile(new URL("inline-thumb.jpg", root))); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
   await writeFile(join(out, "_headers"), await readFile(new URL("_headers", root)));
 }
