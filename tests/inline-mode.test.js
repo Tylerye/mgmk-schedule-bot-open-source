@@ -55,13 +55,13 @@ test("query parsing tolerates case, spaces, Latin letters, ё and day words", ()
 });
 
 test("group matching uses the catalog keys, Latin input and the 8-Сба alias", () => {
-  assert.deepEqual(matchGroups(ids, "22md"), ["22МД"]);
-  assert.deepEqual(matchGroups(ids, "22МД"), ["22МД"]);
-  assert.deepEqual(matchGroups(ids, "8ca"), ["8СА"]);
-  assert.deepEqual(matchGroups(ids, "8-Сба"), ["8СА"]);
-  assert.deepEqual(matchGroups(ids, "22"), ["22МД", "22МО", "122МД"]);
-  assert.deepEqual(matchGroups(ids, "привет"), []);
-  assert.deepEqual(matchGroups(ids, "!!!"), []);
+  assert.deepEqual([...matchGroups(ids, "22md")], ["22МД"]);
+  assert.deepEqual([...matchGroups(ids, "22МД")], ["22МД"]);
+  assert.deepEqual([...matchGroups(ids, "8ca")], ["8СА"]);
+  assert.deepEqual([...matchGroups(ids, "8-Сба")], ["8СА"]);
+  assert.deepEqual([...matchGroups(ids, "22")], ["22МД", "22МО", "122МД"]);
+  assert.deepEqual([...matchGroups(ids, "привет")], []);
+  assert.deepEqual([...matchGroups(ids, "!!!")], []);
 });
 
 test("group tokens are deep-link safe and round-trip", () => {
@@ -84,7 +84,8 @@ test("a group shows the nearest school day and the next published one, read-only
   const message = answer.results[0].input_message_content;
   assert.equal(message.parse_mode, "HTML");
   // The bot card layout: heading, lesson lines, one line per subgroup with room and teacher.
-  assert.match(message.message_text, /^📚 <b>Расписание · 22МД<\/b>\nСегодня · /u);
+  assert.match(message.message_text, /^📅 <b>Расписание · 22МД<\/b>\nСегодня · /u);
+  assert.match(answer.results[1].input_message_content.message_text, /^🗓 <b>Расписание · 22МД<\/b>\nЗавтра · /u);
   assert.match(message.message_text, /<b>1-й урок<\/b> · 08:15–09:00\n<b>МАТЕМАТИКА<\/b>\n<i>Кабинет 245 · Иванов А\.А\.<\/i>/u);
   assert.match(message.message_text, /Актуально на 10:00 · @MGMK_app<\/i>$/u);
   assert.doesNotMatch(message.message_text, /tg-emoji|tg-time|До конца/u);
@@ -188,7 +189,8 @@ test("reads are primary-key lookups, cached per isolate", async t => {
   }
   await ask(f, "22мд");
   // active_versions, manifests, then one batch of two snapshots.
-  assert.deepEqual(f.statements, [ACTIVE_SQL, MANIFEST_SQL, SNAPSHOT_SQL, SNAPSHOT_SQL]);
+  // The small catalog is read once an hour per isolate, the rest by key.
+  assert.deepEqual(f.statements, [ACTIVE_SQL, MANIFEST_SQL, CATALOG_SQL, SNAPSHOT_SQL, SNAPSHOT_SQL]);
   f.statements.length = 0;
   await ask(f, "22md");
   await ask(f, "22мд завтра");
@@ -305,39 +307,25 @@ test("a known group missing from the latest PDFs is named, and the catalog is re
   assert.equal(f.statements.filter(sql => sql === CATALOG_SQL).length, 2);
 });
 
-test("branded results use premium icons with plain fallbacks, like the bot card", async t => {
+
+test("inline cards use plain emoji: no premium icons in a message the user sends", async t => {
   const f = await fixture(t);
-  const [card] = (await ask(f, "22мд завтра", { branded: true })).results;
-  assert.match(card.input_message_content.message_text, /^<tg-emoji emoji-id="\d+">📚<\/tg-emoji> <b>Расписание · 22МД<\/b>/u);
-  assert.ok(card.reply_markup.inline_keyboard.flat().every(button => /^\d+$/u.test(button.icon_custom_emoji_id)));
-  const [plain] = (await ask(f, "22мд завтра")).results;
-  assert.ok(plain.reply_markup.inline_keyboard.flat().every(button => !button.icon_custom_emoji_id));
+  const [card] = (await ask(f, "22мд завтра")).results;
+  assert.doesNotMatch(card.input_message_content.message_text, /tg-emoji/u);
+  const buttons = card.reply_markup.inline_keyboard.flat();
+  assert.deepEqual(buttons.map(b => b.text), ["📱 Открыть в МГМК", "🔍 Другая группа"]);
+  assert.ok(buttons.every(b => !b.icon_custom_emoji_id));
 });
 
-test("a branded answer goes through the Bot API and falls back to plain icons in the webhook", async t => {
-  const { TelegramClient } = await import("../src/telegram.js");
-  const date = dateInTimezone(new Date(), "Europe/Minsk");
-  const f = await fixture(t, { dates: [date, addDays(date, 1)] });
-  const calls = [];
-  let reject = false;
-  t.mock.method(TelegramClient.prototype, "call", async (method, body) => {
-    calls.push({ method, body });
-    if (reject) throw new Error("Bad Request: invalid custom emoji");
-    return true;
-  });
-  const env = mainEnv(f, { INLINE_BRANDED: "true" });
-  assert.deepEqual(await webhook(env, inlineUpdate("22мд")), { ok: true });
-  assert.equal(calls[0].method, "answerInlineQuery");
-  assert.match(calls[0].body.results[0].input_message_content.message_text, /tg-emoji/u);
-  reject = true;
-  const fallback = await webhook(env, inlineUpdate("22мд"));
-  assert.equal(fallback.method, "answerInlineQuery");
-  const text = fallback.results[0].input_message_content.message_text;
-  assert.doesNotMatch(text, /tg-emoji/u);
-  assert.match(text, /^📚 <b>Расписание · 22МД<\/b>/u);
-  assert.ok(fallback.results.every(r => r.reply_markup.inline_keyboard.flat().every(b => !b.icon_custom_emoji_id)));
-  // Hints have nothing to brand and stay in the webhook response.
-  calls.length = 0;
-  assert.deepEqual((await webhook(env, inlineUpdate("999ЯЯ"))).results, []);
-  assert.equal(calls.length, 0);
+test("a partial query lists published groups and names known groups missing from the PDFs", async t => {
+  const f = await fixture(t);
+  f.sqlite.prepare("INSERT OR IGNORE INTO catalog(id,payload) VALUES('21МД','{}'),('122МД','{}'),('23ТС','{}')").run();
+  const two = await ask(f, "2");
+  assert.deepEqual(two.results.map(r => r.title.split(" · ")[0]), ["22МД", "22МО"]);
+  assert.deepEqual(two.button, { text: "21МД, 23ТС, 122МД — нет в расписании на ближайшие дни", start_parameter: "inline" });
+  assert.equal(two.cache_time, 60);
+  const only = await ask(f, "21");
+  assert.deepEqual([only.results, only.button.text], [[], "21МД нет в расписании на ближайшие дни"]);
+  const exact = await ask(f, "22мд");
+  assert.deepEqual(exact.button, { text: "Открыть расписание", start_parameter: startParameter("22МД") });
 });

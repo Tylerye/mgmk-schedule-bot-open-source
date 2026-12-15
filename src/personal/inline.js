@@ -33,6 +33,8 @@ const words = {
     absent: (group, day) => "В расписании на " + day + " нет группы " + group,
     noUpcoming: group => "Расписание " + (group ? group + " " : "") + "пока не вышло",
     notListedMany: "Этих групп нет в расписании на ближайшие дни",
+    notListedSome: names => (names.length > 3 ? names.slice(0, 3).join(", ") + " и еще " + (names.length - 3) : names.join(", "))
+      + " — нет в расписании на ближайшие дни",
     notListed: group => group + " нет в расписании на ближайшие дни",
   },
   en: {
@@ -47,6 +49,8 @@ const words = {
     absent: (group, day) => group + " isn’t in the timetable for " + day,
     noUpcoming: group => "The " + (group ? group + " " : "") + "timetable isn’t out yet",
     notListedMany: "These groups aren’t in the timetable for the next days",
+    notListedSome: names => (names.length > 3 ? names.slice(0, 3).join(", ") + " and " + (names.length - 3) + " more" : names.join(", "))
+      + " — not in the timetable for the next days",
     notListed: group => group + " isn’t in the timetable for the next days",
   },
 };
@@ -120,7 +124,7 @@ export function matchGroups(ids, query) {
   const catalog = [...ids].map(id => ({ id, label: id, displayName: displayGroup(id), sourceLabels: [] }));
   const exact = catalog.filter(group => keys.includes(keyOf(group.id))
     || (keys.includes("8СБА") && keyOf(group.id) === "8СА"));
-  if (exact.length) return exact.map(group => group.id);
+  if (exact.length) return Object.assign(exact.map(group => group.id), { exact: true });
   const found = new Map();
   for (const key of keys) for (const group of findGroups(catalog, key)) found.set(group.id, group);
   const prefix = id => keys.some(key => keyOf(id).startsWith(key)) ? 0 : 1;
@@ -182,7 +186,9 @@ export function renderInlineSchedule(schedule, { today, now = new Date(), langua
   const group = displayGroup(schedule.displayGroup ?? schedule.canonicalGroup);
   const relative = schedule.date === today ? w.today : schedule.date === addDays(today, 1) ? w.tomorrow : "";
   const date = (relative ? relative[0].toUpperCase() + relative.slice(1) + " · " : "") + personalDateLabel(schedule, user);
-  const head = heading("schedule", card.schedule + " · " + escapeHtml(group), branded) + "\n" + date;
+  // Plain emoji in the same set as the bot: a calendar for today and tomorrow.
+  const icon = schedule.date === today ? "today" : schedule.date === addDays(today, 1) ? "tomorrow" : "schedule";
+  const head = heading(icon, card.schedule + " · " + escapeHtml(group), branded) + "\n" + date;
   const lines = [];
   if (schedule.degraded) lines.push("", "<b>" + escapeHtml(user.language === "en" ? "Part of the timetable could not be read. Check the PDF" : degradedNotice) + "</b>");
   const timeline = scheduleViewTimeline(schedule);
@@ -204,7 +210,7 @@ function keyboard(id, { language, branded, bot }) {
   const w = words[lang(language)];
   const rows = [];
   if (id) rows.push([themedButton(w.open, { url: "https://t.me/" + bot + "?start=" + startParameter(id) }, "app", { branded })]);
-  rows.push([themedButton(w.other, { switch_inline_query_current_chat: "" }, "group", { branded })]);
+  rows.push([themedButton((branded ? "" : "🔍 ") + w.other, { switch_inline_query_current_chat: "" }, "group", { branded, plain: true })]);
   return { inline_keyboard: rows };
 }
 
@@ -318,9 +324,14 @@ export async function answerInline(store, { userId, query = "", language = "ru",
   const days = await publishedDays(store, cache, today, now.getTime());
   const catalog = new Set(days.flatMap(day => [...day.groups]));
   let groups = personal ? [group] : matchGroups(catalog, group);
-  // A known group can be missing from the latest PDFs: say so instead of "no such group".
-  if (!groups.length) groups = matchGroups(await knownGroups(store, cache, now.getTime()), group);
+  // Known groups missing from the latest PDFs (21МД, 22МД on 16.12) still match a
+  // partial query: the button above the results names them, the cards stay.
+  const missingIds = personal ? [] : [...await knownGroups(store, cache, now.getTime())].filter(id => !catalog.has(id));
+  const absent = personal ? [] : matchGroups(missingIds, group);
+  if (!groups.length) groups = absent;
   if (!groups.length) return hint(w.unknownTitle);
+  // An exact group name shows only that group, so partial misses are not mentioned.
+  const absentHint = absent.length && groups !== absent && !groups.exact ?w.notListedSome(absent.map(displayGroup)) : undefined;
   const single = groups.length === 1 ? groups[0] : null;
   const name = single ? displayGroup(single) : "";
 
@@ -338,7 +349,8 @@ export async function answerInline(store, { userId, query = "", language = "ru",
   }
   const results = await cards(picks);
   // The next day may be published soon: keep Telegram's cache short meanwhile.
-  return answer(results, { personal, short: !parsed.date && single && results.length < 2, group: single });
+  return answer(results, { personal, short: Boolean(absentHint) || !parsed.date && single && results.length < 2,
+    group: absentHint ? null : single, hint: absentHint });
 
   // Read only the snapshots of the chosen (group, day) pairs.
   async function cards(picks) {
