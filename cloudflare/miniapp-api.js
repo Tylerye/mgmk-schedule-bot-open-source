@@ -10,6 +10,7 @@ import { authorCopy, dispatchTeacherBatch } from "./teacher-batch.js";
 import { groupHomework, teacherHomework } from "./teacher-homework.js";
 import { applicationGeneration, applicationView, applyTeacher, teacherApplication } from "./teacher-apply.js";
 import { privacyVersion } from "../src/personal/privacy.js";
+import { reviewRequest } from "../src/personal/reviews.js";
 import { ideaRequest, ideasAllowed } from "../src/personal/ideas.js";
 
 const jsonHeaders = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
@@ -282,6 +283,11 @@ async function handle(request, env, route, mark = () => {}, context) {
     const outcome = await applyTeacher(env, id, user, await readJson(request, 1024), directory, generation);
     if (!outcome.ok) return fail(outcome.status);
     return bootstrap(1);
+  }
+  if (route === "reviews") {
+    const action = reviewRequest(await readJson(request, 4096));
+    if (!action) return fail(400);
+    return new Response((await personal("miniapp/reviews", action)).body, { headers: jsonHeaders });
   }
   if (route === "ideas") {
     // A 500-character answer fits even with four UTF-8 bytes per character.

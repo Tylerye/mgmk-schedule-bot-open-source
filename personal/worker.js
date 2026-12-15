@@ -18,6 +18,7 @@ import { albumDelay, attachmentKeyValid, homeworkAttachmentKey } from "../src/pe
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
 import { appEnabled, miniAppMenuUrl, previewAllowed } from "../src/personal/miniapp-access.js";
 import { appMedia, miniAppView } from "../src/personal/miniapp.js";
+import { reviewRequest, reviewBoard } from "../src/personal/reviews.js";
 import { directoryView, reserveDirectoryRead } from "../src/personal/miniapp-directory.js";
 import { noticeRecipients, readTeacherItems, rememberPreview } from "../src/personal/teacher-notices.js";
 import { teacherWeek } from "../src/personal/teacher-day.js";
@@ -470,6 +471,17 @@ export default {
         if (budget.mode !== "normal") return json({ ok: true, paused: true });
         const result = await maintainPersonalRecords(store, { now: now.getTime(), enabled: true, dryRun: false, ownerId: Number(env.ADMIN_USER_ID) });
         return json({ ok: true, ...result });
+      }
+      if (path === "/miniapp/reviews") {
+        const input = await readJson(request, 4096);
+        if (!appEnabled(env) || !pilotAllowed(input.userId)) return json({ ok: false }, 404);
+        const owner = String(input.userId) === String(env.ADMIN_USER_ID);
+        const result = await reviewBoard(store, input.userId, owner, reviewRequest(input), now, async () => {
+          if (paused) return false;
+          const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
+          return budget.mode !== "stopped";
+        });
+        return typeof result === "number" ? json({ ok: false }, result) : json(result);
       }
       if (path === "/miniapp/ideas") {
         const input = await readJson(request, 4096);

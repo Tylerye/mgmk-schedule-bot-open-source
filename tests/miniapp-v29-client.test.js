@@ -258,13 +258,13 @@ test("feedback and app documents have separate, ordered cards in both languages"
     const screen = new Element("article");
     profile(screen);
     const cards = byClass(screen, "card");
-    assert.deepEqual(cards.map(card => byClass(card, "row-label").length), [2, 2, 4]);
+    assert.deepEqual(cards.map(card => byClass(card, "row-label").length), [2, 3, 4]);
     assert.deepEqual(byClass(screen, "section-title").map(el => el.text), lang === "ru"
       ? ["Обратная связь", "О приложении"] : ["Feedback", "About the app"]);
     assert.deepEqual(byClass(cards[1], "row-value").map(el => el.text), lang === "ru"
       ? ["предложить или поддержать", "вопрос или ошибка"] : ["suggest or vote", "question or bug"]);
     if (lang === "ru") assert.deepEqual(byClass(screen, "row-label").map(el => el.text),
-      ["Группа", "Настройки", "Идеи для бота", "Написать автору", "Что нового", "Как пользоваться", "Политика", "Условия использования"]);
+      ["Группа", "Настройки", "Идеи для бота", "Отзывы", "Написать автору", "Что нового", "Как пользоваться", "Политика", "Условия использования"]);
   }
   state.lang = "ru";
 });
@@ -465,7 +465,7 @@ test("winter profile counts taps in lite mode without animation and leaves teach
     state.lang = lang;
     const screen = new Element("article");
     profile(screen);
-    assert.equal(byClass(screen, "row-icon").length, 8);
+    assert.equal(byClass(screen, "row-icon").length, 9);
     const [owl] = byClass(screen, "owl-tap"), [reply] = byClass(screen, "owl-reply");
     owl.click();
     assert.match(reply.lastChild.text, /2|Two/);
@@ -480,5 +480,5 @@ test("winter profile counts taps in lite mode without animation and leaves teach
   const teacher = new Element("article");
   profile(teacher);
   assert.equal(byClass(teacher, "owl-tap").length, 0);
-  assert.equal(byClass(teacher, "row-icon").length, 7);
+  assert.equal(byClass(teacher, "row-icon").length, 8);
 });

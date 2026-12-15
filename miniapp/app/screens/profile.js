@@ -6,6 +6,7 @@ import { acceptBootstrap, act, api, eraseAccount, render, requestId, say, tabSet
 import { applyScheme, FIXED_TABS, profileOwl, resetTabOrder, saveScene, saveTabOrder, saveTheme, scenePref, snow, snowPref, tabOrder, themePref, winterSeason } from "../preview.js";
 import { groupPicker } from "./find.js";
 import { AUTHOR_CONTACT, legal, legalWords } from "../legal.js";
+import { reviewsScreen } from "./reviews.js";
 import { ideasScreen } from "./ideas.js";
 import { TeacherEntry, teacherMode } from "../preview.js";
 
@@ -58,6 +59,7 @@ export function profile(parent) {
     row.classList.add("idea-entry");
     feedback.push(row);
   }
+  feedback.push(detail("star", state.lang === "en" ? "Reviews" : "Отзывы", () => push(reviewsScreen)));
   feedback.push(detail("send", w.contact, writeAuthor, w.contactHint));
   parent.append(SectionHeader(w.feedback), Card(...feedback), SectionHeader(w.about),
     Card(detail("clock", state.lang === "en" ? "What’s new" : "Что нового", () => push(releaseHistory)),

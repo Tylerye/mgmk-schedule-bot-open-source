@@ -11,8 +11,29 @@ import { personalFixture } from "./helpers/personal-fixture.js";
 const DAY = 86_400_000;
 const fixture = () => personalFixture([
   "0005_partial_queue_indexes.sql", "0006_partial_diagnostics_indexes.sql",
-  "0007_inbox_uploading_index.sql", "0008_account_privacy.sql", "0009_ideas.sql", "0010_idea_replies.sql",
+  "0007_inbox_uploading_index.sql", "0008_account_privacy.sql", "0009_ideas.sql", "0010_idea_replies.sql", "0013_reviews.sql",
 ]);
+
+test("reviews use indexed pages, roll over at Minsk midnight and are purged with the account", async t => {
+  const { store, sqlite, close } = await fixture(); t.after(close);
+  const { reviewsPage, reviewBoard, pruneReviews } = await import("../src/personal/reviews.js");
+  const now = Date.parse("2026-12-15T20:59:59Z");
+  const post = at => reviewBoard(store, 11, false, { op: "add", text: "Отличный бот" }, new Date(at), async () => true);
+  await accountPrivacy(store, 11, { now, channel: "app", accept: privacyVersion });
+  assert.equal((await post(now)).reviews.length, 1);
+  assert.equal(await post(now), 409);
+  assert.equal((await post(now + 1000)).reviews.length, 2);
+  for (const [sql, ...args] of [[reviewsPage, 11, 11], pruneReviews(now)]) {
+    const plan = sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...args).map(row => row.detail).join(" ");
+    assert.doesNotMatch(plan, /SCAN (?:reviews|r|review_votes)\b/u);
+    assert.match(plan, /SEARCH/u);
+  }
+  await store.run(...pruneReviews(now + 91 * DAY));
+  assert.equal((await store.first("SELECT rows FROM security_storage_counts WHERE name='reviews'")).rows, 1);
+  await store.run("UPDATE privacy_accounts SET deleting=1 WHERE user_id=?", 11);
+  assert.equal((await deleteAccount(store, 11, now + 2000, async () => {})).deleted, true);
+  assert.equal((await store.first("SELECT rows FROM security_storage_counts WHERE name='reviews'")).rows, 0);
+});
 
 test("Mini App opens use the Minsk day, bounded keys, and survive midnight request reordering", async () => {
   const { sqlite, store, close } = await fixture();

@@ -109,6 +109,44 @@ async function withAccountWorkers(check, preview = "owner") {
   } finally { await mf.dispose(); }
 }
 
+test("reviews require consent, keep a daily marker, hide identities and cascade on account deletion", () =>
+  withAccountWorkers(async ({ db, app, telegram, personal }) => {
+    const post = { op: "add", text: "Удобно смотреть пары" };
+    const call = (user, body) => app("reviews", body, user);
+    const ok = async (user, body) => {
+      const result = await call(user, body);
+      assert.equal(result.status, 200);
+      return result.json();
+    };
+    const first = 401, second = 402;
+    assert.equal((await call(first, post)).status, 403);
+    for (const id of [first, second, owner]) await app("consent", { version: privacyVersion }, id);
+    const meter = () => personal.fetch("http://local/test/meters").then(r => r.json());
+    const before = await meter();
+    const [review] = (await ok(first, post)).reviews;
+    const after = await meter();
+    assert.ok(review.mine);
+    const id = review.id, vote = { op: "vote", id, on: true }, remove = { op: "remove", id };
+    const voted = await ok(second, vote);
+    const end = await meter();
+    console.log("Review post and vote (reads, writes)", [after.reads-before.reads, after.writes-before.writes], [end.reads-after.reads, end.writes-after.writes]);
+    assert.deepEqual(Object.keys(voted.reviews[0]).sort(), ["day", "id", "mine", "text", "voted", "votes"]);
+    assert.equal(voted.reviews[0].mine, false);
+    assert.equal((await ok(second, vote)).reviews[0].votes, 1);
+    assert.equal((await ok(second, { ...vote, on: false })).reviews[0].votes, 0);
+    assert.equal((await call(first, vote)).status, 403);
+    assert.equal((await call(second, remove)).status, 404);
+    assert.equal((await ok(first, remove)).reviews.length, 0);
+    assert.equal((await call(first, post)).status, 409);
+    const another = (await ok(second, post)).reviews[0];
+    await ok(first, { ...vote, id: another.id });
+    await db.prepare("DELETE FROM privacy_accounts WHERE user_id=?").bind(first).run();
+    const list = (await ok(owner, { op: "list" })).reviews;
+    assert.equal(list[0].votes, 0);
+    assert.equal((await ok(owner, { ...remove, id: another.id })).reviews.length, 0);
+    assert.equal(telegram.length, 0);
+  }, "all"));
+
 test("cold search and a newcomer application still work after the shared directory read threshold", () =>
   withAccountWorkers(async ({ db, main, app, telegram }) => {
     const id = 222, lesson = await sampleSchedule("22МД", "2026-12-05");
@@ -315,7 +353,7 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(await db.prepare("SELECT value FROM settings WHERE key='appusers:2026-12-05'").first("value"), "1");
     assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key='appday:100'").first(), null);
     assert.equal((await db.prepare("SELECT group_id FROM users WHERE user_id=?").bind(old).first()).group_id, "OLD");
-    const routes = ["bootstrap", "directory", "ideas", "action", "consent", "delete", "media", "file", "file-link", "thumbs"];
+    const routes = ["bootstrap", "directory", "ideas", "reviews", "action", "consent", "delete", "media", "file", "file-link", "thumbs"];
     for (const route of routes) {
       assert.equal((await main.fetch("http://local/app/api/" + route, { method: "POST" })).status, 403, route);
     }

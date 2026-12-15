@@ -54,7 +54,7 @@ test('bounded source reads cancel stalled bodies instead of waiting indefinitely
 test('retention is opt-in, bounded and never removes receipts or uncertain work; job revisions never repeat',async()=>{
  const {personalFixture}=await import('./helpers/personal-fixture.js');
  const {maintainPersonalRecords}=await import('../src/personal/retention.js');
- const f=await personalFixture(["0008_account_privacy.sql"]);try{
+ const f=await personalFixture(["0008_account_privacy.sql","0013_reviews.sql"]);try{
   const now=Date.now();await f.store.run('INSERT INTO users(user_id) VALUES(101)');
   const user=await f.store.user(101);
   await f.store.enqueue(user,'commands','ru');
