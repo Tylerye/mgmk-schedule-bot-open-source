@@ -2,18 +2,29 @@ import { state, words, haptic } from "../model.js";
 import { button, Card, confirmAction, EmptyState, icon, LargeTitle, make, Segmented, showToast } from "../ui.js";
 import { back, closeSheet, push, Sheet, switchTab } from "../nav.js";
 import { api, say } from "../app.js";
+import { voteQueue } from "../votes.js";
 
 // The idea wall: a short public suggestion, one vote per idea, the most
 // supported on top. The list is read only when this screen opens, never with
 // the timetable, so it costs nothing to people who do not open it.
-const wall = { items: null, owner: false, min: 5, limit: 300, replyLimit: 500, loading: false, failed: false, loadedAt: 0, draft: "", sending: false, voting: new Set() };
+const wall = { items: null, owner: false, min: 5, limit: 300, replyLimit: 500, loading: false, failed: false, loadedAt: 0, draft: "", sending: false };
 let listHost = null, filter = "open";
 const length = text => Array.from(text.trim()).length;
 
+const voting = voteQueue(async (id, on) => {
+  const result = await api("ideas", { op: "vote", id, on });
+  return result.ideas.find(row => row.id === id);
+}, paintList, error => {
+  if (error?.status === 404) say(words().ideaGone);
+  else say(error?.status === 429 ? words().busy : words().failed);
+  if ([404, 409].includes(error?.status)) void load();
+});
+
 // The server answer replaces the list. After a vote the order stays as the
 // person sees it, so the idea does not jump away from under the finger.
-function take(result, keepOrder = false) {
+function take(result, before, keepOrder = false) {
   if (!result?.ok || !Array.isArray(result.ideas)) return;
+  voting.merge(result.ideas, before, wall.items);
   wall.owner = Boolean(result.owner);
   wall.min = result.min ?? wall.min; wall.limit = result.limit ?? wall.limit; wall.replyLimit = result.replyLimit ?? wall.replyLimit;
   if (keepOrder && wall.items) {
@@ -27,12 +38,14 @@ async function load() {
   if (wall.loading) return;
   wall.loading = true; wall.failed = false;
   paintList();
-  try { take(await api("ideas", { op: "list" })); }
+  const before = voting.revision();
+  try { take(await api("ideas", { op: "list" }), before); }
   catch { wall.failed = true; }
   finally { wall.loading = false; paintList(); }
 }
 async function send(body, keepOrder) {
-  take(await api("ideas", body), keepOrder);
+  const before = voting.revision();
+  take(await api("ideas", body), before, keepOrder);
 }
 
 function BackButton() {
@@ -151,7 +164,7 @@ function IdeaRow(idea) {
   vote.setAttribute("aria-pressed", String(idea.voted));
   const frozen = idea.status === "done";
   vote.setAttribute("aria-label", (frozen ? w.ideaVotes : idea.voted ? w.ideaUnvote : w.ideaVote) + " · " + idea.votes);
-  vote.disabled = frozen || wall.voting.has(idea.id);
+  vote.disabled = frozen;
   vote.append(icon("heart"), make("b", String(idea.votes)));
   side.append(vote);
   if (idea.mine || wall.owner) {
@@ -164,21 +177,10 @@ function IdeaRow(idea) {
   return row;
 }
 
-async function toggleVote(idea) {
-  if (idea.status === "done" || wall.voting.has(idea.id)) return;
-  const on = !idea.voted, step = on ? 1 : -1;
-  wall.voting.add(idea.id);
-  // The heart answers at once; a failed save puts it back.
-  idea.voted = on; idea.votes = Math.max(0, idea.votes + step);
+function toggleVote(idea) {
+  if (idea.status === "done") return;
   haptic("select");
-  paintList();
-  try { await send({ op: "vote", id: idea.id, on }, true); }
-  catch (error) {
-    idea.voted = !on; idea.votes = Math.max(0, idea.votes - step);
-    if (error?.status === 409) void load();
-    else if (error?.status === 404) { say(words().ideaGone); void load(); }
-    else say(error?.status === 429 ? words().busy : words().failed);
-  } finally { wall.voting.delete(idea.id); paintList(); }
+  voting.toggle(idea);
 }
 
 function manage(idea) {

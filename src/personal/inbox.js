@@ -194,7 +194,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       + "payload=CASE WHEN json_extract(payload,'$.homework')=1 THEN '{}' ELSE payload END "
       + "WHERE user_id=? AND status='pending' AND kind IN ('reply','callback')", now.getTime(), user.user_id];
     if (!app && !action.startsWith("hw:showmedia:")) jobs.push(supersedeNavigation);
-    if (action === "start" || (action === "app" && !miniAppUrl)) action = user.group_id ? "menu" : "language";
+    if (action === "start" || (action === "app" && !miniAppUrl)) action = user.group_id ? "menu" : user.screen === "groups" ? "groups:0" : "language";
     if ((action === "menu" || update.action === "start") && user.has_homework) jobs.push(discardHomeworkDraft(user.user_id));
     if (app && (action === "remind:on" || action === "remind:off")) {
       const state = await readHomework(store, user.user_id);
@@ -226,8 +226,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     } else if (action === "language") {
       const en = user.language === "en";
       reply(titled("language", en ? "<b>Pick a language</b>" : "<b>На каком языке будем общаться?</b>"), {
-        inline_keyboard: [[button(en ? "Русский" : "Русский ✓", "lang:ru", { branded: brandedMenu, style: "primary" }),
-          button(en ? "English ✓" : "English", "lang:en", { branded: brandedMenu, style: "primary" })],
+        inline_keyboard: [[button("Русский", "lang:ru", { branded: brandedMenu, style: "primary" }),
+          button("English", "lang:en", { branded: brandedMenu, style: "primary" })],
           ...(user.group_id ? backToMenu(user, brandedMenu).inline_keyboard : [])],
       });
     } else if (action.startsWith("lang:")) {
@@ -238,7 +238,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       if (user.group_id) initialCards = await initial(user.group_id);
       repeatedSelection = user.language === original.language;
     } else if (action.startsWith("groups:") || action.startsWith("search:")) {
-      user.screen = "groups";
+      // A typed group search alone is not an explicit language choice.
+      if (user.group_id || user.screen === "groups") user.screen = "groups";
       const catalog = await groups();
       const matches = action.startsWith("search:") ? findGroups(catalog, action.slice(7)) : catalog;
       reply(groupText(), groupPicker(matches, action.startsWith("groups:") ? Number(action.split(":")[1]) : 0));

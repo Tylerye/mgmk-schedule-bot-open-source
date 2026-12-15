@@ -85,7 +85,7 @@ test("launch starts one signed bootstrap before screens, never for policy or exp
   const script = (await readFile(new URL("start.js", app), "utf8")).replace(/^import .*$/gmu, "").replaceAll("export ", "");
   const launch = (search, initData, owner = false) => {
     const calls = [];
-    const take = runInNewContext(script + "\n({takeLaunch, launchSummary, timing})", {
+    const take = runInNewContext(script + "\n({takeLaunch, launchSummary, showLaunchSummary, timing})", {
       state: { lang: "ru" }, initData, location: { search }, URLSearchParams, performance, AbortSignal,
       async fetch(url, options) {
         calls.push([url, options.headers.authorization]);
@@ -107,7 +107,12 @@ test("launch starts one signed bootstrap before screens, never for policy or exp
   assert.equal(open.launchSummary(), "");
   const admin = launch("", fresh, true);
   await admin.take();
+  const node = {};
+  admin.showLaunchSummary(node);
+  assert.equal(node.hidden, true);
   admin.timing("render", 0);
+  assert.equal(node.hidden, false);
+  assert.equal(node.textContent, admin.launchSummary());
   assert.match(admin.launchSummary(), /SDK .*bootstrap .*кадр .*мс/u);
 });
 

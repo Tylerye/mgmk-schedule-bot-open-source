@@ -143,7 +143,7 @@ export function groupsKeyboard(groups, user, page = 0, branded, teacherApp = nul
   const rows = [];
   for (let i = 0; i < items.length; i += 2) rows.push(items.slice(i, i + 2).map(g => button(displayGroup(g.displayName), `group:${g.id}`, { branded, style: g.id === user.group_id ? "success" : undefined })));
   rows.push([...(page ? [button(t(user).back, `groups:${page - 1}`, { branded, icon: "back" })] : []), button(`${page + 1}/${pages}`, `groups:${page}`, { branded, icon: "table" }),
-    ...(page + 1 < pages ? [button(t(user).more, `groups:${page + 1}`, { branded, icon: "next" })] : [])]);
+    ...(page + 1 < pages ? [button(t(user).more, `groups:${page + 1}`, { branded, icon: "next", style: "primary" })] : [])]);
   if (!user.group_id && teacherApp) rows.unshift([themedButton(user.language === "en" ? "I'm a teacher" : "Я преподаватель",
     { web_app: { url: teacherApp + "?teacher=1" } }, "group", { branded, plain: true, style: "primary" })]);
   rows.push(...backToMenu(user, branded).inline_keyboard);

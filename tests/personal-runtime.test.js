@@ -59,6 +59,31 @@ test("staging is atomic, older generations cannot replace newer; one group's dat
   assert.equal((await f.store.schedules(b.canonicalGroup))[0].canonicalGroup, "8ТС");
 });
 
+test("a repeat start resumes group selection only after choosing a language", async t => {
+  const f = await personalFixture(); t.after(() => f.close());
+  for (let i = 1; i <= 11; i++) await f.store.run("INSERT INTO catalog(id,payload) VALUES(?,?)",
+    i + "А", JSON.stringify({ id: i + "А", displayName: i + "А" }));
+  let n = 0;
+  async function tap(raw) {
+    await enqueuePersonalUpdate(f.store, collectPersonalUpdate(raw), +now);
+    await processPersonalInbox(f.store, await f.store.first("SELECT * FROM inbox WHERE update_id=?", n), now, { brandedMenu: true });
+    const row = await f.store.first("SELECT payload FROM jobs WHERE kind='reply' AND status='pending' ORDER BY rowid DESC LIMIT 1");
+    return JSON.parse(row.payload).keyboard.inline_keyboard.flat();
+  }
+  for (const [id, lang] of [[100, "ru"], [200, "en"]]) {
+    const start = () => tap(message(id, "/start", ++n));
+    for (const keys of [await start(), await start()]) {
+      assert.deepEqual(keys.map(b => b.text), ["Русский", "English"]);
+      assert.ok(keys.every(b => b.style === "primary"));
+    }
+    await tap(callback(id, "lang:" + lang, ++n));
+    const groups = await start();
+    assert.equal(groups.find(b => b.callback_data === "personal:groups:1").style, "primary");
+    assert.equal(groups.find(b => b.callback_data === "personal:groups:0").style, undefined);
+    assert.equal((await f.store.user(id)).language, lang);
+  }
+});
+
 test("onboarding, duplicate webhook, repeat start, language/group change, support once and pause", async t => {
   const f = await personalFixture(); t.after(() => f.close());
   await installSchedules(f.store, [await sampleSchedule(), await sampleSchedule("8ТС")]);

@@ -426,7 +426,7 @@ async function refresh(quiet = false, rollover = false) {
       return;
     }
     applyBootstrap(result);
-    if (launch) requestAnimationFrame(() => timing("render", received));
+    if (!quiet) requestAnimationFrame(() => timing("render", received));
   } catch (error) {
     if (state.data !== before || state.pending || state.upload || syncing) return;
     if ([403,404].includes(error.status)) { state.data = null; discardCache(); notice = error.status === 403 ? "reopen" : "test"; }

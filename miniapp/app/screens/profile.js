@@ -1,4 +1,4 @@
-import { launchSummary } from "../start.js";
+import { showLaunchSummary } from "../start.js";
 import { hidePast, saveHidePast, state, words, motionLevel, saveMotion, haptic, webApp } from "../model.js";
 import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, confirmAction } from "../ui.js";
 import { back, push, redraw, invalidateRoot } from "../nav.js";
@@ -62,8 +62,9 @@ export function profile(parent) {
   parent.append(SectionHeader(w.feedback), Card(...feedback), SectionHeader(w.about),
     Card(...[["guide","book"], ["privacy","shield"], ["terms","doc"]].map(([kind, name]) => detail(name, legal(state.lang, kind).title,
       () => push(view => legalScreen(view, kind))))), Footnote());
-  const summary = launchSummary();
-  if (summary) parent.append(make("p", summary, "footnote"));
+  const summary = make("p", null, "footnote");
+  showLaunchSummary(summary);
+  parent.append(summary);
 }
 
 function settingRow(mark, label, open, value, title = () => label) {
