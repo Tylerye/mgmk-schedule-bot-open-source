@@ -1,4 +1,4 @@
-import { capital, format, haptic, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
+import { hidePast, capital, format, haptic, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
 import { Banner, button, EmptyState, icon, make } from "../ui.js";
 import { closeSheet, invalidateRoot, lowMotion, Sheet } from "../nav.js";
 import { subjectId, subjectLabel } from "../subjects.js";
@@ -234,7 +234,29 @@ function WeekStrip(date, select, map) {
   }
   return row;
 }
-function dayList(item, tasks, group, changed, view) {
+function foldPast(box, cursor, date) {
+  const rows = [...box.children];
+  const past = rows.filter(row => row.classList.contains("past"));
+  const count = past.filter(row => row.classList.contains("lesson")).length;
+  if (!count) return;
+  // During a break the Now card already shows its remaining time.
+  const gap = rows[rows.indexOf(past[past.length - 1]) + 1];
+  const toggle = button(null, "past-toggle", () => {
+    cursor.expanded = cursor.expanded === date ? null : date;
+    haptic("select");
+    update();
+  });
+  toggle.append(icon("clock"), make("span", words().pastLessons(count)), icon("down"));
+  function update() {
+    const open = cursor.expanded === date;
+    toggle.setAttribute("aria-expanded", String(open));
+    for (const row of past) row.hidden = !open;
+    if (gap?.classList.contains("pause")) gap.hidden = !open;
+  }
+  box.prepend(toggle);
+  update();
+}
+function dayList(item, tasks, group, changed, view, cursor) {
   const w = words(), box = make("div", null, "day-list");
   if (!item.events.length && item.notes?.length && !item.degraded) {
     box.append(NoteRow(item.notes));
@@ -266,6 +288,7 @@ function dayList(item, tasks, group, changed, view) {
     }
     previous = event;
   }
+  if (time && cursor && hidePast()) foldPast(box, cursor, item.date);
   return box;
 }
 
@@ -445,7 +468,7 @@ export function DayPager(days, cursor, { own = false, heading, view = "group", n
   const turnAt = () => Math.min(65, innerWidth * .16);
   // Today's card is part of today's page, so it slides away with it.
   function page(day, changed) {
-    const list = dayList(day, tasks, group, changed, view);
+    const list = dayList(day, tasks, group, changed, view, now ? cursor : null);
     list.dataset.date = day.date;
     const card = now && day.date === today() ? NowCard(view === "teacher" ? { ...day, events: mergeSlots(day.events) } : day, group, list, view) : null;
     if (card) list.prepend(card);
@@ -453,6 +476,8 @@ export function DayPager(days, cursor, { own = false, heading, view = "group", n
   }
   function draw() {
     const date = cursor.date ?? defaultDay(days), current = fallback(date);
+    // Keep an open day in place when its final class ends.
+    if (now && date === today() && hidePast()) cursor.date = date;
     // An empty Sunday is not a page to swipe through; it shows only when it is the open day.
     const keys = [...new Set([...map.keys(), date])]
       .filter(key => key === date || !sunday(key) || fallback(key).events.length).sort(), at = keys.indexOf(date);

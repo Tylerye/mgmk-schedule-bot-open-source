@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -7,11 +8,11 @@ test("owl snow runs independently of ambient snow, restarts once and drains belo
   const ctx = { scale() {}, clearRect() { dots.length = 0; }, beginPath() {}, moveTo() {}, fill() {},
     arc(x, y, radius) { dots.push({ x, y, radius }); } };
   const element = () => ({
-    classList: { add() {}, toggle() {}, contains: () => false }, isConnected: true, closest: () => null,
-    append() {}, setAttribute() {}, addEventListener(name, fn) { this[name] = fn; },
+    classList: { add() {}, toggle() {}, contains: () => false }, isConnected: true, closest: () => document.body,
+    children: [], append(child) { this.children.push(child); }, setAttribute() {}, addEventListener(name, fn) { this[name] = fn; },
     animate: () => ({ cancel() {} }), getContext: () => ctx, remove() { layers.delete(this); }
   });
-  const motion = { matches: false };
+  const motion = { matches: false, addEventListener(_, fn) { this.change = fn; }, removeEventListener() { this.change = null; } };
   Object.assign(globalThis, {
     innerWidth: 320, innerHeight: 680, devicePixelRatio: 3, window: {},
     document: { createElement: element, documentElement: { dataset: {} }, body: { ...element(), append: el => layers.add(el) },
@@ -22,24 +23,25 @@ test("owl snow runs independently of ambient snow, restarts once and drains belo
   const { profileOwl } = await import("../miniapp/app/winter.js");
   const owl = profileOwl(element(), "ru");
   const triple = () => { owl.click(); owl.click(); owl.click(); };
-  const step = ms => {
-    const [frame] = frames;
-    frames.delete(frame);
-    frame(performance.now() + ms);
-  };
   const counts = () => [frames.size, layers.size, listeners.size];
   triple();
+  const total = dots.length;
+  assert.ok(total >= 200 && total <= 330);
+  t.mock.timers.tick(500);
   triple();
-  assert.deepEqual(counts(), [1, 1, 1]);
-  assert.ok([...layers][0].width <= 480);
-  step(1200);
-  assert.ok(dots.length > 500);
-  step(2100);
-  assert.ok(dots.length && dots.every(dot => dot.y > 150));
-  step(4500);
+  assert.deepEqual(counts(), [0, 1, 1]);
+  const canvases = [...layers][0].children;
+  assert.equal(canvases.length, 3);
+  assert.ok(canvases.every(canvas => canvas.width <= 320 && canvas.height <= 680));
+  t.mock.timers.tick(1500);
+  assert.equal(dots.length, total * 2, "no per-frame painting");
+  assert.deepEqual(counts(), [0, 1, 1]);
+  const css = await readFile(new URL("../miniapp/app/app.css", import.meta.url), "utf8");
+  assert.match(css, /@keyframes owl-fall[^@]+-101%[^@]+,101%,0\)/u);
+  t.mock.timers.tick(400);
   assert.deepEqual(counts(), [0, 0, 0]);
   triple();
   motion.matches = true;
-  step(100);
+  motion.change();
   assert.deepEqual(counts(), [0, 0, 0]);
 });

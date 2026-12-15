@@ -1,4 +1,4 @@
-import { state, initData, webApp, words, haptic, today, untilNextMinute, lessonsOf } from "./model.js";
+import { hidePast, state, initData, webApp, words, haptic, today, untilNextMinute, lessonsOf } from "./model.js";
 import { startNav, showShell, hasOverlay, redraw, currentTab, invalidateRoot, push, setTabs, switchTab } from "./nav.js";
 import { schedule, followNewDay } from "./screens/schedule.js";
 import { study, openHomeworkDay } from "./screens/study.js";
@@ -432,7 +432,7 @@ function tick(visible = false) {
     // when it changes; rebuilding them every minute made photos blink.
     if (nextMinute !== minute) {
       if (currentTab() !== "schedule") invalidateRoot("schedule");
-      if (currentTab() === "schedule" || (paintedDate !== date && ["find","study"].includes(currentTab()))) redraw();
+      if (currentTab() === "schedule" || (paintedDate !== date && ["find","study"].includes(currentTab()))) redraw({ clock: currentTab() === "schedule" && hidePast() });
       if (paintedDate !== date) { invalidateRoot("study"); invalidateRoot("find"); paintedDate = date; }
     }
     minute = nextMinute;

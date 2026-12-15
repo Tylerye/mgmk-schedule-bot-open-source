@@ -49,12 +49,37 @@ function shown(panel, on) {
   panel.classList.toggle("off", !on);
   panel.toggleAttribute("inert", !on);
 }
-function paint(view) {
+// On a clock tick anchor the first surviving class when scrolled. At the
+// top, let the remaining rows glide into the space that has just opened.
+function rememberLessons(screen) {
+  const list = screen.querySelector(".day-list:not(.neighbor)");
+  if (!list) return;
+  const visible = ".lesson[data-lesson]:not([hidden])";
+  const old = new Map([...list.querySelectorAll(visible)].map(row => [row.dataset.lesson, row.getBoundingClientRect().top]));
+  const scroll = screen.scrollTop;
+  return () => {
+    const fresh = screen.querySelector(".day-list:not(.neighbor)");
+    if (fresh === list || fresh?.dataset.date !== list.dataset.date || !fresh.querySelector(".past-toggle")) return;
+    const rows = [...fresh.querySelectorAll(visible)];
+    if (rows.length >= old.size) return;
+    const first = rows[0], y = old.get(first?.dataset.lesson);
+    if (y == null) return;
+    if (scroll) screen.scrollTop += first.getBoundingClientRect().top - y;
+    const delta = y - first.getBoundingClientRect().top;
+    if (!lowMotion() && Math.abs(delta) > 1) {
+      for (const row of fresh.children) if (row.matches(".lesson,.pause,.soft") && !row.hidden)
+        row.animate([{ transform: "translateY(" + delta + "px)" }, { transform: "none" }], { duration: 230, easing: "ease-out" });
+    }
+  };
+}
+function paint(view, clock = false) {
   if (!view?.stale) return;
   view.stale = false;
+  const restore = clock && rememberLessons(view.el);
   const fragment = document.createDocumentFragment();
   view.draw(fragment);
   view.el.replaceChildren(fragment);
+  if (restore) restore();
 }
 function getTab(name) {
   if (!tabs.has(name)) {
@@ -77,11 +102,11 @@ export function overlay(handler) {
   overlayBack = handler;
   backButton();
 }
-export function redraw({ all = false, sheet = false } = {}) {
+export function redraw({ all = false, sheet = false, clock = false } = {}) {
   if (all || state.pending) clearForward();
   if (all) for (const {stack} of tabs.values()) for (const view of stack) view.stale = true;
   else if (top()) top().stale = true;
-  if (state.data && !drag?.moved) paint(top());
+  if (state.data && !drag?.moved) paint(top(), clock);
   if (sheet && modal) modal.paint();
 }
 function selectButton(name) {

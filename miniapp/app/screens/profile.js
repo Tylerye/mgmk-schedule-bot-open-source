@@ -1,7 +1,7 @@
 import { launchSummary } from "../start.js";
-import { state, words, motionLevel, saveMotion, haptic, webApp } from "../model.js";
+import { hidePast, saveHidePast, state, words, motionLevel, saveMotion, haptic, webApp } from "../model.js";
 import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, confirmAction } from "../ui.js";
-import { back, push, redraw } from "../nav.js";
+import { back, push, redraw, invalidateRoot } from "../nav.js";
 import { acceptBootstrap, act, api, eraseAccount, render, requestId, say, tabSet } from "../app.js";
 import { applyScheme, FIXED_TABS, profileOwl, resetTabOrder, saveScene, saveTabOrder, saveTheme, scenePref, snow, snowPref, tabOrder, themePref, winterSeason } from "../preview.js";
 import { groupPicker } from "./find.js";
@@ -47,7 +47,7 @@ export function profile(parent) {
   }
   function detail(name, ...args) {
     const row = ListRow(...args);
-    if (state.data.preview && !teacherMode()) {
+    if (state.data.preview) {
       row.prepend(icon(name, "icon row-icon"));
       if (row.classList.contains("has-value")) row.classList.add("profile-detail");
     }
@@ -67,48 +67,89 @@ export function profile(parent) {
   if (summary) parent.append(make("p", summary, "footnote"));
 }
 
+function settingRow(mark, label, open, value, title = () => label) {
+  const row = ListRow(label, () => push(view => {
+    view.append(BackButton(), LargeTitle(title()));
+    open(view);
+  }), value);
+  row.prepend(icon(mark, "icon row-icon"));
+  return row;
+}
+function settingLabel(mark, label) {
+  const title = make("p", null, "card-label setting-label");
+  title.append(icon(mark), make("span", label));
+  return title;
+}
+function toggle(mark, label, checked, change) {
+  const row = button(null, "toggle setting-toggle", () => {
+    const next = row.getAttribute("aria-checked") !== "true";
+    row.setAttribute("aria-checked", String(next));
+    haptic("select");
+    change(next);
+  });
+  row.setAttribute("role", "switch");
+  row.setAttribute("aria-checked", String(checked));
+  row.append(icon(mark), make("span", label, "row-label"), make("i", null, "switch"));
+  return row;
+}
 export function settingsScreen(parent) {
-  const w = words(), settings = state.data.settings;
+  const w = words(), settings = state.data.settings, en = state.lang === "en";
   parent.append(BackButton(), LargeTitle(w.settings));
-  // A teacher without a student account: the look, language, animations and
-  // data removal, the same as a student has.
-  if (!settings) {
-    if (!state.data.preview) return;
-    parent.append(SectionHeader(w.app), ...lookCards(), LanguageCard(state.lang, v => teacherLanguage(v)), MotionCard());
-    const erase = EraseCard();
-    if (erase) parent.append(erase);
-    return;
-  }
-  const switches = Card();
-  const options = [["sound","sound"],["changes","changes"],["autoPin","auto_pin"],["paused","paused"]];
-  if (typeof settings.remind === "boolean") options.push(["remind","remind"]);
-  for (const [name, key] of options) {
-    const row = locked(button(null, "toggle", () => {
-      // The switch moves at once; a failed save redraws it from the server state.
-      row.setAttribute("aria-checked", String(row.getAttribute("aria-checked") !== "true"));
-      haptic("select");
-      const action = key === "remind" ? (settings.remind ? "remind:off" : "remind:on") : "toggle:" + key;
-      void act({ action }, null, { background: true });
-    }));
-    row.setAttribute("role", "switch"); row.setAttribute("aria-checked", String(settings[name]));
-    row.append(make("span", w[name]), make("i", null, "switch")); switches.append(row);
-  }
-  if (typeof settings.remind === "boolean") switches.append(make("p", w.remindHint, "card-note"));
-  const modes = [["keep",w.keep],["done",w.markDoneMode],["delete",w.deleteMode]];
-  const after = Card(make("p", w.afterLesson, "card-label"),
-    Segmented(modes, settings.afterLesson, mode => act({ action: "hw:after:" + mode }, null, { background: true })));
-  parent.append(SectionHeader(w.notifications), switches, SectionHeader(w.homework), after, SectionHeader(w.app));
-  if (state.data.preview) parent.append(...lookCards());
-  parent.append(LanguageCard(settings.language, v => act({ action: "lang:" + v })), MotionCard());
+  if (!settings && !state.data.preview) return;
+  const schedule = Card(toggle("clock", en ? "Hide past classes" : "Скрывать прошедшие пары", hidePast(), value => {
+    if (!saveHidePast(value)) { redraw(); say(w.failed); return; }
+    invalidateRoot("schedule");
+  }));
+  if (settings) schedule.append(settingRow("bell", w.notifications, notificationSettings),
+    settingRow("task", w.afterLesson, homeworkSettings));
+  parent.append(SectionHeader(w.schedule), schedule);
+  const app = Card(settingRow("sun", en ? "Appearance" : "Оформление", view => {
+    view.append(...(state.data.preview ? lookCards() : [MotionCard()]));
+  }));
+  if (state.data.preview) app.append(settingRow("tabs", en ? "Bottom tabs" : "Вкладки снизу", view => view.append(TabsCard())));
+  app.append(settingRow("globe", w.language, view => {
+    const current = state.data.settings;
+    view.append(LanguageCard(current?.language ?? state.lang, v => current ? act({ action: "lang:" + v }) : teacherLanguage(v)));
+  }, state.lang === "en" ? "English" : "Русский", () => words().language));
+  parent.append(SectionHeader(w.app), app);
   const erase = EraseCard();
   if (erase) parent.append(erase);
 }
+function notificationSettings(parent) {
+  const w = words(), settings = state.data.settings;
+  const switches = Card();
+  const options = [["paused","paused","send"],["sound","sound","sound"],["changes","changes","bell"],["autoPin","auto_pin","tack"]];
+  if (typeof settings.remind === "boolean") options.push(["remind","remind","clock"]);
+  for (const [name, key, mark] of options) {
+    switches.append(locked(toggle(mark, w[name], key === "paused" ? !settings.paused : settings[name], next => {
+      const action = key === "remind" ? (next ? "remind:on" : "remind:off") : "toggle:" + key;
+      void act({ action }, null, { background: true });
+    })));
+  }
+  if (typeof settings.remind === "boolean") switches.append(make("p", w.remindHint, "card-note"));
+  parent.append(switches);
+}
+function homeworkSettings(parent) {
+  const w = words(), settings = state.data.settings;
+  const modes = [["keep",w.keep],["done",w.markDoneMode],["delete",w.deleteMode]];
+  const choices = Card();
+  for (const [mode, label] of modes) {
+    const row = locked(button(null, "list-row", () => {
+      if (mode !== settings.afterLesson) void act({ action: "hw:after:" + mode });
+    }));
+    row.setAttribute("aria-pressed", String(mode === settings.afterLesson));
+    row.append(icon({ keep: "task", done: "check", delete: "trash" }[mode], "icon row-icon"), make("span", label, "row-label"));
+    if (mode === settings.afterLesson) row.append(icon("check", "icon row-icon"));
+    choices.append(row);
+  }
+  parent.append(choices);
+}
 function LanguageCard(current, choose) {
-  return Card(make("p", words().language, "card-label"), Segmented([["ru","Русский"],["en","English"]], current, choose));
+  return Card(Segmented([["ru","Русский"],["en","English"]], current, choose));
 }
 function MotionCard() {
   const w = words();
-  return Card(make("p", w.motion, "card-label"),
+  return Card(settingLabel("star", w.motion),
     Segmented([["off",w.motionOff],["on",w.motionOn],["rich",w.motionRich]], motionLevel(), value => { saveMotion(value); if (state.data.preview) snow(winterSeason()); haptic("select"); }),
     make("p", w.motionHint, "card-note"));
 }
@@ -118,6 +159,7 @@ function EraseCard() {
   const erase = locked(ListRow(copy.remove, async () => {
     if (await confirmAction(copy.confirm, copy.remove)) await eraseAccount();
   }));
+  erase.prepend(icon("trash", "icon row-icon"));
   erase.classList.add("delete-data-row");
   return Card(erase);
 }
@@ -125,7 +167,7 @@ function EraseCard() {
 async function teacherLanguage(value) {
   if (value === state.lang) return;
   try { acceptBootstrap(await api("action", { action: "lang:" + value, requestId: requestId() })); haptic("select"); }
-  catch { say(words().failed); }
+  catch { redraw(); say(words().failed); }
 }
 
 // Preview: the bottom bar of this device. Drag a row by its handle to change
@@ -134,7 +176,7 @@ function TabsCard() {
   const en = state.lang === "en", teacher = teacherMode(), kind = teacher ? "teacher" : "student", all = tabSet(teacher);
   const label = name => ({ schedule: teacher ? (en ? "Classes" : "Пары") : words().schedule, groups: en ? "Groups" : "Группы",
     study: words().study, find: words().find, ideas: en ? "Ideas" : "Идеи", profile: words().profile })[name];
-  const card = Card(make("p", en ? "Bottom tabs" : "Вкладки снизу", "card-label"));
+  const card = Card();
   const bar = make("div", null, "tab-preview"), list = make("div", null, "tab-editor");
   let { order, hidden } = tabOrder(kind, all);
   const save = () => { saveTabOrder(kind, order, hidden); render(); draw(); };
@@ -167,7 +209,7 @@ function TabsCard() {
       toggle.setAttribute("aria-label", label(name));
       toggle.disabled = fixed;
       toggle.append(make("i", null, "switch"));
-      row.append(handle, icon("tab-" + name), make("span", label(name), "tab-name"), fixed ? make("small", en ? "always" : "всегда") : "", toggle);
+      row.append(handle, icon("tab-" + name), make("span", label(name), "tab-name"), fixed ? make("small", en ? "always" : "всегда") : toggle);
       dragRow(row, handle, i);
       return row;
     }));
@@ -234,21 +276,20 @@ function HomeScreenRow() {
 // Preview: theme and snow live on this device only, no server request.
 function lookCards() {
   const en = state.lang === "en";
-  const theme = Card(make("p", en ? "Theme" : "Тема", "card-label"),
-    Segmented([["tg", en ? "Like Telegram" : "Как в Telegram"],["light", en ? "Light" : "Светлая"],["dark", en ? "Dark" : "Темная"]], themePref(),
+  const theme = Card(settingLabel("sun", en ? "Theme" : "Тема"),
+    Segmented([["tg", en ? "Like Telegram" : "Из Telegram"],["light", en ? "Light" : "Светлая"],["dark", en ? "Dark" : "Темная"]], themePref(),
       value => { saveTheme(value); applyScheme(); snow(winterSeason()); haptic("select"); }),
-    make("p", en ? "Only on this device" : "Только на этом устройстве. На компьютере можно выбрать другую", "card-note"));
-  const cards = [theme];
-  cards.push(TabsCard());
+    make("p", en ? "Only on this device" : "Только на этом устройстве", "card-note"));
+  const cards = [theme, MotionCard()];
   if (!winterSeason()) return cards;
-  const flakes = Card(make("p", en ? "Snow" : "Снег", "card-label"),
+  const flakes = Card(settingLabel("snow", en ? "Snow" : "Снег"),
     Segmented([["0", en ? "Off" : "Выкл"],["1", en ? "A little" : "Мало"],["2", en ? "Medium" : "Средне"],["3", en ? "A lot" : "Много"]], String(snowPref()),
       value => { try { localStorage.setItem("mgmk.snow", value); } catch { /* Optional. */ } snow(true); haptic("select"); }),
-    make("p", en ? "Winter look until mid-February" : "Зимнее оформление — до середины февраля", "card-note"));
-  const scene = Card(make("p", en ? "Picture in the Now card" : "Картинка в карточке «Сейчас»", "card-label"),
-    Segmented([["auto", en ? "Changes" : "Меняется"],["owl", en ? "Owl" : "Сова"],["house", en ? "College" : "Колледж"],["tree", en ? "Tree" : "Ёлка"]], scenePref(),
+    make("p", en ? "Winter look until mid-February" : "До середины февраля", "card-note"));
+  const scene = Card(settingLabel("picture", en ? "Now illustration" : "Рисунок в «Сейчас»"),
+    Segmented([["auto", en ? "Changes" : "Меняется"],["owl", en ? "Owl" : "Сова"],["house", en ? "College" : "Колледж"],["tree", en ? "Tree" : "Елка"]], scenePref(),
       value => { saveScene(value); haptic("select"); redraw({ all: true }); }),
-    make("p", en ? "“Changes” shows the next one on every launch" : "«Меняется» — новая при каждом входе", "card-note"));
+    make("p", en ? "“Changes” shows the next one on every launch" : "«Меняется» — новый при каждом входе", "card-note"));
   return [...cards, flakes, scene];
 }
 function withMention(parent, text) {
@@ -270,7 +311,7 @@ function legalScreen(parent, kind) {
   renderLegal(parent, kind);
 }
 
-const legalIcons = { privacy: ["data", "globe", "trash"], terms: ["doc"], guide: ["clock", "task", "search", "gear"] };
+const legalIcons = { privacy: ["data", "globe", "trash"], terms: ["book", "bulb"], guide: ["clock", "task", "search", "gear"] };
 export function renderLegal(parent, kind) {
   const text = legal(state.lang, kind), mark = make("div", null, "legal-mark");
   mark.append(icon(kind === "privacy" ? "shield" : kind === "guide" ? "star" : "doc"));

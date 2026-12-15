@@ -392,7 +392,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     if (syncMenu) {
       const markers = JSON.parse(user.command_markers);
       for (const [index, code] of PRIVATE_COMMAND_LANGUAGES.entries()) {
-        const version = privateCommandsVersion(code || user.language, Boolean(miniAppUrl));
+        const version = privateCommandsVersion(code || user.language, Boolean(miniAppUrl), String(user.user_id) === String(ownerId));
         if (markers[commandKeys[index]] === version) continue;
         const command = job(user, "commands", code, { priority: 5, payload: { version } });
         command[0] = command[0].replace("VALUES(?,?,?,?,?,?,?,?)", "SELECT * FROM (VALUES(?,?,?,?,?,?,?,?)) "

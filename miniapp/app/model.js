@@ -113,10 +113,11 @@ const languages = {
     sound: "Со звуком",
     changes: "Сообщать об изменениях",
     autoPin: "Закреплять расписание",
-    paused: "Пауза рассылки",
-    afterLesson: "ДЗ после урока",
-    keep: "Оставлять",
-    markDoneMode: "Отмечать",
+    pastLessons: n => ruCount(n, "Прошла ", "Прошло ", "Прошло ") + n + ruCount(n, " пара", " пары", " пар"),
+    paused: "Присылать расписание",
+    afterLesson: "ДЗ после пары",
+    keep: "Оставлять как есть",
+    markDoneMode: "Отмечать выполненным",
     deleteMode: "Удалять",
     choose: "Выбери группу",
     gym: "Спортзал",
@@ -165,10 +166,10 @@ const languages = {
     lunchNow: "Сейчас обед",
     upNext: time => "Дальше · " + time,
     motion: "Анимации",
-    motionOff: "Выкл",
+    motionOff: "Минимум",
     motionOn: "Обычные",
     motionRich: "Плавные",
-    motionHint: "На слабом телефоне лучше выключить",
+    motionHint: "Для слабых телефонов выбери минимум",
     removeAttachment: "Удалить вложение",
     sending: "Отправляем…",
     photoOf: (i, n) => i + " из " + n,
@@ -180,11 +181,11 @@ const languages = {
     feedback: "Обратная связь",
     contactHint: "вопрос или ошибка",
     ideas: "Идеи для бота",
-    ideasHint: "предложить или проголосовать",
-    ideasLead: "Предложи, что улучшить, или поддержи чужую идею. Популярные беру в работу",
+    ideasHint: "предложить или поддержать",
+    ideasLead: "Предложить идею",
     ideaPlaceholder: "Например: показывать, в каком корпусе кабинет",
-    ideaPublic: "Имя не показывается",
-    ideaSend: "Предложить",
+    ideaPublic: "Публикуется без имени",
+    ideaSend: "Опубликовать",
     ideaSent: "Идея опубликована",
     ideaLimit: "На сегодня идей хватит. Завтра можно еще",
     ideaShort: n => "Напиши хотя бы " + n + " символов",
@@ -204,7 +205,7 @@ const languages = {
     ideaRemove: "Удалить идею",
     ideaRemoveSure: "Удалить твою идею?",
     ideaManage: "Действия с идеей",
-    ideaStatus: { open: "Предложенные", planned: "В разработке", done: "Выполнено", hidden: "Скрыть" },
+    ideaStatus: { open: "Новые", planned: "В работе", done: "Готово", hidden: "Скрыть" },
     ideaGone: "Этой идеи уже нет",
     ideasFailed: "Не получилось загрузить идеи",
     ideasRetry: "Повторить",
@@ -299,7 +300,8 @@ const languages = {
     sound: "With sound",
     changes: "Notify about changes",
     autoPin: "Pin the timetable",
-    paused: "Pause delivery",
+    pastLessons: n => n + (n === 1 ? " past class" : " past classes"),
+    paused: "Send timetable updates",
     afterLesson: "Homework after class",
     keep: "Keep",
     markDoneMode: "Mark done",
@@ -367,7 +369,7 @@ const languages = {
     contactHint: "question or bug",
     ideas: "Ideas for the bot",
     ideasHint: "suggest or vote",
-    ideasLead: "Suggest an improvement or back someone else’s idea. I work on the popular ones",
+    ideasLead: "Suggest an idea",
     ideaPlaceholder: "For example: show which building a room is in",
     ideaPublic: "Your name is not shown",
     ideaSend: "Suggest",
@@ -390,7 +392,7 @@ const languages = {
     ideaRemove: "Delete idea",
     ideaRemoveSure: "Delete your idea?",
     ideaManage: "Idea actions",
-    ideaStatus: { open: "Proposed", planned: "In development", done: "Completed", hidden: "Hide" },
+    ideaStatus: { open: "New", planned: "In progress", done: "Done", hidden: "Hide" },
     ideaGone: "This idea is gone",
     ideasFailed: "Couldn’t load ideas",
     ideasRetry: "Try again",
@@ -400,6 +402,13 @@ const languages = {
     ideasNoticeGo: "Open",
   },
 };
+
+export function hidePast() {
+  try { return localStorage.getItem("mgmk.hidePast") === "1"; } catch { return false; }
+}
+export function saveHidePast(value) {
+  try { localStorage.setItem("mgmk.hidePast", value ? "1" : "0"); return true; } catch { return false; }
+}
 
 export const state = { data: null, pending: null, upload: null, flash: "", lang: webApp?.initDataUnsafe?.user?.language_code?.startsWith("en") ? "en" : "ru" };
 export const words = () => languages[state.lang];

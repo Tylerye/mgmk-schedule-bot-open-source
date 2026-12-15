@@ -99,7 +99,7 @@ export function TeacherEntry() {
     const text = make("div");
     text.append(make("b", en() ? "Request under review" : "Заявка на проверке"),
       make("p", item.label + (item.curator ? (en() ? " · curator " : " · куратор ") + item.curator : "")),
-      make("p", en() ? "The bot will write once the owner confirms" : "Как только владелец подтвердит, бот пришлет сообщение"));
+      make("p", en() ? "The bot will send the decision in Telegram" : "Бот сообщит о решении в Telegram"));
     box.append(owl(64, true), text);
     return box;
   }

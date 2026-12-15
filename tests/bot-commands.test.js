@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { configureGroupCommands, GROUP_COMMANDS } from "../src/bot-commands.js";
+import { configureGroupCommands, GROUP_COMMANDS, privateCommands, privateCommandsVersion } from "../src/bot-commands.js";
+
+test("only the owner's private menu gets a new revision and staff commands", () => {
+  for (const language of ["ru", "en"]) {
+    assert.equal(privateCommandsVersion(language, true), language + ":1:d");
+    assert.notEqual(privateCommandsVersion(language, true, true), language + ":1:d");
+    assert.deepEqual(privateCommands(language, true).map(c => c.command), ["start", "app", "delete"]);
+    assert.deepEqual(privateCommands(language, true, true).map(c => c.command), ["start", "app", "applications", "status", "delete"]);
+  }
+});
 
 test("command menus are scoped to the group and owner and verified in default and Russian languages", async () => {
   const calls = [];

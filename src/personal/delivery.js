@@ -7,6 +7,7 @@ import { buildScheduleWidget } from "./widget.js";
 import { lessonDetailsChanges } from "./lesson-summary.js";
 import { escapeHtml } from "../schedule/format.js";
 import { ownerAlertDailyLimit } from "./parser-alert.js";
+import { pinMorning } from "./ingest.js";
 import { addDays, dateInTimezone } from "../dates.js";
 import { backgroundPolicy } from '../background-policy.js';
 import { matchesCardScreen, readScreenState, screenHash as hashScreen, richScreen } from './screen-state.js';
@@ -305,7 +306,7 @@ function ownsStudentPin(user, cards) {
   return user.group_id && user.group_id !== teacherGroup && Number.isSafeInteger(user.pin_message_id)
     && user.pin_message_id > 0 && cards.some(c => c.date === user.pin_date && c.parts[0]?.id === user.pin_message_id);
 }
-const pinMorning = day => Date.parse(day + "T06:30:00+03:00");
+
 
 async function expiredPin(store, user, cards, now) {
   if (!ownsStudentPin(user, cards)) return false;
@@ -321,18 +322,22 @@ async function expiredPin(store, user, cards, now) {
   return !day?.lessons?.length && !day?.statuses?.length && !day?.degraded;
 }
 
-function nextDue(user, schedules, cards, now) {
+async function nextDue(store, user, schedules, cards, now) {
   const deadlines = schedules.filter(s => cards.some(c => c.date === s.date))
     .map(s => nextRenderAt(s, now, { mode: cards.find(c => c.date === s.date).mode ?? "compact" }));
   if (user.auto_pin && !user.paused) {
     deadlines.push(nextPersonalPinAt(pinCards(cards), currentPin(user), now));
     if (ownsStudentPin(user, cards)) {
-      // Missing groups receive no fanout. Reuse the indexed clock, once a day
-      // at most, until another PDF arrives or the pin rotates.
+      // Keep ordinary edits on their fast path. Once they run out, only
+      // schedule a morning for an already activated newer publication.
       const today = dateInTimezone(now, "Europe/Minsk");
-      const first = pinMorning(addDays(user.pin_date, 1));
-      const morning = pinMorning(today);
-      deadlines.push(Math.max(first, morning > +now ? morning : pinMorning(addDays(today, 1))));
+      const before = +now < pinMorning(today);
+      const earliest = pinMorning(before ? today : addDays(today, 1));
+      if (!deadlines.some(n => n != null && n <= earliest)) {
+        const row = await store.first("SELECT date FROM active_versions WHERE date>? AND date>=? ORDER BY date LIMIT 1",
+          user.pin_date, before ? user.pin_date : addDays(today, 1));
+        if (row) deadlines.push(Math.max(earliest, pinMorning(row.date)));
+      }
     }
   }
   const values = deadlines.filter(n => n !== null);
@@ -458,10 +463,10 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     } else if (job.kind === "commands") {
       if (!PRIVATE_COMMAND_LANGUAGES.includes(job.date)) { await finishJob(store, job, "cancelled"); return; }
       const language = job.date || user.language;
-      const version = privateCommandsVersion(language, Boolean(miniAppUrl));
+      const version = privateCommandsVersion(language, Boolean(miniAppUrl), String(id) === String(ownerId));
       const key = `commands-v2:${id}:${job.date}`;
       if (await store.setting(key) === version) { await complete([doneJob(job)]); return; }
-      const commands = privateCommands(language, Boolean(miniAppUrl));
+      const commands = privateCommands(language, Boolean(miniAppUrl), String(id) === String(ownerId));
       const result = await op("", "setMyCommands", { scope: { type: "chat", chat_id: id }, language_code: job.date, commands });
       if (await applyOutcome(store, job, result)) {
         await complete([["INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value", key, JSON.stringify(version)],
@@ -578,7 +583,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
           { chat_id: id, message_id: messageId }, +now, { clock, once: true });
         if (result.done || result.uncertain || result.failed) {
           const schedules = await store.schedulesForDates(user.group_id, cards.map(c => c.date));
-          const next = nextDue({ ...user, pin_message_id: null, pin_date: null }, schedules, decoded, now);
+          const next = await nextDue(store, { ...user, pin_message_id: null, pin_date: null }, schedules, decoded, now);
           if (result.done) await complete([doneJob(job)], ["UPDATE users SET pin_message_id=NULL,pin_date=NULL,next_due=? WHERE user_id=?", next, id]);
           else await complete([finishJobStatement(job, result.uncertain ? "uncertain" : "failed")],
             ["UPDATE users SET next_due=? WHERE user_id=?", next, id]);
@@ -619,7 +624,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         if (samePin) { await finishJob(store, job); return; }
         const schedules = teacher ? decoded.map(c => c.schedule).filter(Boolean)
           : await store.schedulesForDates(user.group_id, cards.map(c => c.date));
-        const next = nextDue({ ...user, pin_message_id: desired.messageId, pin_date: desired.date }, schedules, decoded, now);
+        const next = await nextDue(store, { ...user, pin_message_id: desired.messageId, pin_date: desired.date }, schedules, decoded, now);
         // Persist the new pin and its deadline in one row update. Leave the
         // indexed deadline out of the statement when it is already current.
         const pin = user.next_due === next
@@ -749,7 +754,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         cards.push({ ...card, date: job.date, parts, schedule });
         statements.push(...await pinStatement(store, user, cards, now, payload.manual === true, payload.publication));
         schedules.push(schedule);
-        const next = nextDue(user, schedules, cards, now);
+        const next = await nextDue(store, user, schedules, cards, now);
         if (user.next_due !== next) return complete([...statements, doneJob(job)], dueStatement(user, next));
       }
       statements.push(doneJob(job));
@@ -854,7 +859,7 @@ async function enqueueDueLocked(store, fresh, date, brandedMenu, direct) {
     }
   }
   statements.push(...await pinStatement(store, fresh, cards, date));
-  const next = nextDue(fresh, schedules, cards, date);
+  const next = await nextDue(store, fresh, schedules, cards, date);
   if (candidate && statements.length === 1 && fresh.last_api_at <= now - actionInterval
     && await editDueCard(store, fresh, candidate, next, date, direct)) return { handled: true };
   if (fresh.next_due !== next) statements.push(dueStatement(fresh, next));

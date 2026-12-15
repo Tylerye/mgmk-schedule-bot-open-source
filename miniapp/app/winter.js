@@ -116,70 +116,45 @@ export function owl(size = 72, wait = false) {
   return box;
 }
 
-// Positions come from elapsed time, so a slow frame never releases a clump of flakes.
+// Paint once, then let the compositor move three depths of snow.
 let stopShower;
 function shower(tap) {
   stopShower?.();
-  const layer = document.createElement("canvas");
-  const ctx = layer.getContext("2d");
-  if (!ctx) return;
+  const layer = document.createElement("div");
   layer.className = "owl-shower";
   layer.setAttribute("aria-hidden", "true");
-  const w = innerWidth, h = innerHeight;
-  const scale = modestDevice ? 1 : Math.min(devicePixelRatio || 1, 1.5);
-  layer.width = w * scale;
-  layer.height = h * scale;
-  ctx.scale(scale, scale);
-  ctx.fillStyle = document.documentElement.dataset.scheme === "light" ? "#a5c5e5" : "#fff8ef";
-
-  const count = Math.min(modestDevice ? 900 : 1800, Math.ceil(w * h / 145));
-  // Batch paths by opacity to keep the canvas work bounded on slower devices.
-  const groups = Array.from({ length: 10 }, () => []);
-  for (let i = 0; i < count; i++) {
-    const depth = Math.random(), radius = (1.2 + 6.5 * depth ** 2) * (modestDevice ? 1.23 : 1);
-    const opacity = Math.floor(6 * Math.random() + 4 * depth);
-    groups[opacity].push({
-      x: Math.random() * w, born: 1.35 * i / count, radius,
-      speed: h * (.35 + .52 * depth + Math.random() * .15),
-      sway: 6 + Math.random() * 22, phase: Math.random() * Math.PI * 2, rate: 1.5 + Math.random() * 2.5
-    });
-  }
-  const start = performance.now(), reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  let frame;
-  function stop() {
-    cancelAnimationFrame(frame);
-    document.removeEventListener("visibilitychange", stop);
-    layer.remove();
-    layer.width = 0;
-    stopShower = null;
-  }
-  function draw(now) {
-    if (reduced.matches || document.body.classList.contains("lite") || !tap.isConnected || tap.closest("[inert]")) return stop();
-    const elapsed = (now - start) / 1000;
-    ctx.clearRect(0, 0, w, h);
-    let remaining = false;
-    for (let i = 0; i < groups.length; i++) {
-      ctx.globalAlpha = .33 + i * .073;
+  const w = innerWidth, h = innerHeight, scale = Math.min(1, 540 / w, 960 / h);
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const count = modestDevice ? 80 : 110;
+  for (let depth = 0; depth < 3; depth++) {
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.scale(scale, scale);
+    ctx.fillStyle = document.documentElement.dataset.scheme === "light" ? "#a5c5e5" : "#fff8ef";
+    for (let n = 0; n < count; n++) {
+      const radius = (2 + 9 * Math.random() ** 2 + depth * 1.6) * (modestDevice ? 1.16 : 1);
+      ctx.globalAlpha = .4 + Math.random() * .58;
       ctx.beginPath();
-      for (const f of groups[i]) {
-        const age = elapsed - f.born;
-        if (age < 0) { remaining = true; break; }
-        const y = age * f.speed - f.radius;
-        if (y - f.radius > h) continue;
-        remaining = true;
-        const x = f.x + f.sway * Math.sin(f.phase + age * f.rate);
-        ctx.moveTo(x + f.radius, y);
-        ctx.arc(x, y, f.radius, 0, Math.PI * 2);
-      }
+      ctx.arc(Math.random() * w, Math.random() * h, radius, 0, Math.PI * 2);
       ctx.fill();
     }
-    if (remaining) frame = requestAnimationFrame(draw);
-    else stop();
+    layer.append(canvas);
   }
-  document.body.append(layer);
+  tap.closest(".tab-panel").append(layer);
+  const timer = setTimeout(stop, 1900);
+  function stop() {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", stop);
+    reduced.removeEventListener?.("change", stop);
+    layer.remove();
+    stopShower = null;
+  }
   document.addEventListener("visibilitychange", stop);
+  reduced.addEventListener?.("change", stop);
   stopShower = stop;
-  frame = requestAnimationFrame(draw);
 }
 
 export function profileOwl(title, lang) {

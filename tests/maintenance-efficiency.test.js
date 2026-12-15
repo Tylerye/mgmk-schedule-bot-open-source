@@ -57,7 +57,7 @@ test('old private menus upgrade on activity and /app follows the configured audi
     await processPersonalInbox(store, await store.first("SELECT * FROM inbox WHERE update_id=?", updateId), now,
       { syncCommands: true, ownerId: env.ADMIN_USER_ID, miniAppUrl });
     for (let step = 0; step < 4; step++)
-      await deliverUser(store, client, id, { now: new Date(now.getTime() + step * 2000), miniAppUrl });
+      await deliverUser(store, client, id, { now: new Date(now.getTime() + step * 2000), miniAppUrl, ownerId: env.ADMIN_USER_ID });
     return calls.splice(0);
   };
   for (const [id, hasApp, first, second] of [[100, true, "07:00", "07:01"], [200, false, "07:02", "07:03"]]) {
@@ -66,13 +66,15 @@ test('old private menus upgrade on activity and /app follows the configured audi
     assert.equal(reply.body.reply_markup.inline_keyboard.flat().some(button => button.web_app?.url === url), hasApp);
     assert.deepEqual(menus.map(call => call.body.language_code), ["", "en", "ru"]);
     assert.ok(menus.every(call => call.method === "setMyCommands" && call.body.scope.chat_id === id));
-    assert.deepEqual(menus[0].body.commands.map(command => command.command), hasApp ? ["start", "app", "delete"] : ["start", "delete"]);
+    assert.deepEqual(menus[0].body.commands.map(command => command.command), id === 100 ? ["start", "app", "applications", "status", "delete"] : ["start", "delete"]);
     assert.equal((await run(id, second)).length, 1, "already applied scopes need no job");
   }
   env.PERSONAL_MINIAPP = "all";
   const [reply, ...menus] = await run(200, "07:04");
   assert.equal(reply.body.reply_markup.inline_keyboard[0][0].web_app.url, url);
   assert.equal(menus.length, 3);
+  assert.ok(menus.every(m => m.body.scope.type === "chat" && m.body.scope.chat_id === 200));
+  assert.deepEqual(menus[0].body.commands.map(c => c.command), ["start", "app", "delete"]);
   assert.equal((await store.first("SELECT COUNT(*) n FROM operations WHERE method='setMyCommands'")).n, 0);
 });
 test('standalone repeated screens skip edits while cards remain outside the screen cache',async t=>{

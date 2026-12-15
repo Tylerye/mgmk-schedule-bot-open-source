@@ -15,15 +15,17 @@ const ru = {
   confirm: "Удалить профиль, настройки и ДЗ? Бот перестанет присылать сообщения",
   deleting: "Удаляем данные. Если это займет больше минуты, попробуй снова чуть позже",
   deleted: "Твои данные удалены. Сообщения и файлы в чате можно удалить в Telegram",
-  privacy: { title: "Политика", updated: "Редакция от 13 декабря 2026", sections: [
+  privacy: { title: "Политика", updated: "Редакция от 15 декабря 2026", sections: [
     ["Что хранится", [
       "Telegram ID, группа, язык и настройки — для расписания и уведомлений",
       "Текст ДЗ и ссылки на вложения — файлы хранит Telegram",
       "Твоя оценка, если ты ее поставишь",
       "Отметки об отправке — чтобы бот не присылал одно и то же дважды",
       "Дата последнего входа в приложение — для общего счетчика, сколько человек открывало его за день",
-      "Идеи — текст видят все пользователи приложения, автор скрыт. ID автора нужен для лимита публикаций, уведомлений об ответах и статусе идеи и удаления идей вместе с аккаунтом",
-      "В кабинете преподавателя — привязка к Telegram, в общих списках — имена участников",
+      "Идеи и голоса — в приложении видны текст, число голосов и ответ разработчика. Имя автора не показывается",
+      "Telegram ID автора и голосующих — для ограничения публикаций, учета голосов, уведомлений об ответах и смене статуса, удаления идей и голосов вместе с профилем",
+      "Заявка преподавателя — имя и ник в Telegram, выбранная фамилия в расписании, кураторская группа и решение по заявке. Владелец проверяет заявку, бот сообщает о решении в Telegram",
+      "Кабинет преподавателя — привязка расписания к Telegram ID. В общих списках видны имена участников",
     ]],
     ["Где и сколько", [
       "Telegram, Cloudflare и GitHub работают за пределами Беларуси",
@@ -32,7 +34,7 @@ const ru = {
       "Часть служебных записей чистится через 7–30 дней",
       "Профиль хранится, пока ты пользуешься ботом",
       "Если автообновления на паузе, профиль может удалиться после 180 дней без входа",
-      "На телефоне остаются настройки, последнее расписание и открытые фото",
+      "На устройстве — последнее расписание, открытые фото, оформление, порядок вкладок и настройка скрытия прошедших пар",
     ]],
     ["Удаление и связь", [
       "Открой настройки в профиле и нажми «Удалить мои данные» или отправь боту /delete",
@@ -46,7 +48,7 @@ const ru = {
       "Листай дни — проведи пальцем по расписанию влево или вправо",
       "Неделя — проведи по полоске дней, чтобы сменить неделю",
       "Сейчас — карточка сверху показывает, сколько осталось до конца пары или до начала",
-      "Домашка — нажми «Домашка» под парой, чтобы открыть или записать ДЗ",
+      "Домашка — открой задание под парой или добавь его во вкладке «Учеба»",
     ]],
     ["Учеба", [
       "Выполнено — нажми на кружок у задания",
@@ -60,16 +62,24 @@ const ru = {
       "Избранное — нажми звезду в углу, и группа или преподаватель будут первыми",
     ]],
     ["Профиль", [
-      "Настройки — уведомления, закреп и анимации",
+      "Настройки — выбери уведомления, закреп, оформление и вкладки",
+      "Прошедшие пары — включи скрытие в настройках. Нажми на строку над парами, чтобы снова увидеть их и открыть ДЗ",
+      "Идеи для бота — предложи свою или нажми на сердце. Через меню с тремя точками можно удалить свою идею",
+      "Кабинет преподавателя — выбери себя в расписании и отправь заявку. Решение придет в Telegram",
       "Удалить данные — в настройках или командой /delete в чате",
     ]],
   ] },
-  terms: { title: "Условия использования", updated: "Редакция от 6 декабря 2026", sections: [
-    [null, [
+  terms: { title: "Условия использования", updated: "Редакция от 15 декабря 2026", sections: [
+    ["Расписание и ДЗ", [
       "Бот и приложение бесплатны",
       "Поддержать автора можно по желанию",
       "Если пару перенесли или отменили, уточни у куратора",
       "Если в ДЗ что-то не то — напиши мне, уберу",
+    ]],
+    ["Идеи и кабинет преподавателя", [
+      "Идеи видны другим пользователям. Не публикуй личные данные",
+      "Свою идею можно удалить. Разработчик может ответить, изменить статус, скрыть или удалить идею",
+      "Заявка в кабинет преподавателя — выбирай только свое имя в расписании",
     ]],
   ] },
 };
@@ -88,15 +98,17 @@ const en = {
   confirm: "Delete your profile, settings and homework? Messages from the bot will stop",
   deleting: "We’re deleting your data. If it takes more than a minute, try again shortly",
   deleted: "Your data was deleted. You can delete messages and files from the chat in Telegram",
-  privacy: { title: "Privacy policy", updated: "Version of 13 December 2026", sections: [
+  privacy: { title: "Privacy policy", updated: "Version of 15 December 2026", sections: [
     ["What’s stored", [
       "Telegram ID, group, language and settings for your timetable and alerts",
       "Homework text and attachment links — Telegram keeps the files",
       "Your rating if you leave one",
       "Delivery records so the bot doesn’t send the same message twice",
       "The date you last opened the app — for a total count of how many people opened it that day",
-      "Ideas — everyone using the app can read the text. The author is hidden. We keep the author’s ID to enforce the posting limit, notify them of replies and status changes, and delete their ideas with their account",
-      "Telegram links for teacher accounts and names in group lists",
+      "Ideas and votes — the app shows the text, vote count and developer reply without the author’s name",
+      "Telegram IDs of authors and voters — to limit posts, count votes, notify authors of replies and status changes, and delete ideas and votes with the profile",
+      "Teacher requests — Telegram name and username, selected timetable name, tutor group and decision. The owner reviews the request and the bot sends the decision in Telegram",
+      "Teacher account — a timetable linked to a Telegram ID. Shared lists show participant names",
     ]],
     ["Where and for how long", [
       "Telegram, Cloudflare and GitHub operate outside Belarus",
@@ -105,7 +117,7 @@ const en = {
       "Some service records are cleared after 7–30 days",
       "Your profile stays saved while you use the bot",
       "If updates are paused, your profile may be deleted after 180 days without use",
-      "Your phone keeps settings, the last timetable and photos you opened",
+      "On this device — the last timetable, opened photos, appearance, tab order and the option to hide past classes",
     ]],
     ["Deletion and contact", [
       "Open settings in your profile and tap Delete my data, or send /delete to the bot",
@@ -119,7 +131,7 @@ const en = {
       "Change the day — swipe the timetable left or right",
       "Change the week — swipe the strip of days",
       "Now — the top card shows how long until the class ends or starts",
-      "Homework — tap Homework under a class to open or add it",
+      "Homework — open a task under a class or add one in Study",
     ]],
     ["Study", [
       "Done — tap the circle next to a task",
@@ -133,16 +145,24 @@ const en = {
       "Favorites — tap the star in the corner to keep a group or teacher on top",
     ]],
     ["Profile", [
-      "Settings — notifications, pinning and animations",
+      "Settings — choose alerts, pinning, appearance and tabs",
+      "Past classes — hide them in Settings. Tap the row above your classes to see them and open homework again",
+      "Ideas — post a suggestion or tap the heart. Use the three dots to delete your idea",
+      "Teacher account — select your name on the timetable and apply. The decision arrives in Telegram",
       "Delete your data — in Settings or with /delete in the chat",
     ]],
   ] },
-  terms: { title: "Terms of use", updated: "Version of 6 December 2026", sections: [
-    [null, [
+  terms: { title: "Terms of use", updated: "Version of 15 December 2026", sections: [
+    ["Timetable and homework", [
       "The bot and app are free",
       "You can support the author if you want to",
       "If a class moves or is cancelled, check with your tutor",
       "If something's wrong with a homework item, message me and I'll remove it",
+    ]],
+    ["Ideas and teacher accounts", [
+      "Other users can read ideas. Keep personal information out of posts",
+      "You can delete your idea. The developer can reply, change its status, hide or delete it",
+      "Teacher requests — select only your own name on the timetable",
     ]],
   ] },
 };

@@ -462,7 +462,7 @@ for (const rejected of [true, false]) test("application receipts distinguish rej
   assert.equal(saved.decisionResult, code);
 });
 
-test("owner can reopen hidden requests and reject only the displayed version, without notifying the applicant", async t => {
+test("owner can reopen hidden requests and reject only the displayed version, notifying the applicant once", async t => {
   const { env, sql, post } = setup(t);
   const calls = [];
   t.mock.method(TelegramClient.prototype, "call", async (method, body) => calls.push({ method, ...body }));
@@ -491,7 +491,10 @@ test("owner can reopen hidden requests and reject only the displayed version, wi
   const results = await Promise.all([reject, reject].map(code => decideTeacher(env, decision(code))));
   assert.equal(results.filter(r => r.text === "В заявке отказано").length, 1);
   assert.match((await decideTeacher(env, decision(buttons[0].callback_data))).text, /изменилась/u);
-  assert.ok(calls.every(call => call.method === "editMessageText" && call.chat_id === 1));
+  const sent = calls.filter(c => c.method === "sendMessage");
+  assert.deepEqual(sent.map(c => c.chat_id), [5]);
+  assert.match(sent[0].text, /Заявку не подтвердили.*\n.*href="https:\/\/t\.me\//u);
+  assert.equal((await teacherApplication(env.DB, 5)).rejectionResult, "sent");
   const item = await teacherApplication(env.DB, 5);
   assert.equal(item.status, "rejected");
   assert.ok(Date.parse(item.rejectedAt));
@@ -502,6 +505,19 @@ test("owner can reopen hidden requests and reject only the displayed version, wi
   assert.equal(await teacherApplication(env.DB, 5), null);
   assert.equal((await applyTeacher(env, 5, {}, { key: "test0", retryVersion: applicationVersion(item) },
     async () => directoryItems)).status, 409);
+});
+
+test("a lost rejection receipt never triggers a second notification", async t => {
+  const { env } = setup(t);
+  const calls = [];
+  t.mock.method(TelegramClient.prototype, "call", async (method, body) => {
+    if (method === "sendMessage") { calls.push(body.chat_id); throw Error("timeout"); }
+  });
+  const tap = decision("tapply:reject:5:" + applicationVersion(await teacherApplication(env.DB, 5)));
+  await decideTeacher(env, tap);
+  await decideTeacher(env, tap);
+  assert.equal((await teacherApplication(env.DB, 5)).rejectionResult, "unknown");
+  assert.deepEqual(calls, [5]);
 });
 
 test("resubmission requires the rejection version and respects the owner notification window", async t => {

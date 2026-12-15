@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { pendingPublications, claimPublication, ownsPublication } from '../src/personal/night-publication.js';
-import { beginDataset, stageSchedules, finishDataset, fanoutBatch } from '../src/personal/ingest.js';
+import { beginDataset, stageSchedules, finishDataset, fanoutBatch, wakeMissingPins } from '../src/personal/ingest.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -697,15 +697,20 @@ async function lastPin(t) {
 test("a missing group wakes without fanout, waits across midnight and removes only its own pin once", async t => {
   const f = await lastPin(t);
   const morning = local("06:30", "2026-11-14");
-  assert.equal((await f.store.user(100)).next_due, +morning);
+  assert.equal((await f.store.user(100)).next_due, null);
+  const changes = () => f.sqlite.prepare("SELECT total_changes() n").get().n;
+  const before = changes();
   await enqueueDue(f.store, +morning);
-  await drain(f, morning);
-  assert.equal((await f.store.user(100)).pin_message_id, 98);
+  assert.equal(changes(), before);
   const next = local("06:30", "2026-11-15");
+  const id = "e".repeat(64), date = "2026-11-15";
+  const [sql,...args] = wakeMissingPins({ id, date });
+  const plan = f.sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...args);
+  assert.ok(plan.every(row => !/SCAN /.test(row.detail)), JSON.stringify(plan));
+  await installSchedules(f.store, [await sampleSchedule("8ТС", date)], { id });
   assert.equal((await f.store.user(100)).next_due, +next);
-  await installSchedules(f.store, [await sampleSchedule("8ТС", "2026-11-14")], { id: "e".repeat(64) });
-  await f.store.enqueue(await f.store.user(100), "pin", "", { due: +local("00:00", "2026-11-15") });
-  await drain(f, local("00:00", "2026-11-15"));
+  await f.store.enqueue(await f.store.user(100), "pin", "", { due: +local("00:00", date) });
+  await drain(f, local("00:00", date));
   assert.deepEqual(f.calls, []);
   await enqueueDue(f.store, +next);
   await drain(f, next);
@@ -713,6 +718,19 @@ test("a missing group wakes without fanout, waits across midnight and removes on
   assert.deepEqual([user.pin_message_id, user.pin_date, user.next_due], [null, null, null]);
   assert.deepEqual(f.calls, [{ method: "unpinChatMessage", body: { chat_id: 100, message_id: 98 } }]);
   assert.equal((await f.store.card(user, f.tomorrow.date)).parts[0].id, 98);
+});
+
+test("activation leaves dormant older pins, existing earlier deadlines and reuploads alone", async t => {
+  const f = await lastPin(t);
+  const date = "2026-11-15", morning = +local("06:30", date);
+  await f.store.run("UPDATE users SET next_due=? WHERE user_id=100", morning - 1);
+  await installSchedules(f.store, [await sampleSchedule("8ТС", date)], { id: "e".repeat(64) });
+  assert.equal((await f.store.user(100)).next_due, morning - 1);
+  await f.store.run("UPDATE users SET next_due=NULL WHERE user_id=100");
+  await installSchedules(f.store, [await sampleSchedule("8ТС", date)], { id: "f".repeat(64), generation: 2 });
+  assert.equal((await f.store.user(100)).next_due, null);
+  await installSchedules(f.store, [await sampleSchedule("8ТС", "2026-11-16")], { id: "d".repeat(64) });
+  assert.equal((await f.store.user(100)).next_due, null);
 });
 
 for (const scenario of ["foreign", "practice", "uncertain", "empty", "replacement", "disabled"]) {

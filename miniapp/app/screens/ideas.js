@@ -44,7 +44,7 @@ function BackButton() {
 export function ideasScreen(parent, root = false) {
   const w = words();
   listHost = make("div", null, "idea-wall");
-  parent.append(...(root ? [] : [BackButton()]), LargeTitle(w.ideas, null, w.ideasLead), Composer(), listHost);
+  parent.append(...(root ? [] : [BackButton()]), LargeTitle(w.ideas), Composer(), listHost);
   paintList();
   // The screen is also redrawn when a short note appears; that must not refetch.
   if (!wall.loading && Date.now() - wall.loadedAt > 30000) void load();
@@ -52,6 +52,14 @@ export function ideasScreen(parent, root = false) {
 
 function Composer() {
   const w = words(), card = Card(), field = make("textarea");
+  const host = make("div", null, "idea-editor");
+  const open = button(null, "primary idea-start", () => {
+    field.value = wall.draft;
+    update();
+    host.replaceChildren(card);
+    field.focus();
+  });
+  open.append(icon("plus"), make("span", w.ideasLead));
   card.classList.add("idea-compose");
   field.maxLength = wall.limit;
   field.rows = 3;
@@ -62,16 +70,23 @@ function Composer() {
   const update = () => {
     wall.draft = field.value;
     count.textContent = length(field.value) + "/" + wall.limit;
+    field.disabled = wall.sending;
     submit.disabled = wall.sending || length(field.value) < wall.min;
   };
   field.oninput = update;
   update();
   const foot = make("div", null, "idea-foot");
   foot.append(make("p", w.ideaPublic, "idea-note"), count);
-  card.append(field, foot, submit);
-  return card;
+  const cancel = button(null, "icon-button", () => host.replaceChildren(open));
+  cancel.setAttribute("aria-label", w.back);
+  cancel.append(icon("close"));
+  foot.append(cancel);
+  card.append(foot, field, submit);
+  host.append(wall.draft ? card : open);
+  return host;
   async function post() {
     const text = field.value.trim();
+    if (wall.sending) return;
     if (length(text) < wall.min) { say(w.ideaShort(wall.min)); return; }
     wall.sending = true; update();
     try {
@@ -79,12 +94,14 @@ function Composer() {
       filter = "open";
       wall.draft = ""; field.value = "";
       haptic("success");
+      host.replaceChildren(open);
       showToast(w.ideaSent);
     } catch (error) {
+      wall.sending = false;
       say(error?.status === 429 ? w.ideaLimit : error?.status === 400 ? w.ideaShort(wall.min) : w.failed);
     } finally {
       wall.sending = false;
-      if (field.isConnected) update();
+      update();
       paintList();
     }
   }
@@ -104,11 +121,11 @@ function paintList() {
   const tabs = groups.map(([status, items]) => [status, w.ideaStatus[status], items.length]);
   const [, visible] = groups.find(([status]) => status === filter);
   box.append(Segmented(tabs, filter, value => { filter = value; paintList(); }),
-    visible.length ? Card(...visible.map(IdeaRow)) : EmptyState(w.ideaEmpty[filter]));
+    ...(visible.length ? visible.map(IdeaRow) : [EmptyState(w.ideaEmpty[filter])]));
 }
 
 function IdeaRow(idea) {
-  const w = words(), row = make("div", null, "idea" + (idea.status === "done" ? " done" : ""));
+  const w = words(), row = make("article", null, "card idea" + (idea.status === "done" ? " done" : ""));
   const body = make("div", null, "idea-body");
   body.append(make("p", idea.text, "idea-text"));
   // The tab already says planned or done; only "yours" stays a tag.
@@ -121,7 +138,7 @@ function IdeaRow(idea) {
   if (idea.reply) {
     const reply = make("div", null, "idea-reply");
     reply.append(make("small", w.ideaReplyLabel), make("p", idea.reply));
-    body.append(reply);
+    row.append(reply);
   }
   const side = make("div", null, "idea-side");
   const vote = button(null, "idea-vote" + (idea.voted ? " on" : ""), () => toggleVote(idea));
@@ -137,7 +154,7 @@ function IdeaRow(idea) {
     more.append(icon("more"));
     side.append(more);
   }
-  row.append(body, side);
+  row.prepend(body, side);
   return row;
 }
 

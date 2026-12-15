@@ -94,6 +94,23 @@ export async function activeSourceStatus(store, sourceId, date = null) {
   return { enabled: true, known, activeGeneration: active?.generation ?? null };
 }
 
+export const pinMorning = day => Date.parse(day + "T06:30:00+03:00");
+
+// A missing group gets no ordinary delivery. Wake only subscribers pinned to
+// the preceding publication, never an old backlog or an earlier live deadline.
+export function wakeMissingPins(dataset) {
+  const due = pinMorning(dataset.date);
+  return ["UPDATE users INDEXED BY users_due SET next_due=? WHERE paused=0 AND blocked=0 "
+    + "AND (next_due IS NULL OR next_due>?) AND group_id IS NOT NULL AND pin_message_id>0 "
+    + "AND pin_date=(SELECT date FROM active_versions WHERE date<? ORDER BY date DESC LIMIT 1) "
+    + "AND NOT EXISTS(SELECT 1 FROM active_versions WHERE date=?) "
+    + "AND NOT EXISTS(SELECT 1 FROM settings WHERE key='auto-pin:'||users.user_id AND value='false') "
+    + "AND NOT EXISTS(SELECT 1 FROM snapshots WHERE dataset_id=? AND group_id=users.group_id) "
+    + "AND EXISTS(SELECT 1 FROM cards c WHERE c.user_id=users.user_id AND c.group_id=users.group_id "
+    + "AND c.date=users.pin_date AND json_extract(c.parts,'$[0].id')=users.pin_message_id)",
+    due, due, dataset.date, dataset.date, dataset.id];
+}
+
 export async function finishDataset(store, id, now = Date.now(), resume = false) {
   const dataset = await store.first("SELECT * FROM datasets WHERE id=?", id);
   if (!dataset) throw new Error("Unknown dataset");
@@ -116,8 +133,14 @@ export async function finishDataset(store, id, now = Date.now(), resume = false)
       + "AND (old.group_id IS NULL OR pending.group_id IS NOT NULL) "
       + "AND EXISTS(SELECT 1 FROM users u WHERE u.group_id=s.group_id AND u.paused=0 AND u.blocked=0 AND u.user_id>COALESCE(pending.cursor,0))",
       dataset.date, id, dataset.generation],
+    ...(dataset.source_id ? [missingFanoutStatement(dataset, now)] : []),
+    wakeMissingPins(dataset),
+  ];
+  const activation = statements.length;
+  statements.push(
     ["INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,?,?) ON CONFLICT(date) DO UPDATE SET dataset_id=excluded.dataset_id,generation=excluded.generation "
       + "WHERE active_versions.generation<excluded.generation", dataset.date, id, dataset.generation],
+    ...(resume ? [nightMarker(dataset, now)] : []),
     ...(dataset.source_id ? [["INSERT INTO settings(key,value) SELECT ?,? "
       + "WHERE EXISTS(SELECT 1 FROM active_versions WHERE date=? AND dataset_id=?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
       `source:${dataset.source_id}`, JSON.stringify({ fingerprint: dataset.fingerprint, date: dataset.date, generation: dataset.generation }), dataset.date, id]] : []),
@@ -126,15 +149,13 @@ export async function finishDataset(store, id, now = Date.now(), resume = false)
       + "AND COALESCE(json_extract(value,'$.generation'),0)<=? "
       + "AND EXISTS(SELECT 1 FROM active_versions WHERE date=? AND dataset_id=?)",
       dataset.date, dataset.generation, dataset.date, id],
-  ];
+  );
   const index = dailyTeacherIndex(id, rows);
   if (new TextEncoder().encode(index).length < 1500000)
     statements.push(["INSERT INTO settings(key,value) SELECT ?,? WHERE EXISTS(SELECT 1 FROM active_versions WHERE date=? AND dataset_id=?) "
       + "ON CONFLICT(key) DO UPDATE SET value=excluded.value", "teacher-index:" + dataset.date, index, dataset.date, id]);
-  if (dataset.source_id) statements.splice(3, 0, missingFanoutStatement(dataset, now));
-  if (resume) statements.splice(dataset.source_id ? 5 : 4, 0, nightMarker(dataset, now));
   const results = await store.batch(statements);
-  return Number(results[dataset.source_id ? 4 : 3]?.meta?.changes) > 0;
+  return Number(results[activation]?.meta?.changes) > 0;
 }
 
 export async function fanoutBatch(store, now = Date.now()) {

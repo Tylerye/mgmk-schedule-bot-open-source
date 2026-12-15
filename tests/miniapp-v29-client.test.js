@@ -19,6 +19,7 @@ class Element {
     child.parent = this.parent;
     this.parent.children[this.parent.children.indexOf(this)] = child;
   }
+  focus() {}
   setAttribute(name, value) { this[name === "class" ? "className" : name] = value; }
   addEventListener(name, callback) { this[name] = callback; }
   querySelector(selector) {
@@ -195,6 +196,38 @@ test("Now treats the information hour as its own event and names the break befor
   assert.match(card().text, /Дальше · 11:40Биология/u);
 });
 
+test("past classes collapse only today at the precise end, and reopen with their homework", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-07T06:44:59Z") });
+  t.after(() => localStorage.removeItem("mgmk.hidePast"));
+  const date = "2026-12-07", cursor = { date };
+  const events = [lesson(1, "09:00", "09:45"), lesson(2, "09:55", "10:40", "Алгебра")];
+  const draw = () => DayPager([day(cursor.date, events)], cursor, { own: true });
+  state.data = { group: { id: "8СА" }, homework: [{ id: 1, subject: "Физика", date, text: "№1" }] };
+  localStorage.setItem("mgmk.hidePast", "1");
+  assert.equal(byClass(draw(), "past-toggle").length, 0);
+  t.mock.timers.setTime(Date.parse("2026-12-07T06:45:00Z"));
+  localStorage.removeItem("mgmk.hidePast");
+  assert.equal(byClass(draw(), "past-toggle").length, 0);
+  localStorage.setItem("mgmk.hidePast", "1");
+  const list = draw(), [toggle] = byClass(list, "past-toggle");
+  assert.equal(toggle.text, "Прошла 1 пара");
+  assert.equal(byClass(list, "lesson")[0].hidden, true);
+  assert.ok(!byClass(list, "lesson")[1].hidden);
+  assert.equal(byClass(list, "pause")[0].hidden, true);
+  toggle.click();
+  assert.equal(byClass(list, "pause")[0].hidden, false);
+  assert.equal(byClass(list, "lesson")[0].hidden, false);
+  assert.equal(byClass(list, "hw-link").length, 1);
+  assert.equal(byClass(draw(), "past-toggle")[0]["aria-expanded"], "true");
+  toggle.click();
+  t.mock.timers.setTime(Date.parse("2026-12-07T06:55:00Z"));
+  assert.equal(byClass(draw(), "pause")[0].hidden, true);
+  for (const d of ["2026-12-06", "2026-12-08"]) {
+    cursor.date = d;
+    assert.equal(byClass(draw(), "past-toggle").length, 0);
+  }
+});
+
 test("a lesson mark from the PDF shows next to the subject", () => {
   const date = "2026-12-10";
   const view = DayPager([day(date, [{ ...lesson(1, "08:15", "09:00"), notes: ["ЛР"] }])], { date }, {});
@@ -229,7 +262,7 @@ test("feedback and app documents have separate, ordered cards in both languages"
     assert.deepEqual(byClass(screen, "section-title").map(el => el.text), lang === "ru"
       ? ["Обратная связь", "О приложении"] : ["Feedback", "About the app"]);
     assert.deepEqual(byClass(cards[1], "row-value").map(el => el.text), lang === "ru"
-      ? ["предложить или проголосовать", "вопрос или ошибка"] : ["suggest or vote", "question or bug"]);
+      ? ["предложить или поддержать", "вопрос или ошибка"] : ["suggest or vote", "question or bug"]);
     if (lang === "ru") assert.deepEqual(byClass(screen, "row-label").map(el => el.text),
       ["Группа", "Настройки", "Идеи для бота", "Написать автору", "Как пользоваться", "Политика", "Условия использования"]);
   }
@@ -261,7 +294,7 @@ test("idea filters count zeroes, remember selection locally and follow new and m
   }
   await render("ru");
   assert.equal(selected(), 0);
-  assert.deepEqual(tabs().map(el => el.children[0].text), ["Предложенные", "В разработке", "Выполнено"]);
+  assert.deepEqual(tabs().map(el => el.children[0].text), ["Новые", "В работе", "Готово"]);
   assert.deepEqual(counts(), ["0", "0", "0"]);
   assert.equal(nodes("idea-summary").length, 0);
   for (const [lang, labels] of [
@@ -282,7 +315,10 @@ test("idea filters count zeroes, remember selection locally and follow new and m
   assert.deepEqual(counts(), ["0", "1", "2"]);
   assert.deepEqual(nodes("idea-vote").map(el => el.disabled), [true, true]);
   assert.equal(nodes("idea-more").length, 2);
+  assert.equal(nodes("idea-compose").length, 0);
+  nodes("idea-start")[0].click();
   const [field] = screen.findAll(el => el.tagName === "textarea");
+  assert.equal(nodes("idea-compose").length, 1);
   field.value = "New idea";
   field.oninput();
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -290,9 +326,12 @@ test("idea filters count zeroes, remember selection locally and follow new and m
   assert.equal(selected(), 0);
   assert.deepEqual(counts(), ["1", "1", "2"]);
   assert.equal(nodes("idea-text")[0].text, "New idea");
+  nodes("idea-start")[0].click();
+  assert.equal(field.disabled, false);
+  assert.equal(field.value, "");
   globalThis.testSheet = new Element("div");
   nodes("idea-more")[0].click();
-  await byClass(globalThis.testSheet, "option").find(el => el.text === "В разработке").click();
+  await byClass(globalThis.testSheet, "option").find(el => el.text === "В работе").click();
   assert.equal(selected(), 1);
   assert.deepEqual(counts(), ["0", "2", "2"]);
   assert.deepEqual(nodes("idea-text").map(el => el.text), ["Idea 2", "New idea"]);
@@ -439,5 +478,5 @@ test("winter profile counts taps in lite mode without animation and leaves teach
   const teacher = new Element("article");
   profile(teacher);
   assert.equal(byClass(teacher, "owl-tap").length, 0);
-  assert.equal(byClass(teacher, "row-icon").length, 1);
+  assert.equal(byClass(teacher, "row-icon").length, 6);
 });

@@ -31,6 +31,12 @@ export const button = (text, className, action) => {
 
 // Line icons on a 24px grid. Static markup only, never user text.
 const paths = {
+  picture: '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m4 18 5-4 3 2 5-6 4 5"/>',
+  bell: '<path d="M5 10a7 7 0 0 1 14 0c0 3 1 5 2 6H3c1-1 2-3 2-6M10 20q2 2 4 0"/>',
+  tabs: '<rect x="3" y="4" width="18" height="16" rx="4"/><path d="M3 13h18M9 13v7M15 13v7"/>',
+  sound: '<path d="M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 6q6 6 0 12"/>',
+  tack: '<path d="m14 3 7 7-3 1-4 4v5L4 10h5l4-4zM9 15l-6 6"/>',
+  snow: '<path d="M12 2v20M3 7l18 10M3 17 21 7M9 4l3 3 3-3M9 20l3-3 3 3"/>',
   send: '<path d="M3 10.5 21 3l-6.5 18-3.6-7.9L3 10.5Zm7.9 2.6L21 3"/>',
   book: '<path d="M12 6Q8 3.5 3 5v14q5-1.5 9 1 4-2.5 9-1V5q-5-1.5-9 1v14"/>',
   chevron: '<path d="m9 6 6 6-6 6"/>',

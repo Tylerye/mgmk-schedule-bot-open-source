@@ -1,3 +1,4 @@
+import { AUTHOR_CONTACT } from "../miniapp/app/legal.js";
 import { TelegramClient } from "../src/telegram.js";
 import { escapeHtml } from "../src/teachers.js";
 import { themedButton, themeIcon } from "../src/chat-theme.js";
@@ -208,11 +209,20 @@ export async function decideTeacher(env, tap) {
   if (match[1] === "no") return item.status === "pending" ? show(ownerMessage(env, item)) : stale();
   if (match[1] === "reject") {
     if (item.status !== "pending") return stale();
-    const saved = await env.DB.prepare("UPDATE teacher_settings SET value=json_set(value,'$.status','rejected','$.rejectedAt',?) "
+    const saved = await env.DB.prepare("UPDATE teacher_settings SET value=json_set(value,'$.status','rejected','$.rejectedAt',?,'$.rejectionResult','unknown') "
       + "WHERE key=? AND json_extract(value,'$.status')='pending' AND json_extract(value,'$.nonce') IS ? "
       + "AND json_extract(value,'$.at') IS ? AND json_extract(value,'$.key')=? AND json_extract(value,'$.curator') IS ?")
       .bind(new Date().toISOString(), rowKey(id), item.nonce ?? null, item.at ?? null, item.key, item.curator ?? null).run();
     if (!saved.meta.changes) return stale();
+    // Only the winner of the conditional update may send. A lost response
+    // stays unknown even if the owner taps again or Telegram replays the update.
+    const notification = await notifyTelegram(telegram, "sendMessage", { chat_id: id, parse_mode: "HTML",
+      text: '<b>Заявку не подтвердили</b>\nЕсли есть вопросы, <a href="https://t.me/' + AUTHOR_CONTACT + '">напишите автору</a>' });
+    await recordResult(env.DB, id, item, "rejectionResult", notification);
+    if (notification !== "sent") {
+      await close("rejected");
+      return answer("Отказ сохранен. Доставка уведомления не подтверждена");
+    }
     return answer(await close("rejected") === "sent" ? "В заявке отказано" : "Отказ сохранен, сообщение не обновилось");
   }
   if (item.status === "pending") {
