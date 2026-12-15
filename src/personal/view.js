@@ -157,7 +157,7 @@ export function choosePersonalPin(cards, current, now = new Date(), verify = fal
   const eligible = cards.filter(c => c.hasContent && c.messageId && c.date >= today).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
   const todayCard = eligible.find(c => c.date === today);
   const future = eligible.find(c => c.date > today);
-  const scheduled = time >= (eligible[0]?.teacher ? "16:00" : "16:30") ? future ?? (!current?.messageId ? todayCard : undefined)
+  const scheduled = time >= (eligible[0]?.teacher ? "16:00" : "16:30") ? future ?? todayCard
     : todayCard ?? (!current?.messageId ? future : undefined);
   if (scheduled && (!current?.date || scheduled.date >= current.date)) {
     return verify || scheduled.messageId !== current?.messageId ? scheduled : null;

@@ -683,3 +683,82 @@ test("night delivery lease is bounded to one activation, handles cooldown and re
   assert.equal(sends.length,1);
   for (const table of ["inbox","jobs"]) assert.ok(!sqlite.prepare("PRAGMA index_list("+table+")").all().some(r=>r.name===table+"_retention"));
 });
+
+async function lastPin(t) {
+  const f = await fixture(t);
+  await f.store.run("UPDATE users SET pin_message_id=98,pin_date=?,next_due=? WHERE user_id=100",
+    f.tomorrow.date, +local("22:00", f.tomorrow.date));
+  await enqueueDue(f.store, +local("22:00", f.tomorrow.date));
+  await drain(f, local("22:00", f.tomorrow.date));
+  f.calls.length = 0;
+  return f;
+}
+
+test("a missing group wakes without fanout, waits across midnight and removes only its own pin once", async t => {
+  const f = await lastPin(t);
+  const morning = local("06:30", "2026-11-14");
+  assert.equal((await f.store.user(100)).next_due, +morning);
+  await enqueueDue(f.store, +morning);
+  await drain(f, morning);
+  assert.equal((await f.store.user(100)).pin_message_id, 98);
+  const next = local("06:30", "2026-11-15");
+  assert.equal((await f.store.user(100)).next_due, +next);
+  await installSchedules(f.store, [await sampleSchedule("8ТС", "2026-11-14")], { id: "e".repeat(64) });
+  await f.store.enqueue(await f.store.user(100), "pin", "", { due: +local("00:00", "2026-11-15") });
+  await drain(f, local("00:00", "2026-11-15"));
+  assert.deepEqual(f.calls, []);
+  await enqueueDue(f.store, +next);
+  await drain(f, next);
+  const user = await f.store.user(100);
+  assert.deepEqual([user.pin_message_id, user.pin_date, user.next_due], [null, null, null]);
+  assert.deepEqual(f.calls, [{ method: "unpinChatMessage", body: { chat_id: 100, message_id: 98 } }]);
+  assert.equal((await f.store.card(user, f.tomorrow.date)).parts[0].id, 98);
+});
+
+for (const scenario of ["foreign", "practice", "uncertain", "empty", "replacement", "disabled"]) {
+  test("stale pin rechecks the active timetable and receipt: " + scenario, async t => {
+    const f = await lastPin(t);
+    const morning = local("06:30", "2026-11-14");
+    const day = await sampleSchedule("8Са", "2026-11-14");
+    await installSchedules(f.store, [await sampleSchedule("8ТС", day.date)], { id: "e".repeat(64) });
+    await enqueueDue(f.store, +morning);
+    if (scenario === "foreign") await f.store.run("UPDATE users SET pin_message_id=111 WHERE user_id=100");
+    if (scenario === "disabled") await f.store.setSetting("auto-pin:100", false);
+    if (scenario === "practice" || scenario === "empty" || scenario === "replacement") {
+      const current = scenario === "replacement" ? day : { ...day, lessons: [], timeline: [],
+        statuses: scenario === "practice" ? [{ text: "ПРАКТИКА" }] : [] };
+      await installSchedules(f.store, [current], { id: "f".repeat(64), generation: 2 });
+    }
+    if (scenario === "uncertain") {
+      f.client.call = async method => { f.calls.push(method); throw new Error("timeout"); };
+    }
+    await drain(f, morning);
+    if (scenario === "uncertain") {
+      assert.equal((await f.store.first("SELECT status FROM jobs WHERE kind='pin'")).status, "uncertain");
+      await f.store.enqueue(await f.store.user(100), "pin", "", { due: +morning + 5000 });
+      await drain(f, new Date(+morning + 5000));
+      assert.deepEqual(f.calls, ["unpinChatMessage"]);
+    } else assert.deepEqual(f.calls.map(c => c.method), scenario === "empty" ? ["unpinChatMessage"] : []);
+    assert.equal((await f.store.user(100)).pin_message_id, scenario === "empty" ? null : scenario === "foreign" ? 111 : 98);
+  });
+}
+
+test("/start wakes a legacy dormant pin without refreshing historical messages", async t => {
+  const f = await lastPin(t);
+  const now = local("11:00", "2026-11-14");
+  await installSchedules(f.store, [await sampleSchedule("8ТС", "2026-11-14")], { id: "e".repeat(64) });
+  await f.store.run("UPDATE users SET next_due=NULL WHERE user_id=100");
+  await f.store.run("UPDATE cards SET parts=json_set(parts,'$[0].hash','old')");
+  await enqueuePersonalUpdate(f.store, { update_id: 1, userId: 100, action: "start" });
+  await processPersonalInbox(f.store, await f.store.first("SELECT * FROM inbox WHERE update_id=1"), now);
+  assert.equal((await f.store.user(100)).next_due, +now);
+  await enqueueDue(f.store, +now);
+  assert.equal(await f.store.first("SELECT 1 FROM jobs WHERE kind='card' AND status='pending'"), null);
+  await drain(f, now);
+  assert.deepEqual(f.calls.filter(c => c.method === "unpinChatMessage").map(c => c.body.message_id), [98]);
+});
+
+test("late arrival of today's card can displace an older pin after the cutoff", () => {
+  const today = { date: "2026-11-12", messageId: 2, hasContent: true };
+  assert.equal(choosePersonalPin([today], { date: "2026-11-11", messageId: 1 }, local("18:00")), today);
+});

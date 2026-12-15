@@ -284,6 +284,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       }
       if (key === "paused") {
         user.epoch++; user.next_due = null;
+        if (!user.paused && user.group_id && user.auto_pin && user.pin_message_id) user.next_due = now.getTime();
         if (!user.paused && user.group_id) for (const s of await initial(user.group_id)) jobs.push(job(user, "card", s.date, { priority: 0, payload: { manual: true } }));
       }
       await settings();
@@ -403,6 +404,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     const starting = update.action === "start" && user.group_id;
     if (starting) {
       initialCards = await initial(user.group_id);
+      if (user.auto_pin && !user.paused && user.pin_message_id && user.next_due == null)
+        user.next_due = now.getTime();
       if (user.auto_pin && !user.paused && user.pin_message_id && initialCards.some(s => s.date === user.pin_date))
         jobs.push(job(user, "pin", "", { priority: 1, payload: { manual: true, verify: true } }));
     }

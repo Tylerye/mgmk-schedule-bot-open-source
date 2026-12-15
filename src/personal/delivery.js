@@ -69,7 +69,7 @@ async function claimTelegramSlot(store, user, interval, now, clock, deadline = I
 // Every send has a durable intent. If a process stops between intent and
 // receipt, the attempt remains uncertain and is never resent automatically.
 export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), {
-  queuedEdit = false, checkCardTheme = false, clock, deferEditStamp, preclaimed, inline = false,
+  queuedEdit = false, checkCardTheme = false, clock, deferEditStamp, preclaimed, inline = false, once = false,
 } = {}) {
   const id = `${user.user_id}:${key}`;
   const sendsMessage = sendMethods.includes(method);
@@ -78,7 +78,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
   const journal = method !== "setMyCommands" && !(queuedEdit && method === 'editMessageText');
   const old = journal ? await store.first("SELECT * FROM operations WHERE id=?", id) : null;
   if (old?.status === "succeeded") return { done: true, result: JSON.parse(old.result) };
-  if (old?.status === "uncertain" || (old?.status === "started" && sendsMessage)) {
+  if (old?.status === "uncertain" || (old?.status === "started" && (sendsMessage || once))) {
     if (old.status === "started") await store.run("UPDATE operations SET status='uncertain' WHERE id=?", id);
     return { uncertain: true };
   }
@@ -144,7 +144,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
       if (journal) await store.run("UPDATE operations SET status='succeeded',result='true' WHERE id=?", id);
       return { done: true, result: true };
     }
-    const ambiguous = sendsMessage && !error.apiRejected;
+    const ambiguous = (sendsMessage || once) && !error.apiRejected;
     if (ambiguous) {
       await store.run("UPDATE operations SET status='uncertain' WHERE id=?", id);
       return { uncertain: true };
@@ -301,10 +301,40 @@ async function loadCards(store, user, excludeDate = "", now = new Date()) {
   });
   return { cards, schedules };
 }
+function ownsStudentPin(user, cards) {
+  return user.group_id && user.group_id !== teacherGroup && Number.isSafeInteger(user.pin_message_id)
+    && user.pin_message_id > 0 && cards.some(c => c.date === user.pin_date && c.parts[0]?.id === user.pin_message_id);
+}
+const pinMorning = day => Date.parse(day + "T06:30:00+03:00");
+
+async function expiredPin(store, user, cards, now) {
+  if (!ownsStudentPin(user, cards)) return false;
+  const today = dateInTimezone(now, "Europe/Minsk");
+  if (user.pin_date >= today || now.getTime() < pinMorning(today)) return false;
+  // Only an activated timetable counts. Never race a real card still in fanout.
+  const row = await store.first("SELECT a.date,s.payload FROM active_versions a LEFT JOIN snapshots s "
+    + "ON s.dataset_id=a.dataset_id AND s.group_id=? WHERE a.date>? AND a.date<=? ORDER BY a.date DESC LIMIT 1",
+    user.group_id, user.pin_date, today);
+  if (!row) return false;
+  if (row.date < today) return true;
+  const day = JSON.parse(row.payload);
+  return !day?.lessons?.length && !day?.statuses?.length && !day?.degraded;
+}
+
 function nextDue(user, schedules, cards, now) {
   const deadlines = schedules.filter(s => cards.some(c => c.date === s.date))
     .map(s => nextRenderAt(s, now, { mode: cards.find(c => c.date === s.date).mode ?? "compact" }));
-  if (user.auto_pin) deadlines.push(nextPersonalPinAt(pinCards(cards), currentPin(user), now));
+  if (user.auto_pin && !user.paused) {
+    deadlines.push(nextPersonalPinAt(pinCards(cards), currentPin(user), now));
+    if (ownsStudentPin(user, cards)) {
+      // Missing groups receive no fanout. Reuse the indexed clock, once a day
+      // at most, until another PDF arrives or the pin rotates.
+      const today = dateInTimezone(now, "Europe/Minsk");
+      const first = pinMorning(addDays(user.pin_date, 1));
+      const morning = pinMorning(today);
+      deadlines.push(Math.max(first, morning > +now ? morning : pinMorning(addDays(today, 1))));
+    }
+  }
   const values = deadlines.filter(n => n !== null);
   return values.length ? Math.min(...values) : null;
 }
@@ -312,7 +342,9 @@ function dueStatement(user, value) {
   return ["UPDATE users SET next_due=? WHERE user_id=? AND next_due IS NOT ?", value, user.user_id, value];
 }
 async function pinStatement(store, user, cards, now, manual = false, publication) {
-  if (!user.auto_pin || user.paused || !choosePersonalPin(pinCards(cards), currentPin(user), now)) return [];
+  if (!user.auto_pin || user.paused) return [];
+  const desired = choosePersonalPin(pinCards(cards), currentPin(user), now);
+  if (!desired && !await expiredPin(store, user, cards, now)) return [];
   // A pending check reads current cards; replacing it would only bump revisions.
   const pending = await store.first("SELECT id, json_extract(payload,'$.manual') AS manual FROM jobs WHERE id=? AND status='pending' AND epoch=?",
     `${user.user_id}:pin:`, user.epoch);
@@ -527,6 +559,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         await complete([...(standalone && !unchanged ? [store.settingStatement(screenKey, screenHash)] : []), progress]);
       }
     } else if (job.kind === "unpin") {
+      if (await store.first("SELECT 1 FROM operations WHERE id=? AND status IN ('started','uncertain')",
+        id + ":expire-pin:" + payload.messageId)) { await finishJob(store, job, "uncertain"); return; }
       // A card can be pinned again in the same epoch. Only retries share a receipt.
       const result = await op(`unpin:${job.epoch}:${job.revision}:${payload.messageId}`, "unpinChatMessage", { chat_id: id, message_id: payload.messageId });
       if (await applyOutcome(store, job, result)) await finishJob(store, job);
@@ -535,7 +569,22 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       const cards = await store.all("SELECT date,parts,mode,schedule_payload FROM cards WHERE user_id=? AND group_id=? ORDER BY date", id, user.group_id);
       const decoded = cards.map(c => ({ ...c, parts: JSON.parse(c.parts), schedule: c.schedule_payload ? JSON.parse(c.schedule_payload) : null }));
       const desired = choosePersonalPin(pinCards(decoded), currentPin(user), now, payload.verify === true);
-      if (!desired) { await finishJob(store, job); return; }
+      if (!desired) {
+        if (!await expiredPin(store, user, decoded, now)) { await finishJob(store, job); return; }
+        const messageId = user.pin_message_id;
+        const prior = await store.first("SELECT status FROM jobs WHERE id=?", id + ":unpin:" + messageId);
+        if (prior?.status === "uncertain" || prior?.status === "pending") { await finishJob(store, job, "cancelled"); return; }
+        const result = await telegramOperation(store, client, user, "expire-pin:" + messageId, "unpinChatMessage",
+          { chat_id: id, message_id: messageId }, +now, { clock, once: true });
+        if (result.done || result.uncertain || result.failed) {
+          const schedules = await store.schedulesForDates(user.group_id, cards.map(c => c.date));
+          const next = nextDue({ ...user, pin_message_id: null, pin_date: null }, schedules, decoded, now);
+          if (result.done) await complete([doneJob(job)], ["UPDATE users SET pin_message_id=NULL,pin_date=NULL,next_due=? WHERE user_id=?", next, id]);
+          else await complete([finishJobStatement(job, result.uncertain ? "uncertain" : "failed")],
+            ["UPDATE users SET next_due=? WHERE user_id=?", next, id]);
+        } else await applyOutcome(store, job, result);
+        return;
+      }
       const samePin = desired.messageId === user.pin_message_id && desired.date === user.pin_date;
       if (samePin && payload.verify) {
         let chat;
@@ -771,7 +820,12 @@ async function editDueCard(store, user, candidate, next, date, { client, clock, 
 }
 
 async function enqueueDueLocked(store, fresh, date, brandedMenu, direct) {
-  const now = date.getTime(), { schedules, cards } = await loadCards(store, fresh, "", date);
+  const now = date.getTime(), { schedules: loaded, cards } = await loadCards(store, fresh, "", date);
+  // An expiry check must not revive old edits (or recreate deleted messages).
+  // Preserve earlier overdue deadlines, including midnight status changes.
+  const today = dateInTimezone(date, "Europe/Minsk");
+  const schedules = fresh.pin_date && fresh.pin_date < today && fresh.next_due >= pinMorning(today)
+    ? loaded.filter(s => s.date >= today) : loaded;
   const through = schedules.at(-1)?.date;
   const teacher = fresh.group_id === teacherGroup;
   const homework = through && !teacher ? await readCardHomework(store, fresh, date, through) : null;
