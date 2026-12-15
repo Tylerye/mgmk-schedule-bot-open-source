@@ -278,7 +278,13 @@ export async function processPersonalInbox(store, row, now = new Date(), {
           if (!previewWelcome) reply(titled("support", t(user).supportText), supportKeyboard(user, brandedMenu), fresh ? null : undefined, fresh);
           user.support_seen = 1;
         }
-        if (!initialCards.length) reply(missingText(), mainMenu(previewWelcome));
+        if (!initialCards.length) {
+          const label = escapeHtml(displayGroup(group.id));
+          const text = user.language === "en"
+            ? "<b>Group " + label + " isn’t in the latest timetables</b>\n\nI’ll send the card here when your group appears"
+            : "<b>Группы " + label + " нет в последних расписаниях</b>\n\nКак только группа появится в расписании, сюда придет карточка";
+          reply(titled("view", text), mainMenu(previewWelcome));
+        }
         repeatedSelection = group.id === original.group_id;
       }
     } else if (action === "pause") { user.paused = 1; user.next_due = null; await settings();

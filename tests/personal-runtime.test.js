@@ -84,6 +84,24 @@ test("a repeat start resumes group selection only after choosing a language", as
   }
 });
 
+test("a missing group gets a specific explanation, not a placeholder card", async t => {
+  const { store, close } = await personalFixture();
+  t.after(close);
+  await installSchedules(store, [await sampleSchedule("22МД", "2026-11-11")]);
+  await installSchedules(store, [await sampleSchedule("8ТС")], { id: "b".repeat(64), generation: 2 });
+  for (const [id, lang] of [[100, "ru"], [101, "en"]]) {
+    await store.run("INSERT INTO users(user_id,language) VALUES(?,?)", id, lang);
+    await enqueuePersonalUpdate(store, collectPersonalUpdate(callback(id, "group:22МД", id)), +now);
+    await processPersonalInbox(store, await store.first("SELECT * FROM inbox WHERE update_id=?", id), now);
+    const jobs = await store.all("SELECT kind,payload FROM jobs WHERE user_id=?", id);
+    assert.ok(!jobs.some(j => ["card", "pin"].includes(j.kind)));
+    const replies = jobs.filter(j => j.kind === "reply").map(j => JSON.parse(j.payload).text).join(" ");
+    assert.match(replies, lang === "ru" ? /Группы 22МД нет в последних расписаниях[\s\S]*сюда придет карточка/u
+      : /Group 22МД isn’t in the latest timetables[\s\S]*send the card here/u);
+    assert.doesNotMatch(replies, /Расписания на этот день пока нет|No timetable for this day/u);
+  }
+});
+
 test("joining after multiple publications covers later dates even without a new group revision", async t => {
   const { store, close } = await personalFixture();
   t.after(close);
