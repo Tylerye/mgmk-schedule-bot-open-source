@@ -28,6 +28,7 @@ import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-ale
 import { accountPrivacy, deleteAccount, deletionState, privacyAccountStatement, privacyVersion } from "../src/personal/privacy.js";
 import { maintainPersonalRecords } from "../src/personal/retention.js";
 import { changeIdea, ideaRequest, ideasAllowed, ideasView } from "../src/personal/ideas.js";
+import { answerInline, INLINE_QUERY_LIMIT } from "../src/personal/inline.js";
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 const logger = { info() {}, warn() {}, error() {} }; // Do not log user payloads.
@@ -373,6 +374,17 @@ export default {
     };
     try {
 
+      // Inline mode is read-only: no budget reservation, no counters, no writes.
+      // Leaving "started" false also skips flushBudget in the finally block.
+      if (path === "/inline") {
+        const item = await readJson(request, 1024);
+        const userId = item?.userId, query = item?.query ?? "";
+        if (!Number.isSafeInteger(userId) || userId <= 0 || typeof query !== "string" || query.length > INLINE_QUERY_LIMIT)
+          return json({ ok: false }, 400);
+        const bot = typeof item.bot === "string" && /^[A-Za-z][A-Za-z0-9_]{3,31}$/u.test(item.bot) ? item.bot : undefined;
+        return json(await answerInline(store, { userId, query, now, bot, branded: item.branded === true,
+          language: item.language === "en" ? "en" : "ru", appUrl: miniAppMenuUrl(env, userId) }));
+      }
       if (path === "/teacher-card") {
         const item = await readJson(request, 2048);
         const id = item?.userId;

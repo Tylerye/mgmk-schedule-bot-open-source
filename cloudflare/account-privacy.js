@@ -80,7 +80,9 @@ export async function telegramPrivacy(env, update, { deferCallbacks = false } = 
   const language = readLanguage(from);
   const en = language === "en";
   const command = !callback && /^\/(start|student|app|delete)(?:@\w+)?(?:\s|$)/iu.exec(message.text ?? "")?.[1]?.toLowerCase();
-  const consent = /^privacy:agree:(\d{1,5}):(start|student|app)$/u.exec(callback?.data ?? "");
+  const consent = /^privacy:agree:(\d{1,5}):(start|student|app)(?::(g_[A-Za-z0-9_-]{1,40}))?$/u.exec(callback?.data ?? "");
+  // A deep link from an inline card survives the consent prompt.
+  const link = command === "start" && /^\/start(?:@\w+)?\s+(g_[A-Za-z0-9_-]{1,40})$/iu.exec(message.text.trim())?.[1];
   const deleteConfirmed = callback?.data === "privacy:delete";
   const missing = en ? "There’s no data to delete" : "Данных для удаления нет";
   if (command === "delete") {
@@ -104,13 +106,13 @@ export async function telegramPrivacy(env, update, { deferCallbacks = false } = 
     ...(consent && { accept: Number(consent[1]) }), lang: language });
   if (!status) return { stop: failed() };
   if (status.deleting) return { stop: deletionReply(callback, from) };
-  const notice = status.prompt ? privacyPrompt(env, from.id, status.lang, command || "start") : null;
+  const notice = status.prompt ? privacyPrompt(env, from.id, status.lang, (command || "start") + (link ? ":" + link : "")) : null;
   if (!status.allowed) return { stop: notice ?? (callback
     ? response("answerCallbackQuery", { callback_query_id: callback.id, text: en ? "Send /start first" : "Сначала отправь /start" })
     : Response.json({ ok: true })) };
   if (consent && !status.accepted) return { stop: response("answerCallbackQuery", { callback_query_id: callback.id }) };
   const start = consent && { update_id: update.update_id,
-    message: { ...message, text: "/" + consent[2], from } };
+    message: { ...message, text: "/" + consent[2] + (consent[3] ? " " + consent[3] : ""), from } };
   return { notice, update: start || update };
 }
 

@@ -216,7 +216,7 @@ test("first-party UI avoids newer WebView APIs and moves the glider with --i", a
   }
   const css = await readFile(new URL("app.css", app), "utf8");
   assert.doesNotMatch(css, /(?:[;{]|^)\s*translate\s*:/mu);
-  assert.match(css, /height:100vh;[\s\S]*height:min\(100dvh/u);
+  assert.match(css, /height:100vh;\s*height:100dvh; height:var\(--app-height,100dvh\)/u);
   // "Дальше · 09:10" sits on the amber card: it takes the card's dark text,
   // not the global grey hint color of <small>.
   assert.match(css, /\.now-kicker \{[^}]*color:inherit/u);
@@ -303,4 +303,29 @@ test("a missing versioned module restarts once, never on an ordinary file error 
   assert.equal(reloads, 1);
   assert.equal(await boot()(url), false);
   assert.equal(timers.length, 1);
+});
+
+test("the page keeps the full WebView height while the Telegram sheet is still moving", async () => {
+  const source = await readFile(new URL("app.js", app), "utf8");
+  const body = /export function trackViewport[\s\S]*?\r?\n\}\r?\n/u.exec(source)[0].replace("export ", "");
+  const timers = [], listeners = {};
+  const trackViewport = runInNewContext(body + "\ntrackViewport", { setTimeout: fn => timers.push(fn), Math });
+  const values = [];
+  const root = { style: { setProperty: (name, value) => values.push([name, value]) } };
+  const view = { innerHeight: 800, addEventListener: (name, fn) => { listeners[name] = fn; } };
+  const webApp = { viewportStableHeight: 300, onEvent: (name, fn) => { listeners[name] = fn; } };
+  trackViewport(webApp, root, view);
+  assert.deepEqual(values.at(-1), ["--app-height", "800px"]);
+  listeners.viewportChanged({ isStateStable: false });
+  assert.deepEqual(values.at(-1), ["--app-height", "800px"]);
+  webApp.viewportStableHeight = 520;
+  listeners.viewportChanged({ isStateStable: true });
+  assert.deepEqual(values.at(-1), ["--app-height", "520px"]);
+  listeners.viewportChanged({ isStateStable: false });
+  assert.deepEqual(values.at(-1), ["--app-height", "800px"]);
+  view.innerHeight = 500;
+  listeners.resize();
+  assert.deepEqual(values.at(-1), ["--app-height", "500px"]);
+  const css = await readFile(new URL("app.css", app), "utf8");
+  assert.doesNotMatch(css, /height:min\([^)]*--tg-viewport-height/u);
 });

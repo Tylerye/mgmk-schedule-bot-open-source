@@ -1,4 +1,5 @@
 import { collectHomeworkMedia, validHomeworkMedia } from "./homework-media.js";
+import { groupFromToken } from "./inline.js";
 
 const homeworkAction = /^hw(?::(?:list|pick|teachers):\d{1,2}|:after:(?:list|settings)|:subject:[a-f0-9]{16}|:(?:show|edit|done|reopen|remove|delete|move|cancel|change|addmedia|removemedia|clearmedia|showmedia):\d{1,16}|:dropmedia:[1-9]\d{0,15}:(?:0|[1-9]\d?)|:save:\d{1,16}(?::\d{4}-\d{2}-\d{2})?|:(?:date|move):\d{1,16}:\d{4}-\d{2}-\d{2}|:day:\d{4}-\d{2}-\d{2}(?::\d{1,2})?)?$/u;
 const homeworkPrompt = /^(?:Запиши ДЗ|Замени текст ДЗ|Write homework|Replace homework text) · .+\n/u;
@@ -52,6 +53,10 @@ export function collectPersonalUpdate(update, botId) {
     action = ({ "/student": "start", "/start": "start", "/app": "app", "/today": "today", "/day": "today", "/tomorrow": "tomorrow", "/next": "next", "/latest": "schedule", "/stop": "pause", "/status": "diagnostics" })[command];
     const statusPage = action === "diagnostics" && /^\/status(?:@\w+)?\s+([1-9]\d{0,4})$/iu.exec(message.text.trim());
     if (statusPage) action += ":" + statusPage[1];
+    // "Open in МГМК" under an inline card: /start g_<base64url group key>.
+    const linked = command === "/start" && /^\/start(?:@\w+)?\s+(g_[A-Za-z0-9_-]{1,40})$/iu.exec(message.text.trim());
+    const group = linked && groupFromToken(linked[1].slice(2));
+    if (group) action = "start:" + group;
     if (!action && !command.startsWith("/") && !prompt && typeof message.text === "string" && message.text.trim()) {
       const content = message.text.trim();
       return { update_id: update.update_id, userId: from.id, action: "hw:plain", homeworkText: content.length <= homeworkTextLimit ? content : "" };

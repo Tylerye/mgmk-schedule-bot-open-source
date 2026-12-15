@@ -59,6 +59,13 @@ npx wrangler deploy
 Личные расписания включаются отдельно по [PERSONAL.md](PERSONAL.md): отдельная
 D1, второй Worker, общий PERSONAL_SHARED_SECRET и service bindings. При включении PERSONAL_ENABLED регистрация доступна всем. Для отключения приложения задайте PERSONAL_MINIAPP=off в обоих Worker.
 
+Inline-режим (`@бот 22МД завтра` в любом чате) работает поверх личных расписаний
+и выключен по умолчанию. Чтобы включить: `/setinline` в BotFather, `INLINE_ENABLED=true`
+и `INLINE_BOT_USERNAME` в Main, затем
+`INLINE_ENABLED=true node --env-file=.env scripts/configure-telegram-webhook.js`,
+чтобы webhook получал `inline_query`. Запросы не пишут в D1; лимит на человека —
+rate limiter `INLINE_USER`, а без него — `INTERACTIVE_BURST` с отдельным ключом.
+
 Для подписи ссылок на вложения можно задать секрет `MINIAPP_FILE_SIGNING_SECRET`
 в Main. Если он не задан, используется `PERSONAL_SHARED_SECRET`.
 При смене ключа ранее выданные ссылки перестают работать. Новую ссылку

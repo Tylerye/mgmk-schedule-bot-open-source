@@ -428,6 +428,24 @@ async function refresh(quiet = false, rollover = false) {
   if (quiet) render();
 }
 
+// While the sheet opens or expands, Telegram sends unstable, smaller heights.
+// Keep the full WebView height then, so no part of the screen stays empty.
+// A stable smaller viewport (keyboard, half-open sheet) still shrinks the page.
+export function trackViewport(app, root = document.documentElement, view = window) {
+  let moving = true;
+  const apply = () => {
+    const full = view.innerHeight;
+    const stable = app?.viewportStableHeight;
+    const height = !moving && stable > 0 ? Math.min(full, stable) : full;
+    if (height > 0) root.style.setProperty("--app-height", Math.round(height) + "px");
+  };
+  app?.onEvent?.("viewportChanged", event => { moving = !event?.isStateStable; apply(); });
+  view.addEventListener("resize", apply);
+  // Before the first viewportChanged the sheet may still be sliding in.
+  setTimeout(() => { moving = false; apply(); }, 1200);
+  apply();
+}
+
 startNav({ schedule, study, find, profile, groups: parent => teacherGroups(parent), ideas: parent => ideasScreen(parent, true) });
 // The modules ran. The guard still waits for the first screen.
 document.documentElement.dataset.started = "1";
@@ -435,6 +453,7 @@ if (policyOnly) {
   state.lang = page.get("lang") === "en" ? "en" : "ru";
   notice = null; render();
 } else {
+  trackViewport(webApp);
   webApp?.ready(); webApp?.expand();
   // No top-level await: WebView 87 cannot parse it, and the guard would stop the app.
   void loadCache().then(cached => {

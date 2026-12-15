@@ -10,7 +10,8 @@ const response = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, 
   body: JSON.stringify({
     url: `${workerBaseUrl}/telegram/webhook`,
     secret_token: webhookSecret,
-    allowed_updates: ["message", "callback_query", "chat_member"],
+    // Inline mode also needs /setinline in BotFather and INLINE_ENABLED=true on Main.
+    allowed_updates: ["message", "callback_query", "chat_member", ...(process.env.INLINE_ENABLED === "true" ? ["inline_query"] : [])],
     drop_pending_updates: false,
   }),
 });

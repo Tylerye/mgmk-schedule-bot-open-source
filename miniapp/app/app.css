@@ -75,9 +75,12 @@
 @supports (color:color-mix(in srgb,black,white)) {
   :root { --tint:color-mix(in srgb,var(--accent) 14%,var(--surface)) }
 }
+/* Telegram slides the sheet in and reports a small, still-growing viewport.
+   Lay out the whole WebView height at once; app.js shrinks it only for a
+   stable smaller viewport, such as a keyboard on iOS. */
+html { min-height:100vh; min-height:100lvh; background:var(--bg) }
 body { margin:0; -webkit-tap-highlight-color:transparent; height:100vh;
-  height:min(100vh,var(--tg-viewport-height,100vh));
-  height:min(100dvh,var(--tg-viewport-height,100dvh)); display:flex; flex-direction:column; padding-top:var(--top); overflow:hidden; background:var(--bg); touch-action:manipulation }
+  height:100dvh; height:var(--app-height,100dvh); display:flex; flex-direction:column; padding-top:var(--top); overflow:hidden; background:var(--bg); touch-action:manipulation }
 button,input,textarea { font:inherit; color:inherit }
 button { appearance:none; border:0; background:none; cursor:pointer; padding:0; text-align:start; -webkit-tap-highlight-color:transparent; touch-action:manipulation }
 button:disabled { opacity:.5 }

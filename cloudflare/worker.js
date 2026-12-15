@@ -24,6 +24,7 @@ import { studentAssignments } from "./teacher-homework.js";
 import { miniAppApi } from "./miniapp-api.js";
 import { deleteMainAccount, telegramPrivacy } from "./account-privacy.js";
 import { retainMainInbox } from "./inbox-retention.js";
+import { inlineReply } from "./inline-query.js";
 
 import { backgroundPolicy } from '../src/background-policy.js';
 
@@ -228,6 +229,8 @@ async function handleWebhook(request, env, config, logger, context) {
 }
 
 async function routeWebhook(update, env, config, logger, context) {
+  // Inline queries bypass admitInteractive and every D1 write below.
+  if (update.inline_query) return json(await inlineReply(env, update.inline_query));
   const actor = update.callback_query?.from ?? update.message?.from;
   const tap = update.callback_query;
   if (tap?.message?.chat?.type === "private" && tap.message.chat.id === actor?.id && !actor?.is_bot

@@ -49,6 +49,7 @@ const ru = {
       "Неделя — проведи по полоске дней, чтобы сменить неделю",
       "Сейчас — карточка сверху показывает, сколько осталось до конца пары или до начала",
       "Домашка — открой задание под парой или добавь его во вкладке «Учеба»",
+      "В любом чате — напиши @MGMK_app и группу, например @MGMK_app 22МД завтра",
     ]],
     ["Учеба", [
       "Выполнено — нажми на кружок у задания",
@@ -132,6 +133,7 @@ const en = {
       "Change the week — swipe the strip of days",
       "Now — the top card shows how long until the class ends or starts",
       "Homework — open a task under a class or add one in Study",
+      "Any chat — type @MGMK_app and a group, for example @MGMK_app 22МД tomorrow",
     ]],
     ["Study", [
       "Done — tap the circle next to a task",

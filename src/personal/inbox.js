@@ -65,7 +65,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
   const inline = inlineClient && isInlineNavigation(update);
   const job = (user, kind, date, options = {}) => store.jobStatement(user, kind, date, { due: now.getTime(), ...options });
   const app = update.source === "miniapp";
-  const syncMenu = !app && syncCommands && /^(?:start|app|settings|lang:(?:ru|en))$/u.test(update.action);
+  const syncMenu = !app && syncCommands && /^(?:start(?::[\d\p{L}]{1,12})?|app|settings|lang:(?:ru|en))$/u.test(update.action);
   const commandKeys = syncMenu ? PRIVATE_COMMAND_LANGUAGES.map(code => `commands-v2:${row.user_id}:${code}`) : [];
   const privacy = update.requirePrivacy;
   // An inline screen reads its independent state and claims its global send
@@ -180,6 +180,14 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     };
     let repeatedSelection = false;
     let action = update.action;
+    // A link from an inline card. Without a group it selects that group at once.
+    // A subscriber of another group gets a one-tap choice instead of a silent
+    // switch: a friend's card must not move their pin to another group.
+    if (action.startsWith("start:")) {
+      const linked = action.slice("start:".length);
+      action = !user.group_id ? "group:" + linked : user.group_id === linked ? "start" : "search:" + linked;
+      if (action === "start") update.action = "start";
+    }
     if (action.startsWith("table:")) action = "preview:" + action.slice("table:".length) + ":full";
     // Only the latest navigation request should survive rapid taps
     const supersedeNavigation = ["UPDATE jobs SET status='superseded',completed_at=COALESCE(completed_at,?),"
