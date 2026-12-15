@@ -930,6 +930,11 @@ export default {
           const background = url.searchParams.get("background") === "1";
           const acquired = await deliver(store, env, context, id, now, budget.mode, false, !background, resume);
           if (background) return json({ ok: true });
+          // A person who just tapped must not wait for the background due lane,
+          // which runs once in 15 minutes at night: serve their overdue card now.
+          if (budget.mode === "normal" && await store.first(
+            "SELECT 1 FROM users WHERE user_id=? AND paused=0 AND blocked=0 AND next_due<=?", id, now.getTime()))
+            await deliver(store, env, context, id, new Date(), budget.mode, true, false);
           const next = await store.first("SELECT (SELECT MIN(due) FROM jobs WHERE user_id=? AND status='pending'" + manualJobsOnly("saving")
             + ") due,CASE WHEN ? THEN " + store.activeLock("?3", "?4") + " IS NOT NULL ELSE 0 END AS locked",
           id, acquired === false ? 1 : 0, id, Date.now());

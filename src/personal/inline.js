@@ -348,6 +348,9 @@ export async function answerInline(store, { userId, query = "", language = "ru",
       { personal, group: single });
   }
   const results = await cards(picks);
+  // Nothing to send must never leave the bare "open" button: say why instead.
+  if (!results.length) return hint(absentHint ?? (single ? w.notListed(name) : w.notListedMany),
+    { personal, group: absentHint ? null : single });
   // The next day may be published soon: keep Telegram's cache short meanwhile.
   return answer(results, { personal, short: Boolean(absentHint) || !parsed.date && single && results.length < 2,
     group: absentHint ? null : single, hint: absentHint });

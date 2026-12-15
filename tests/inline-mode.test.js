@@ -329,3 +329,14 @@ test("a partial query lists published groups and names known groups missing from
   const exact = await ask(f, "22мд");
   assert.deepEqual(exact.button, { text: "Открыть расписание", start_parameter: startParameter("22МД") });
 });
+
+test("an answer without cards always explains itself, even when a snapshot is gone", async t => {
+  const f = await fixture(t);
+  f.sqlite.prepare("INSERT OR IGNORE INTO catalog(id,payload) VALUES('21МД','{}')").run();
+  f.sqlite.prepare("DELETE FROM snapshots").run();
+  for (const query of ["22", "22м", "21", "2", "22мд", "8са завтра"]) {
+    const reply = await ask(f, query);
+    assert.deepEqual(reply.results, [], query);
+    assert.notEqual(reply.button.text, "Открыть расписание", query);
+  }
+});
