@@ -1,5 +1,9 @@
 const teacherWithInitials = /^[\p{L}][\p{L}'’-]*(?: [\p{L}][\p{L}'’-]*)* [А-ЯЁA-Z]\.?\s*[А-ЯЁA-Z]\.?$/u;
 
+// After a room number the cell may be cut mid-name, so one initial is enough here.
+// Without a room it stays strict: a lone subject word must not pass as a surname.
+const teacherAfterRoom = /^[\p{L}][\p{L}'’-]*(?: [\p{L}][\p{L}'’-]*)* [А-ЯЁA-Z]\.?(?:\s*[А-ЯЁA-Z]\.?)?$/u;
+
 // The extractor projects each row onto its own monospace grid. Restore a
 // missing subject/room border only between matching, aligned table rows.
 export function studentTableLine(rows, index) {
@@ -42,7 +46,7 @@ export function mergedStudentRoom(cells) {
   if (teacherWithInitials.test(trailing)) return { room: "", teacher: trailing };
   // Another real layout merges a numeric room directly with the teacher.
   const combined = trailing.match(/^(\d{2,4})\s*(\p{L}.*)$/u);
-  return combined && teacherWithInitials.test(combined[2])
+  return combined && teacherAfterRoom.test(combined[2])
     ? { room: combined[1], teacher: combined[2] }
     : null;
 }

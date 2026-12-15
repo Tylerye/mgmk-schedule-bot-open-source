@@ -76,7 +76,8 @@ test('a numbered row with the room merged into the subject has the same fields i
   assert.equal(personal.publishable, true);
   const { subject, room, teacher } = personal.schedules[0].lessons[1].variants[0];
   assert.deepEqual([subject, room, teacher], [group.subject, '', group.teachers[0]]);
-  for (const endCell of ['126', '126Пример С']) {
+  // A room glued to a one-initial teacher is now accepted (see parser-combined-room-teacher.test.js).
+  for (const endCell of ['126', '126Пример']) {
     const result = parseAllGroupSchedules(pdf(`¦¦3¦Физика¦${endCell}¦`), { bells });
     assert.equal(result.publishable, true);
     assert.equal(result.schedules[0].degraded.reason, 'columns');
