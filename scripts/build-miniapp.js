@@ -1,3 +1,4 @@
+import { releases } from "../src/personal/releases.js";
 import { transform } from "esbuild";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -23,6 +24,9 @@ export async function buildMiniApp(out) {
     hash.update(JSON.stringify([key, bytes.length])).update(bytes);
     assets.set(key, bytes);
   }
+  const history = Buffer.from("export default " + JSON.stringify(releases));
+  hash.update("release-data.js").update(history);
+  assets.set("release-data.js", history);
   const prefix = "static/" + hash.digest("hex").slice(0, 20);
   const html = (await readFile(new URL("app/index.html", root), "utf8"))
     .replace(/(src|href)="\.\//gu, '$1="./' + prefix + '/');

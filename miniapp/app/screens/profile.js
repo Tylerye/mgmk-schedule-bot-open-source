@@ -60,11 +60,49 @@ export function profile(parent) {
   }
   feedback.push(detail("send", w.contact, writeAuthor, w.contactHint));
   parent.append(SectionHeader(w.feedback), Card(...feedback), SectionHeader(w.about),
-    Card(...[["guide","book"], ["privacy","shield"], ["terms","doc"]].map(([kind, name]) => detail(name, legal(state.lang, kind).title,
+    Card(detail("clock", state.lang === "en" ? "What’s new" : "Что нового", () => push(releaseHistory)),
+      ...[["guide","book"], ["privacy","shield"], ["terms","doc"]].map(([kind, name]) => detail(name, legal(state.lang, kind).title,
       () => push(view => legalScreen(view, kind))))), Footnote());
   const summary = make("p", null, "footnote");
   showLaunchSummary(summary);
   parent.append(summary);
+}
+
+async function releaseHistory(parent) {
+  const en = state.lang === "en", w = words();
+  parent.append(BackButton(), LargeTitle(en ? "What’s new" : "Что нового"));
+  const body = make("div", null, "releases");
+  parent.append(body);
+  const names = en ? { added: "Added", changed: "Changed", fixed: "Fixed" }
+    : { added: "Добавлено", changed: "Изменено", fixed: "Исправлено" };
+  try {
+    const { default: history } = await import(new URL("../release-data.js", import.meta.url).href);
+    for (const [index, item] of history.entries()) {
+      const [title, notes] = item[en ? "en" : "ru"];
+      const sections = (en && item.enSections) || item.sections;
+      const card = make("details", null, "card release");
+      card.open = index === 0;
+      const summary = make("summary");
+      summary.append(make("strong", item.version), make("span", title), make("time", item.date), icon("chevron"));
+      card.append(summary);
+      if (!index) card.append(make("small", en ? "Current version" : "Текущая версия", "release-current"));
+      for (const [key, label] of Object.entries(names)) {
+        const points = notes.filter((_, n) => sections[n] === key);
+        const heading = make("h3", label);
+        heading.append(make("span", String(points.length)));
+        card.append(heading);
+        if (points.length) {
+          const list = make("ul");
+          list.append(...points.map(note => make("li", note)));
+          card.append(list);
+        }
+      }
+      body.append(card);
+    }
+  } catch {
+    body.replaceChildren(make("p", w.unavailable, "footnote"),
+      button(w.retryUpdate, "secondary", () => { parent.replaceChildren(); void releaseHistory(parent); }));
+  }
 }
 
 function settingRow(mark, label, open, value, title = () => label) {

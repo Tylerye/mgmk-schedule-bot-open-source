@@ -543,6 +543,21 @@ button:focus:not(:focus-visible) { outline:none }
 .idea-send:disabled { opacity:.5 }
 .idea-retry { display:flex; margin:0 auto }
 .card.idea { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; gap:var(--s2) var(--s3); padding:var(--s4); margin-top:var(--s3) }
+.releases { display:grid; gap:8px; padding-bottom:var(--s4) }
+.release { padding:0 12px; min-width:0 }
+.release summary { display:flex; align-items:center; gap:7px; min-height:50px; cursor:pointer; font-size:14px; font-weight:550; letter-spacing:-.25px }
+.release summary::-webkit-details-marker { display:none }
+.release summary strong,.release-current { color:var(--link) }
+.release summary time { margin-left:auto; color:var(--ink-2); font-size:12px }
+.release summary svg { width:14px; height:14px; flex:none; color:var(--ink-2) }
+.release[open] summary svg { transform:rotate(90deg) }
+.release[open] { padding-bottom:14px }
+.release-current { display:block; font-size:12px; margin-top:-6px }
+.release h3 { display:flex; align-items:center; gap:7px; margin:14px 0 5px; font-size:15px }
+.release h3 span { border-radius:12px; background:var(--tint,var(--fill)); padding:1px 7px; color:var(--link); font-size:12px }
+.release ul { padding:0 0 0 16px; margin:0; font-size:14px; line-height:1.4; overflow-wrap:anywhere }
+.release li + li { margin-top:5px }
+.release li::marker { color:var(--link) }
 .idea.done .idea-text { color:var(--ink-2) }
 .idea-body { align-self:center; min-width:0 }
 .idea-text { font-size:16px; line-height:1.35; overflow-wrap:anywhere }

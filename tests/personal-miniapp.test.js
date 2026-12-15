@@ -15,7 +15,7 @@ import { menu } from "../src/personal/view.js";
 import { sendWithThemeFallback } from "../src/chat-theme.js";
 import { sampleSchedule } from "./helpers/personal-fixture.js";
 import { privacyVersion } from "../src/personal/privacy.js";
-import { releasePage } from "../src/personal/releases.js";
+import { releasePage, releases } from "../src/personal/releases.js";
 
 const now = Date.parse("2026-12-05T16:30:00+03:00");
 const token = "123:miniapp-fixture", shared = "miniapp-fixture-shared";
@@ -35,14 +35,24 @@ test("Telegram thumbnails select a small photo without changing the original", (
   for (const change of [{ s: "../file" }, { s: "a".repeat(513) }, { t: "d", s: "photo_320" }])
     assert.ok(!validHomeworkMedia({ ...result, media: { ...result.media, ...change } }));
 });
-test("V3.0 opens as the latest release in both languages", () => {
+test("each release groups every note once in both languages", () => {
+  for (const entry of releases) for (const lang of ["ru", "en"]) {
+    const [title, notes] = entry[lang];
+    const sections = lang === "en" && entry.enSections || entry.sections;
+    assert.equal(notes.length, sections.length, entry.version);
+    assert.ok(sections.every(section => ["added", "changed", "fixed"].includes(section)));
+    assert.ok([2, 3].includes(title.split(" ").length), title);
+  }
+});
+
+test("V3.1 opens as the latest release in both languages", () => {
   for (const language of ["ru", "en"]) {
     const release = releasePage({ language }, "0", true);
-    assert.match(release.text, / · V3\.0<\/b>/u);
-    assert.equal(release.keyboard.inline_keyboard[0][0].callback_data, "personal:updates:v2.1");
+    assert.match(release.text, / · V3\.1<\/b>/u);
+    assert.equal(release.keyboard.inline_keyboard[0][0].callback_data, "personal:updates:v3.0");
     const history = releasePage({ language }, "history", true);
-    assert.match(history.text, /V2\.1[\s\S]*◆ <b>V3\.0<\/b>/u);
-    assert.ok(history.keyboard.inline_keyboard.flat().some(button => button.callback_data === "personal:updates:v3.0"));
+    assert.match(history.text, /V2\.1[\s\S]*◆ <b>V3\.1<\/b>/u);
+    assert.ok(history.keyboard.inline_keyboard.flat().some(button => button.callback_data === "personal:updates:v3.1"));
   }
 });
 function signed(id = owner, time = now, user = true) {
