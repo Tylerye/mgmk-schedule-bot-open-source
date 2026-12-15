@@ -23,6 +23,13 @@ export function timing(stage, start, end = performance.now()) {
 
 const authorization = () => "tma " + initData;
 
+export function bootstrapNotice(error) {
+  if (error?.status === 429) return "busy";
+  if (error?.name === "TimeoutError" || error?.name === "AbortError" || [408, 504].includes(error?.status)) return "timedOut";
+  if (error?.status >= 500) return "unavailable";
+  return error?.network ? "offline" : "updateFailed";
+}
+
 export async function api(route, body, { form, blob, compact, mediaSync, timeout = form ? 90000 : blob ? 45000 : route === "teacher-hw" ? 30000 : 12000 } = {}) {
   const controller = typeof AbortSignal.timeout === "function" ? null : new AbortController();
   const timer = controller && setTimeout(() => controller.abort(), timeout);
@@ -33,7 +40,11 @@ export async function api(route, body, { form, blob, compact, mediaSync, timeout
       : compact ? "?reply=media" : "";
     const response = await fetch("./api/" + route + query, { method: "POST", cache: "no-store",
       headers: form ? { authorization: authorization() } : { authorization: authorization(), "content-type": "application/json" },
-      body: form ?? JSON.stringify(body ?? {}), signal: controller?.signal ?? AbortSignal.timeout(timeout) });
+      body: form ?? JSON.stringify(body ?? {}), signal: controller?.signal ?? AbortSignal.timeout(timeout) })
+      .catch(error => {
+        if (error.name === "TypeError" && !controller?.signal.aborted) error.network = true;
+        throw error;
+      });
     if (!response.ok) {
       const error = Object.assign(new Error("api"), { status: response.status });
       if ((route.startsWith("media") && [409, 502].includes(response.status)) || (route === "teacher-hw" && response.status === 400))

@@ -109,6 +109,9 @@
         return { data: data, owner: response.headers.get("X-Owner-Timing") === "1",
           started: started, finished: performance.now() };
       });
+    }, function (error) {
+      if (error.name === "TypeError" && !controller.signal.aborted) error.network = true;
+      throw error;
     });
     function clear() { clearTimeout(timer); }
     pending.then(clear, clear);

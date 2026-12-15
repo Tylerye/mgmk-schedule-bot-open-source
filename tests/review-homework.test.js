@@ -12,6 +12,25 @@ const user = { user_id: 100, group_id: "1А", language: "ru" };
 const task = { id: 1, date, group: user.group_id, subject: "Химия", text: "§1" };
 const calendar = (schedules, plan) => homeworkCalendar({ schedules, plan, publishedDates: [] }, today, "2026-12-20");
 const day = subject => ({ date, lessons: [{ number: 1, variants: [{ subject }] }] });
+test("bootstrap indexes a plan once for all subjects, with one date per day and published gaps", async () => {
+  let reads = 0;
+  const entries = Array.from({length: 6}, (_, i) => [i+1, "Предмет " + i, "201"]);
+  const plan = { effectiveFrom: today, days: {
+    monday: { hours: [], get lessons() { reads++; return entries; } },
+  } };
+  const past = { number: 1, type: "lesson", start: "08:00", end: "08:45", variants: [{ subject: "Предмет 1" }] };
+  const next = { ...past, number: 2, start: "09:00", end: "09:45", variants: [{ subject: "Предмет 2" }, { subject: "Предмет 2" }] };
+  const lessons = [past, next, { ...next, number: 3, start: "10:00", end: "10:45" }];
+  const store = { user: () => user, setting: () => ({items: [{ ...task, subject: "Предмет 2" }]}),
+    weekSchedules: () => ({plan, schedules: [{ date, lessons, timeline: lessons }], publishedDates: [date, "2026-12-21"]}) };
+  const view = JSON.parse(await miniAppView(store, 100, new Date(date + "T05:10Z"), true));
+  const dates = label => view.subjects.find(item => item.label === label).dates;
+  assert.deepEqual(dates("Предмет 1").map(d => d.date), ["2026-12-28","2027-01-04","2027-01-11"]);
+  assert.deepEqual(dates("Предмет 2"), [{date, preliminary: false}, ...dates("Предмет 1")]);
+  assert.deepEqual(view.homework[0].dates, dates("Предмет 2"));
+  assert.ok(reads <= 7, "each additional subject must not rebuild the four weeks");
+});
+
 test("unknown composition preserves explicit and relative dates until the PDF recovers", () => {
   const unknown = calendar([{date, lessons: [], degraded: {reason:"columns"}}, {...day("Химия"),date:"2026-12-15"}]);
   for (const relative of [undefined, { from: today, number: 1 }]) {

@@ -36,14 +36,13 @@ export function profile(parent) {
   parent.append(title, main);
   if (state.data.preview) {
     // Design A: an owl sits on the first card, the main rows get icons.
-    const teacherCard = TeacherEntry(), home = HomeScreenRow();
+    const teacherCard = TeacherEntry(), home = HomeScreenCard();
     if (teacherCard) parent.append(teacherCard);
-    if (home) parent.append(Card(home));
+    if (home) parent.append(home);
     if (!teacherMode()) { main.classList.add("perch"); main.prepend(profileOwl(title, state.lang)); }
     const mark = (row, name) => row?.prepend(icon(name, "icon row-icon"));
     if (!teacherMode()) mark(group, "people");
     mark(own[0], "gear");
-    mark(home, "plus");
   }
   function detail(name, ...args) {
     const row = ListRow(...args);
@@ -254,15 +253,19 @@ function TabsCard() {
   return card;
 }
 // "Add to home screen", where Telegram supports it (Bot API 8.0).
-function HomeScreenRow() {
+function HomeScreenCard() {
   if (!webApp?.isVersionAtLeast?.("8.0") || typeof webApp.addToHomeScreen !== "function") return null;
   const en = state.lang === "en";
   const row = ListRow(en ? "Add to home screen" : "Добавить на главный экран", () => {
     try { webApp.addToHomeScreen(); } catch { /* The client may refuse. */ }
   }, en ? "an icon like an app" : "значок как у приложения");
+  row.classList.add("profile-detail");
+  row.prepend(icon("plus", "icon row-icon"));
+  const card = Card(row);
+  let supported = true;
   try {
     webApp.checkHomeScreenStatus?.(status => {
-      if (status === "unsupported") row.remove();
+      if (status === "unsupported") { supported = false; card.remove(); }
       else if (status === "added") {
         const value = row.querySelector(".row-value");
         value.replaceChildren(icon("check"), make("span", en ? "added" : "добавлено"));
@@ -271,7 +274,7 @@ function HomeScreenRow() {
       }
     });
   } catch { /* Keep the row. */ }
-  return row;
+  return supported ? card : null;
 }
 // Preview: theme and snow live on this device only, no server request.
 function lookCards() {

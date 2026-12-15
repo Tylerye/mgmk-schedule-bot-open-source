@@ -46,20 +46,36 @@ export function homeworkCalendar({ schedules, plan, publishedDates }, today, ran
   return { today, rangeEnd, plan, published, practice };
 }
 
-const daySchedule = ({ published, plan }, date) => published.has(date) ? published.get(date) : plannedDay(plan, date);
+// The same weekly plan is projected over four weeks. Keep derived data local
+// to this calendar, never across users or subsequent publications.
+function daySchedule(calendar, date) {
+  if (calendar.published.has(date)) return calendar.published.get(date);
+  const planned = calendar.planned ??= new Map();
+  if (!planned.has(date)) planned.set(date, plannedDay(calendar.plan, date));
+  return planned.get(date);
+}
 const unknownDay = day => day?.degraded && !day.lessons?.length;
 const genericPractice = subjectKey("Учебная практика");
 const practiceName = (name, practice) => practice && subjectKey(name) === genericPractice ? practice : name;
-const hasSubject = (schedule, key) => subjectsOf(schedule).some(name => subjectKey(name) === key);
 // A class that has already started is not offered as a due date: homework is
 // written during the class and is meant for the next one. Forecasts saved
 // before 09.12.2026 have no `started` mark and keep counting until the end.
 const lessonStillAhead = (lesson, time, started) => started || !lesson.end ? lesson.start > time : lesson.end > time;
 const earliestDate = item => item.relative?.from ?? item.date;
-function lessonsMatching(schedule, key, after, started = false) {
-  if (!after) return hasSubject(schedule, key);
-  return subjectsOf({ lessons: schedule?.timeline?.filter(lesson => lesson.type === "lesson" && lessonStillAhead(lesson, after, started)) })
-    .some(name => subjectKey(name) === key);
+function lessonKeys(calendar, date, after, started = false) {
+  const days = calendar.lessonKeys ??= new Map();
+  const slot = after ? date + ":" + after + ":" + started : date;
+  if (!days.has(slot)) {
+    const schedule = daySchedule(calendar, date);
+    const names = subjectsOf(after ? { lessons: schedule?.timeline?.filter(lesson =>
+      lesson.type === "lesson" && lessonStillAhead(lesson, after, started)) } : schedule);
+    const keys = calendar.subjectKeys ??= new Map();
+    days.set(slot, new Set(names.map(name => {
+      if (!keys.has(name)) keys.set(name, subjectKey(name));
+      return keys.get(name);
+    })));
+  }
+  return days.get(slot);
 }
 
 export function earliestHomework(items, group, now) {
@@ -81,14 +97,14 @@ function resolveHomework(item, timetable) {
   const anchor = earliestDate(item);
   if (anchor < addDays(today, -28) || anchor > rangeEnd) return item;
   const key = subjectKey(item.subject);
-  if (!item.relative && (!published.has(item.date) || hasSubject(published.get(item.date), key)))
+  if (!item.relative && (!published.has(item.date) || lessonKeys(timetable, item.date).has(key)))
     return { ...item, preliminary: !published.has(item.date) && item.preliminary };
   const lastDate = addDays(anchor, 28);
   let remaining = item.relative?.number ?? 1;
   for (let date = item.relative ? anchor : addDays(anchor, 1); date <= lastDate && date <= rangeEnd; date = addDays(date, 1)) {
     if (date < today && !published.has(date)) continue;
     const after = date === anchor ? item.relative?.after : null;
-    if (lessonsMatching(daySchedule(timetable, date), key, after, item.relative?.started === true) && --remaining === 0)
+    if (lessonKeys(timetable, date, after, item.relative?.started === true).has(key) && --remaining === 0)
       return { ...item, date, preliminary: !published.has(date) };
   }
   return { ...item, date: null };
@@ -136,9 +152,11 @@ export function normalizeHomework(state, user, timetable, now) {
 }
 
 export function listSubjects({ today, plan, published, practice }) {
-  const names = new Map();
+  const names = new Map(), seen = new Set();
   const add = name => {
-    if (!name || serviceSubject(name)) return;
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    if (serviceSubject(name)) return;
     const choice = subjectChoice(practiceName(name, practice));
     if (practice && choice.key === subjectKey(practice)) {
       const original = subjectChoice("Учебная практика");
@@ -158,14 +176,26 @@ export function listSubjects({ today, plan, published, practice }) {
 }
 
 export const homeworkDateChoices = 4;
-export function homeworkDates({ today, rangeEnd, plan, published, practice }, key, now) {
-  if (practice && key === genericPractice) key = subjectKey(practice);
-  const time = timeInTimezone(now, zone), matches = [];
-  for (let date = today; date <= rangeEnd && matches.length < homeworkDateChoices; date = addDays(date, 1)) {
-    const schedule = daySchedule({ published, plan }, date);
-    if (lessonsMatching(schedule, key, date === today ? time : null, true)) matches.push({ date, preliminary: Boolean(schedule.preliminary) });
+// Bootstrap needs every subject. Visit each day once, counting a double
+// lesson or several subgroups only once. The chat can stop at four matches.
+export function homeworkDateIndex(calendar, now, only) {
+  const { today, rangeEnd, practice } = calendar;
+  const time = timeInTimezone(now, zone), dates = new Map();
+  const actual = key => practice && key === genericPractice ? subjectKey(practice) : key;
+  const wanted = actual(only);
+  for (let date = today; date <= rangeEnd; date = addDays(date, 1)) {
+    for (const key of lessonKeys(calendar, date, date === today ? time : null, true)) {
+      if (wanted && key !== wanted) continue;
+      if (!dates.has(key)) dates.set(key, []);
+      const matches = dates.get(key);
+      if (matches.length < homeworkDateChoices) matches.push({ date, preliminary: Boolean(daySchedule(calendar, date).preliminary) });
+    }
+    if (wanted && dates.get(wanted)?.length === homeworkDateChoices) break;
   }
-  return matches;
+  return key => dates.get(actual(key)) ?? [];
+}
+export function homeworkDates(calendar, key, now) {
+  return homeworkDateIndex(calendar, now, key)(key);
 }
 
 export const readHomework = (store, id) => store.setting(homeworkKey(id), { items: [], draft: null });

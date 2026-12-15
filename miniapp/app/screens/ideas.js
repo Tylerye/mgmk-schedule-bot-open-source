@@ -44,20 +44,20 @@ function BackButton() {
 export function ideasScreen(parent, root = false) {
   const w = words();
   listHost = make("div", null, "idea-wall");
-  parent.append(...(root ? [] : [BackButton()]), LargeTitle(w.ideas), Composer(), listHost);
+  parent.append(...(root ? [] : [BackButton()]), LargeTitle(w.ideas), Composer(listHost), listHost);
   paintList();
   // The screen is also redrawn when a short note appears; that must not refetch.
   if (!wall.loading && Date.now() - wall.loadedAt > 30000) void load();
 }
 
-function Composer() {
+function Composer(list) {
   const w = words(), card = Card(), field = make("textarea");
   const host = make("div", null, "idea-editor");
   const open = button(null, "primary idea-start", () => {
     field.value = wall.draft;
     update();
-    host.replaceChildren(card);
-    field.focus();
+    showEditor(true);
+    field.focus({ preventScroll: true });
   });
   open.append(icon("plus"), make("span", w.ideasLead));
   card.classList.add("idea-compose");
@@ -77,12 +77,18 @@ function Composer() {
   update();
   const foot = make("div", null, "idea-foot");
   foot.append(make("p", w.ideaPublic, "idea-note"), count);
-  const cancel = button(null, "icon-button", () => host.replaceChildren(open));
+  const cancel = button(null, "icon-button", () => showEditor(false));
   cancel.setAttribute("aria-label", w.back);
   cancel.append(icon("close"));
   foot.append(cancel);
   card.append(foot, field, submit);
-  host.append(wall.draft ? card : open);
+  // Keep the list out of the scroll range while Telegram resizes for the
+  // keyboard. An incoming list response can still update it in place.
+  function showEditor(editing) {
+    list.hidden = editing;
+    host.replaceChildren(editing ? card : open);
+  }
+  showEditor(Boolean(wall.draft));
   return host;
   async function post() {
     const text = field.value.trim();
@@ -94,7 +100,7 @@ function Composer() {
       filter = "open";
       wall.draft = ""; field.value = "";
       haptic("success");
-      host.replaceChildren(open);
+      showEditor(false);
       showToast(w.ideaSent);
     } catch (error) {
       wall.sending = false;

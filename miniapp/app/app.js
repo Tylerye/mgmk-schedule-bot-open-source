@@ -10,7 +10,7 @@ import { legalWords } from "./legal.js";
 import { drafts } from "./album-drafts.js";
 import { recoverAlbums, forgetPhotos, prunePhotos } from "./media.js";
 import { forgetDevicePhotos, pruneDevicePhotos } from "./device-photos.js";
-import { api, takeLaunch, timing, validAge } from "./start.js";
+import { api, bootstrapNotice, takeLaunch, timing, validAge } from "./start.js";
 import { applyScheme, snow, tabOrder, winterSeason, previewReady, loadPreview } from "./preview.js";
 import { openTeacherApply, TeacherWelcome, teacherGroups, teacherMode, teacherWeek } from "./preview.js";
 export { api, timing };
@@ -94,6 +94,8 @@ export function render(uploadOnly) {
   const policy = legalWords(state.lang);
   status.textContent = state.flash || (notice === "no-group" && teacherCover ? "" : notice === "deleted" || notice === "deleting" ? policy[notice] : words()[notice]) || "";
   status.hidden = !status.textContent;
+  const retry = !state.flash && ["offline", "timedOut", "unavailable", "updateFailed", "busy"].includes(notice);
+  if (retry && state.data) status.append(button(words().retryUpdate, "retry-update", () => void refresh()));
   progress.hidden = !(state.pending || state.upload || foreground || syncing);
   const all = renderedData !== state.data;
   const changed = all || renderedPending !== state.pending || renderedFlash !== state.flash;
@@ -114,6 +116,16 @@ export function render(uploadOnly) {
   renderedData = state.data; renderedPending = state.pending; renderedFlash = state.flash;
   if (policyOnly || (!state.data && notice !== "loading" && webApp)) {
     const host = document.querySelector("#content");
+    if (retry) {
+      status.hidden = true;
+      const panel = make("section", null, "retry-panel");
+      panel.setAttribute("role", "status");
+      panel.append(icon("clock"), make("h2", words()[notice]),
+        button(words().retryUpdate, "primary retry-update", () => void refresh()),
+        button(words().close, "secondary", () => webApp.close()));
+      host.append(panel);
+      return;
+    }
     const cover = policyOnly || consentPolicy || ["consent", "deleting", "deleted"].includes(notice) || (notice === "no-group" && teacherCover) ? Screen() : host;
     if (cover !== host) host.append(cover);
     if (policyOnly || consentPolicy) {
@@ -338,7 +350,7 @@ async function clearAccountCache() {
 }
 export function acceptBootstrap(result) { applyBootstrap(result); render(); }
 function applyBootstrap(result) {
-  if (teacherOnly(result)) result = { ...result, status: "ready", group: { id: "", label: "" }, homework: [], subjects: [], mediaLimits: {}, settings: null, week: { days: [] } };
+  result = readyView(result);
   teacherCover = result.status === "no-group" && result.preview ? result : null;
   if (result.status === "ready") {
     accept(result); notice = null;
@@ -360,6 +372,15 @@ function applyBootstrap(result) {
 }
 // A confirmed teacher without a student group still gets the teacher tabs.
 const teacherOnly = result => result.status === "no-group" && result.preview && result.teacher?.status === "approved";
+const readyView = result => teacherOnly(result)
+  ? { ...result, status: "ready", group: { id: "", label: "" }, homework: [], subjects: [], mediaLimits: {}, settings: null, week: { days: [] } }
+  : result;
+// Server time changes on every request. The previous study day is carried
+// locally for homework navigation and is not part of the server payload.
+function sameView(before, result) {
+  const content = ({ now, previousStudyDay, ...view }) => JSON.stringify(view);
+  return before?.status === "ready" && content(before) === content(readyView(result));
+}
 let teacherCover = null;
 let bootDate, minute, timer, dateRefreshPending = false, paintedDate = today();
 async function refresh(quiet = false, rollover = false) {
@@ -381,15 +402,24 @@ async function refresh(quiet = false, rollover = false) {
     }
     if (state.data !== before || state.pending || state.upload || syncing || (quiet && (hasOverlay() || document.activeElement?.matches("textarea,input")))) return;
     const received = performance.now();
-    applyBootstrap(result);
+    if (!quiet) minute = Math.floor(Date.now() / 60000);
     bootDate = /^\d{4}-\d{2}-\d{2}T/u.test(result.now ?? "") ? result.now.slice(0,10) : requestedDate;
     dateRefreshPending = today() !== bootDate;
+    if (quiet && !notice && !rollover && sameView(before, result)) {
+      if (teacherMode()) teacherWeek();
+      void recoverAlbums();
+      return;
+    }
+    applyBootstrap(result);
     if (launch) requestAnimationFrame(() => timing("render", received));
   } catch (error) {
     if (state.data !== before || state.pending || state.upload || syncing) return;
-    if ([403,404].includes(error.status)) { state.data = null; discardCache(); notice = "test"; }
-    else if (!quiet) notice = error.status === 429 ? "busy" : "offline";
-    else return;
+    if ([403,404].includes(error.status)) { state.data = null; discardCache(); notice = error.status === 403 ? "reopen" : "test"; }
+    else {
+      const next = bootstrapNotice(error);
+      if (quiet && (notice === next || hasOverlay() || document.activeElement?.matches("textarea,input"))) return;
+      notice = next;
+    }
   } finally {
     foreground = refreshing = false;
     if (!quiet) render();
@@ -412,7 +442,7 @@ if (policyOnly) {
     void refresh();
   });
 }
-window.addEventListener("online", () => { if (!hasOverlay()) void refresh(); });
+window.addEventListener("online", () => { if (notice === "offline" && !hasOverlay()) void refresh(); });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") tick(true);
 });

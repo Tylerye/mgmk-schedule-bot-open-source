@@ -10,6 +10,37 @@ import { transform } from "esbuild";
 const app = new URL("../miniapp/app/", import.meta.url);
 const bootSource = await readFile(new URL("boot-guard.js", app), "utf8");
 
+test("bootstrap distinguishes fetch, deadline, HTTP and response errors", async () => {
+  const source = (await readFile(new URL("start.js", app), "utf8")).replace(/^import .*$/gmu, "").replaceAll("export ", "");
+  let request;
+  const { api, bootstrapNotice } = runInNewContext(source + "\n({api, bootstrapNotice})", {
+    URLSearchParams, initData: "", state: {lang: "ru"}, AbortSignal, performance, fetch: async () => request(),
+  });
+  for (const [fail, expected] of [
+    [() => { throw new TypeError("fetch failed"); }, "offline"],
+    [() => { throw new DOMException("abort", "AbortError"); }, "timedOut"],
+    [() => { throw new DOMException("slow", "TimeoutError"); }, "timedOut"],
+    [() => new Response("", {status: 503}), "unavailable"],
+    [() => new Response("", {status: 429}), "busy"],
+    [() => new Response("broken json"), "updateFailed"],
+  ]) {
+    request = fail;
+    await assert.rejects(api("bootstrap"), error => bootstrapNotice(error) === expected);
+  }
+  assert.equal(bootstrapNotice(new TypeError("view")), "updateFailed");
+});
+
+test("returning to an unchanged view ignores only server time and local study history", async () => {
+  const source = await readFile(new URL("app.js", app), "utf8");
+  const same = runInNewContext(source.slice(source.indexOf("const teacherOnly ="), source.indexOf("let teacherCover =")) + "\nsameView");
+  const a = { status:"ready", now:"12:01", week:{days:[]}, homework:[], previousStudyDay:{date:"2026-12-12"} };
+  const b = { status:"ready", now:"12:02", week:{days:[]}, homework:[] };
+  assert.ok(same(a,b));
+  assert.ok(!same(a,{...b, homework:[{id:1}]}));
+  assert.ok(!same(a,{...b, teacher:{status:"rejected"}}));
+  assert.ok(!same(a,{status:"consent"}));
+});
+
 test("only teacher homework gets 30 seconds in the legacy WebView timer path", async () => {
   const script = (await readFile(new URL("start.js", app), "utf8")).replace(/^import .*$/gmu, "").replaceAll("export ", "");
   const waits = [];

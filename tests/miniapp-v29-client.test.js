@@ -319,10 +319,12 @@ test("idea filters count zeroes, remember selection locally and follow new and m
   nodes("idea-start")[0].click();
   const [field] = screen.findAll(el => el.tagName === "textarea");
   assert.equal(nodes("idea-compose").length, 1);
+  assert.equal(nodes("idea-wall")[0].hidden, true);
   field.value = "New idea";
   field.oninput();
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await nodes("idea-send")[0].click();
+  assert.equal(nodes("idea-wall")[0].hidden, false);
   assert.equal(selected(), 0);
   assert.deepEqual(counts(), ["1", "1", "2"]);
   assert.equal(nodes("idea-text")[0].text, "New idea");

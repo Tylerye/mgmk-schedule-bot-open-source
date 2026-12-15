@@ -1,7 +1,7 @@
 import { displayGroup } from "./catalog.js";
 import { addDays } from "../dates.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
-import { earliestHomework, homeworkCalendar, homeworkDates, listSubjects, normalizeHomework, projectHomework, readHomework } from "./homework.js";
+import { earliestHomework, homeworkCalendar, homeworkDateIndex, listSubjects, normalizeHomework, projectHomework, readHomework } from "./homework.js";
 import { homeworkAttachmentKey, homeworkMediaLimits, mediaCounts } from "./homework-media.js";
 import { subjectDisplay, subjectKey } from "./subjects.js";
 import { plannedDay, weekRange } from "./week.js";
@@ -122,11 +122,7 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false,
   if (v1 || anchor) through = addDays(today, 28);
   const data = await store.weekSchedules(user.group_id, from, through, countOpen ? miniAppOpenStatements(id, today) : []);
   const calendar = homeworkCalendar(data, today, through);
-  const datesBySubject = new Map();
-  const datesFor = key => {
-    if (!datesBySubject.has(key)) datesBySubject.set(key, homeworkDates(calendar, key, now));
-    return datesBySubject.get(key);
-  };
+  const datesFor = v1 && homeworkDateIndex(calendar, now);
   const days = Array.from({ length: 6 }, (_, index) => dayView(addDays(range.start, index), calendar, lang));
   if (thisMonday < range.start) days.push(...Array.from({ length: 6 }, (_, index) => dayView(addDays(thisMonday, index), calendar, lang)));
   if (v1) for (const monday of [lastMonday, nextMonday]) {
