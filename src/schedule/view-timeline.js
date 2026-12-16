@@ -1,5 +1,5 @@
 import bells from "../../config/bells.json" with { type: "json" };
-import { dayKey } from "../dates.js";
+import { bellEvents } from "./timeline.js";
 
 // The college table calls several gaps meals. For this group only the first
 // designated meal (after lesson 3 / Thursday information hour) is lunch.
@@ -8,8 +8,9 @@ export function scheduleViewTimeline(schedule) {
   const timeline = schedule.timeline ?? (schedule.lessons ?? []).map(lesson => ({
     type: "lesson", ...lesson, start: lesson.time?.[0] ?? null, end: lesson.time?.[1] ?? null,
   }));
-  const table = bells.effectiveFrom && schedule.date < bells.effectiveFrom ? bells.previous : bells;
-  const meal = (table?.[dayKey(schedule.date)] ?? []).find(event => event.type === "lunch");
+  // Both intervals on the shortened timetable are explicitly designated meals.
+  if (bells.shortDates.includes(schedule.date)) return timeline;
+  const meal = bellEvents(bells, schedule.date).find(event => event.type === "lunch");
   return timeline.map(event => event.type === "lunch" && !(event.start === meal?.start && event.end === meal?.end)
     ? { ...event, type: "large_break" } : event);
 }

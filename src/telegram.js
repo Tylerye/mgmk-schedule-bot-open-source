@@ -160,7 +160,7 @@ function isCompletedSchedule(schedule, now, timezone) {
   const { date } = schedule;
   const today = dateInTimezone(now, timezone);
   if (date < today) return true;
-  if (date > today) return false;
+  if (date > today || schedule.untimedLessons?.length) return false;
   const events = scheduleViewTimeline(schedule);
   return events.length > 0 && events.every((event) => event.end && eventHasEnded(date, event.end, now, timezone));
 }

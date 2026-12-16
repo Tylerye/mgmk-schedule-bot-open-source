@@ -323,7 +323,7 @@ export function teacherWeek() {
   }
   return week;
 }
-const lessonsOf = data => (data?.days ?? []).flatMap(day => day.events.filter(e => e.type === "lesson" && e.groups?.length).map(e => ({ ...e, date: day.date })));
+const lessonsOf = data => (data?.days ?? []).flatMap(day => day.events.concat(day.untimedLessons ?? []).filter(e => e.type === "lesson" && e.groups?.length).map(e => ({ ...e, date: day.date })));
 // Group navigation can show a curator group even when it has no lessons.
 function taughtGroups(data, curator, showCurator) {
   const groups = new Set(lessonsOf(data).flatMap(e => e.groups));
@@ -433,7 +433,7 @@ export async function assignSheet(preset = {}) {
     const choices = lessons.filter(e => e.group === preset.group);
     const pool = choices.length ? choices : lessons;
     const time = nowTime();
-    const past = pool.filter(e => e.date === date && e.start <= time);
+    const past = pool.filter(e => e.date === date && e.start && e.start <= time);
     const base = past[past.length - 1] ?? pool.find(e => e.date >= date) ?? pool[0];
     draft.group = base.group;
     draft.subject = base.subject;

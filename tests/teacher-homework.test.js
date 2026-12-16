@@ -226,6 +226,17 @@ test("one week survives a timeout, previous week grants only its own subjects, t
     await assert.rejects(run(input, async () => { throw Error("offline"); }), { status: 503 });
 });
 
+test("only structured lessons of the teacher on a shortened date count without a start", async t => {
+  const { env } = setup(t);
+  const event = { type: "lesson", number: 9, subject: "Химия", groups: ["2К"] };
+  const lookup = async () => Response.json({ ok: true, status: "ready", days: [
+    { date: "2026-12-24", events: [], untimedLessons: [event, { ...event, type: "curator_hour", subject: "Физика" }] },
+    { date: "2026-12-25", events: [], untimedLessons: [event] },
+  ] });
+  const result = await teacherHomework(env.DB, 1, { op: "options" }, lookup, null, now, "fixture");
+  assert.deepEqual(result.lessons, [{ date: "2026-12-24", start: null, group: "2К", subject: "Химия" }]);
+});
+
 test("curator navigation gives no assignment rights without personal lessons", async t => {
   const { env, sql } = setup(t);
   sql.prepare("UPDATE teacher_settings SET value=? WHERE key='apply:1'").run(JSON.stringify({ ...teacher, curator: "8Са" }));

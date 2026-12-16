@@ -17,7 +17,9 @@ const nextAfterLesson = { keep: "done", done: "delete", delete: "keep" };
 const expiresAfterLesson = mode => mode === "done" || mode === "delete";
 const homeworkKey = id => "homework:" + id;
 const short = (value, max) => Array.from(value).slice(0, max).join("");
-const subjectsOf = schedule => (schedule?.lessons ?? []).flatMap(lesson => lesson.variants.map(variant => subjectName(variant.subject)).filter(Boolean));
+const allLessons = schedule => schedule?.untimedLessons
+  ? (schedule.lessons ?? []).concat(schedule.untimedLessons) : schedule?.lessons ?? [];
+const subjectsOf = schedule => allLessons(schedule).flatMap(lesson => lesson.variants.map(variant => subjectName(variant.subject)).filter(Boolean));
 
 export async function homeworkTimetable(store, group, now, from) {
   const today = dateInTimezone(now, zone), rangeEnd = addDays(today, 28);
@@ -41,7 +43,8 @@ export function homeworkCalendar({ schedules, plan, publishedDates }, today, ran
     if (date < plan.effectiveFrom || !subjectsOf(schedule).some(name => subjectKey(name) === genericPractice)) continue;
     const project = lesson => !lesson.variants ? lesson : { ...lesson, variants: lesson.variants.map(v =>
       ({ ...v, subject: practiceName(v.subject, practice) })) };
-    published.set(date, { ...schedule, lessons: schedule.lessons.map(project), timeline: schedule.timeline?.map(project) });
+    published.set(date, { ...schedule, lessons: schedule.lessons.map(project),
+      ...(schedule.untimedLessons && { untimedLessons: schedule.untimedLessons.map(project) }), timeline: schedule.timeline?.map(project) });
   }
   return { today, rangeEnd, plan, published, practice };
 }
@@ -67,6 +70,8 @@ function lessonKeys(calendar, date, after, started = false) {
   const slot = after ? date + ":" + after + ":" + started : date;
   if (!days.has(slot)) {
     const schedule = daySchedule(calendar, date);
+    // A lesson with no bell counts on a full date, but cannot be
+    // promised as a future occurrence after a time-of-day cutoff.
     const names = subjectsOf(after ? { lessons: schedule?.timeline?.filter(lesson =>
       lesson.type === "lesson" && lessonStillAhead(lesson, after, started)) } : schedule);
     const keys = calendar.subjectKeys ??= new Map();
@@ -120,6 +125,7 @@ export function lessonOver(item, schedule, now) {
   const key = subjectKey(item.subject);
   const lessons = scheduleViewTimeline(schedule).filter(event => event.type === "lesson");
   const matches = lesson => lesson.variants.some(variant => subjectKey(variant.subject) === key);
+  if (schedule.untimedLessons?.some(matches)) return false;
   let index = lessons.findIndex(matches);
   if (index < 0) return false;
   while (lessons[index + 1]?.number === lessons[index].number + 1 && matches(lessons[index + 1])) index++;
@@ -252,7 +258,7 @@ export function orderedHomework(items, schedule, group, date, includeUnnumbered 
   if (!due.length) return [];
   if (unknownDay(schedule)) return due.map(item => ({ item: { ...item, uncertainDate: true } }));
   const lessonNumbers = new Map();
-  for (const lesson of schedule?.lessons ?? []) for (const { subject } of lesson.variants) {
+  for (const lesson of allLessons(schedule)) for (const { subject } of lesson.variants) {
     const key = subjectKey(practiceName(subject, practice));
     lessonNumbers.set(key, Math.min(lesson.number, lessonNumbers.get(key) ?? Infinity));
   }

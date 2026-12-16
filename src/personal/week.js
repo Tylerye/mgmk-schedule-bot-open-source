@@ -1,7 +1,7 @@
 import bells from "../../config/bells.json" with { type: "json" };
 import { addDays, dateInTimezone, dayKey, timeInTimezone } from "../dates.js";
 import { escapeHtml } from "../schedule/format.js";
-import { buildScheduleTimeline } from "../schedule/timeline.js";
+import { bellEvents, buildScheduleTimeline } from "../schedule/timeline.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { planEntryVariants } from "./subjects.js";
 import { displayGroup } from "./catalog.js";
@@ -15,15 +15,22 @@ export function weekRange(now) {
   return { today, start, end: addDays(start, 5) };
 }
 
-export function plannedDay(plan, date) {
+export function plannedDay(plan, date, options) {
   const day = date >= plan?.effectiveFrom ? plan.days[dayKey(date)] : null;
   if (!day) return null;
   const lessons = day.lessons.map(([number, entry, room]) =>
     ({ number, variants: planEntryVariants(entry, room), notes: [] }));
-  const table = bells.effectiveFrom && date < bells.effectiveFrom ? bells.previous : bells;
-  const events = (table?.[dayKey(date)] ?? []).filter(event =>
+  const events = bellEvents(bells, date, options).filter(event =>
     !["curator_hour", "information_hour"].includes(event.type) || day.hours.includes(event.type));
-  return { date, lessons, timeline: buildScheduleTimeline(lessons, events), notes: [], statuses: [], preliminary: true };
+  const notes = [];
+  const timed = options?.regular || !bells.shortDates.includes(date) ? lessons : lessons.filter(lesson => {
+    if (events.some(event => event.type === "lesson" && event.number === lesson.number)) return true;
+    const details = lesson.variants.map(v => [v.subject, v.room, v.teacher].filter(Boolean).join(" · ")).join(" / ");
+    notes.push({ text: lesson.number + "-й урок: время не указано, уточните в колледже · " + details });
+    return false;
+  });
+  return { date, lessons: timed, ...(notes.length && { untimedLessons: lessons.filter(l => !timed.includes(l)) }),
+    timeline: buildScheduleTimeline(timed, events), notes, statuses: [], preliminary: true };
 }
 
 function dayBlocks(schedule, user, branded) {
@@ -90,7 +97,7 @@ export function weekPage({ schedules, plan, publishedDates }, user, range, brand
       : "<p>" + dayTitle(day) + "<br>" + day.blocks[0][0] + "</p>").join("");
   const available = days.filter(day => day.schedule);
   const brief = days.map(day => dayTitle(day) + "\n" + (day.schedule
-    ? (en ? "Classes: " : "Пар: ") + day.schedule.lessons.length
+    ? (en ? "Classes: " : "Пар: ") + (day.schedule.lessons.length + (day.schedule.untimedLessons?.length ?? 0))
     : day.blocks[0][0])).join("\n\n");
   const fallback = summary + "\n\n" + brief;
   const fitsInText = textLength(full) <= 3900;

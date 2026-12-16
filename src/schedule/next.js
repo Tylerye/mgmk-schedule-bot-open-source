@@ -3,14 +3,14 @@ import { escapeHtml } from "./format.js";
 import { scheduleViewTimeline } from "./view-timeline.js";
 
 const CLASSES = new Set(["lesson", "information_hour", "curator_hour"]);
-const BREAKS = { break: "☕ Перемена", large_break: "🌿 Большая перемена", lunch: "🍽 Обед" };
+const BREAKS = { assembly: "Организационный момент", break: "☕ Перемена", large_break: "🌿 Большая перемена", lunch: "🍽 Обед" };
 const validTime = (value) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value ?? "");
 
 export function selectNextEvent(schedule, now, timezone = "Europe/Minsk") {
   if (!schedule || schedule.date !== dateInTimezone(now, timezone)) return { status: "missing" };
   const timeline = scheduleViewTimeline(schedule);
   const classes = timeline.filter((event) => CLASSES.has(event.type));
-  if (!classes.length) return { status: "empty" };
+  if (!classes.length) return { status: schedule.untimedLessons?.length ? "unknown" : "empty" };
   if (classes.some((event) => !validTime(event.start) || !validTime(event.end) || event.start >= event.end)) {
     return { status: "unknown" };
   }
@@ -19,7 +19,7 @@ export function selectNextEvent(schedule, now, timezone = "Europe/Minsk") {
   const current = ordered.find((event) => event.start <= time && time < event.end);
   if (current) return { status: "current", event: current, minutes: minutesFromTime(current.end) - minutesFromTime(time) };
   const next = ordered.find((event) => time < event.start);
-  if (!next) return { status: "finished" };
+  if (!next) return { status: schedule.untimedLessons?.length ? "unknown" : "finished" };
   const pause = timeline.find((event) => BREAKS[event.type] && validTime(event.start) && validTime(event.end)
     && event.start <= time && time < event.end);
   return { status: "next", event: next, pause, minutes: minutesFromTime(next.start) - minutesFromTime(time) };

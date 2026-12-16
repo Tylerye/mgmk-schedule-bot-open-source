@@ -84,7 +84,7 @@ export function buildScheduleWidget(schedule, user) {
   const en = user.language === "en";
   const w = t(user);
   const label = en ? schedule.date : dateTitle(schedule.date);
-  const events = scheduleViewTimeline(schedule).filter(event => ["lesson", "curator_hour", "information_hour"].includes(event.type));
+  const events = scheduleViewTimeline(schedule).filter(event => ["lesson", "assembly", "curator_hour", "information_hour"].includes(event.type));
   const rows = events.map(event => {
     const variants = event.variants ?? [];
     const title = variants.map(variant => variant.subject).filter((subject, i, all) => all.indexOf(subject) === i).join(" / ") || w[event.type] || w.lesson;

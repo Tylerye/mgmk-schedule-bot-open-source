@@ -43,12 +43,12 @@ export async function publishTeacher(store, item, now, reserve) {
     const card = await store.card(user, date);
     if (view && card?.parts[0]?.id !== view.messageId) return "skipped";
     const future = date > today;
-    const eligible = events.some(e => future || e.end > time);
+    const eligible = day.notes?.length || events.some(e => future || e.end > time);
     const issue = eligible && (item.start || time >= "06:30") && (!future || time >= "16:00" || (item.start && outcome === "skipped")) && !upcoming;
     if (future && issue) upcoming = true;
     if (!card && !issue) continue;
-    const hash = createHash("sha256").update(JSON.stringify([date, events])).digest("hex");
-    const schedule = { teacherDay: true, label, curator: curator ?? null, date, timeline: events, hash, dataset };
+    const hash = createHash("sha256").update(JSON.stringify(day.notes?.length ? [date, events, day.notes] : [date, events])).digest("hex");
+    const schedule = { teacherDay: true, label, curator: curator ?? null, date, timeline: events, ...(day.notes?.length && { notes: day.notes }), hash, dataset };
     if (card?.schedule_hash === hash && card.schedule?.label === label && card.schedule?.dataset === dataset
       && card.schedule.curator === schedule.curator && !view && !item.start) continue;
     const jobId = `${id}:card:${date}`;

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { dayKey, parseScheduleDate } from "../dates.js";
+import { parseScheduleDate } from "../dates.js";
 import { isExactGroup, looksLikeGroup, normalizeGroupName } from "../group.js";
-import { buildScheduleTimeline } from "./timeline.js";
+import { bellEvents, buildScheduleTimeline } from "./timeline.js";
 import { mergedStudentRoom, outsideLessonMark, studentTableLine } from "./student-table.js";
 
 function cleanCell(value) {
@@ -41,17 +41,23 @@ function appendContinuation(entry, row) {
 }
 
 export function applyBellSchedule(schedule, { bells, displayGroup = "8Са" }) {
-  const scheduleSet = bells.previous && schedule.date < bells.effectiveFrom ? bells.previous : bells;
-  const dayEvents = scheduleSet[dayKey(schedule.date)] ?? [];
-  const timeline = buildScheduleTimeline(schedule.lessons, dayEvents);
+  const dayEvents = bellEvents(bells, schedule.date);
+  // Keep late PDF rows visible without giving them a made-up time or
+  // rejecting the whole document. Reapplying bells must keep those rows.
+  const source = [...schedule.lessons, ...(schedule.untimedLessons ?? [])];
+  const untimed = bells.shortDates?.includes(schedule.date)
+    ? source.filter(row => !dayEvents.some(e => e.type === "lesson" && e.number === row.number)) : [];
+  const timeline = buildScheduleTimeline(untimed.length ? source.filter(row => !untimed.includes(row)) : source, dayEvents);
   const result = {
     ...schedule,
     displayGroup,
     lessons: timeline.filter((event) => event.type === "lesson"),
     timeline,
   };
+  if (untimed.length) result.untimedLessons = untimed.map(({ start, end, time, type, ...lesson }) => lesson);
+  else delete result.untimedLessons;
   result.hash = createHash("sha256")
-    .update(JSON.stringify({ date: result.date, group: result.canonicalGroup, lessons: result.lessons, timeline: result.timeline }))
+    .update(JSON.stringify({ date: result.date, group: result.canonicalGroup, lessons: result.lessons, timeline: result.timeline, untimed: result.untimedLessons }))
     .digest("hex");
   return result;
 }

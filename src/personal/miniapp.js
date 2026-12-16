@@ -16,7 +16,7 @@ export function appMedia(item) {
 
 const utf8 = new TextEncoder();
 const maxBytes = 64 * 1024;
-const types = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break",
+const types = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break", assembly: "break",
   information_hour: "break", curator_hour: "break" };
 const short = (value, limit = 180) => typeof value === "string" ? value.slice(0, limit) : null;
 
@@ -28,7 +28,8 @@ function dayView(date, calendar, lang) {
     const type = types[event.type];
     if (type !== "lesson") {
       const subject = event.type === "information_hour" ? (lang === "en" ? "Information period" : "Информационный час")
-        : event.type === "curator_hour" ? (lang === "en" ? "Tutor period" : "Кураторский час") : null;
+        : event.type === "curator_hour" ? (lang === "en" ? "Tutor period" : "Кураторский час")
+        : event.type === "assembly" ? (lang === "en" ? "Morning assembly" : "Организационный момент") : null;
       return [{ type, start: event.start, end: event.end, ...(subject && { subject }) }];
     }
     const variants = (event.variants ?? []).slice(0, 12).map(variant => ({

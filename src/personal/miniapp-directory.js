@@ -1,3 +1,5 @@
+import bells from "../../config/bells.json" with { type: "json" };
+import { bellEvents } from "../schedule/timeline.js";
 import { addDays, dayKey, dateInTimezone, timeInTimezone } from "../dates.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { displayGroup, groupKey } from "./catalog.js";
@@ -11,7 +13,7 @@ const LATIN = { A: "А", B: "В", C: "С", E: "Е", H: "Н", K: "К", M: "М", O
   a: "а", c: "с", e: "е", o: "о", p: "р", x: "х", y: "у", k: "к" };
 const short = (value, limit = 180) => typeof value === "string" ? value.slice(0, limit) : "";
 const clean = value => String(value ?? "").normalize("NFKC").replace(/\s+/gu, " ").trim();
-const plain = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break",
+const plain = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break", assembly: "assembly",
   information_hour: "information_hour", curator_hour: "curator_hour" };
 
 // Case, ё/е and Latin look-alikes never split one person or one room.
@@ -109,7 +111,8 @@ function groupEvents(schedule, lang) {
     if (!type) return [];
     if (type !== "lesson") {
       const subject = type === "information_hour" ? (lang === "en" ? "Information period" : "Информационный час")
-        : type === "curator_hour" ? (lang === "en" ? "Tutor period" : "Кураторский час") : null;
+        : type === "curator_hour" ? (lang === "en" ? "Tutor period" : "Кураторский час")
+        : type === "assembly" ? (lang === "en" ? "Morning assembly" : "Организационный момент") : null;
       return [{ type: subject ? "break" : type, start: event.start, end: event.end, ...(subject && { subject }) }];
     }
     const variants = (event.variants ?? []).slice(0, 12).map(variant => ({
@@ -125,9 +128,27 @@ function dayNotes(schedule) {
 
 // Lessons of one teacher or room across groups. A stream lesson (one teacher,
 // one room, several groups) becomes one event listing every group.
+function searchableLessons(schedule) {
+  const timed = lessons(schedule);
+  return schedule.untimedLessons ? timed.concat(schedule.untimedLessons) : timed;
+}
+
+function detailDay(date, entries, published, rows) {
+  const events = [], notes = [], untimedLessons = [];
+  for (const event of rows) {
+    if (event.start && event.end) events.push(event);
+    else {
+      untimedLessons.push({ type: event.type, number: event.number, subject: event.subject, groups: event.groups });
+      notes.push(short([event.number + "-й урок · время уточните в колледже", event.subject,
+        event.groups.join(", "), event.room, event.teacher].filter(Boolean).join(" · "), 500));
+    }
+  }
+  return { ...dayShell(date, entries, published), events, ...(notes.length && { notes: notes.slice(0, 8), untimedLessons }) };
+}
+
 function matchingEvents(entries, match) {
   const events = new Map();
-  for (const { schedule, label } of entries) for (const lesson of lessons(schedule)) for (const variant of lesson.variants ?? []) {
+  for (const { schedule, label } of entries) for (const lesson of searchableLessons(schedule)) for (const variant of lesson.variants ?? []) {
     if (!match(variant)) continue;
     const key = [lesson.number, lesson.start, fold(variant.subject), fold(variant.room), fold(variant.teacher)].join("|");
     const event = events.get(key) ?? { type: "lesson", number: lesson.number, start: lesson.start, end: lesson.end,
@@ -135,7 +156,7 @@ function matchingEvents(entries, match) {
     if (!event.groups.includes(label)) event.groups.push(label);
     events.set(key, event);
   }
-  return [...events.values()].sort((a, b) => a.start.localeCompare(b.start) || a.number - b.number
+  return [...events.values()].sort((a, b) => (a.start ?? "99").localeCompare(b.start ?? "99") || a.number - b.number
     || a.room.localeCompare(b.room, "ru"));
 }
 
@@ -166,7 +187,7 @@ export function weeklyTeacherIndex(manifest, entries) {
   for (let i = 0; i < 7; i++) {
     const date = addDays(manifest.effectiveFrom, i);
     days[dayKey(date)] = teacherBuckets(entries.flatMap(([, plan]) => {
-      const schedule = plannedDay({ ...plan, effectiveFrom: manifest.effectiveFrom }, date);
+      const schedule = plannedDay({ ...plan, effectiveFrom: manifest.effectiveFrom }, date, { regular: true });
       return schedule ? [{ schedule, label: displayGroup(plan.label) }] : [];
     }));
   }
@@ -310,7 +331,13 @@ async function readSources(store, from, to, needle, planNeedle, { allPlans = fal
       const plan = JSON.parse(rows[0].teacherPlan);
       const visible = new Set(plan.presence.flatMap(([raw, days]) => raw.includes(planNeedle) ? days : []));
       for (const date of missing) if (date >= manifest.effectiveFrom && visible.has(dayKey(date))) {
-        const events = plan.days[dayKey(date)]?.[surname] ?? [];
+        // A weekly index can predate the announcement and is keyed by weekday.
+        // Apply the exception to a copy for this date only.
+        const usual = plan.days[dayKey(date)]?.[surname] ?? [];
+        const events = !bells.shortDates.includes(date) ? usual : usual.map(event => {
+          const slot = bellEvents(bells, date).find(item => item.number === event.number);
+          return { ...event, start: slot?.start ?? null, end: slot?.end ?? null };
+        });
         indexed.set(date, events);
         size += JSON.stringify(events).length;
         byDate.set(date, [{ plan: true }]);
@@ -356,7 +383,9 @@ async function basisDay(store, today) {
 }
 
 function freeRooms(entries, time) {
-  const rooms = new Map();
+  const rooms = new Map(), uncertain = new Set();
+  for (const { schedule } of entries) for (const lesson of schedule.untimedLessons ?? [])
+    for (const variant of lesson.variants) for (const room of splitRooms(variant.room)) uncertain.add(fold(room));
   let first = null, last = null;
   for (const { schedule } of entries) for (const lesson of lessons(schedule)) for (const variant of lesson.variants ?? []) {
     for (const room of splitRooms(variant.room)) {
@@ -367,6 +396,8 @@ function freeRooms(entries, time) {
     if (!first || lesson.start < first) first = lesson.start;
     if (!last || lesson.end > last) last = lesson.end;
   }
+  if ((!first || time >= last) && entries.some(entry => entry.schedule.untimedLessons?.length))
+    return { state: "unknown", time, at: null, rooms: [] };
   if (!first) return { state: "no-classes", time, at: null, rooms: [] };
   if (time >= last) return { state: "after", time, at: null, rooms: [] };
   // In a break or before classes, answer for the next lesson that starts.
@@ -375,7 +406,7 @@ function freeRooms(entries, time) {
     : all.map(([start]) => start).filter(start => start > time).sort()[0];
   const free = [];
   for (const { label: room, slots } of rooms.values()) {
-    if (slots.some(([start, end]) => start <= at && at < end)) continue;
+    if (uncertain.has(fold(room)) || slots.some(([start, end]) => start <= at && at < end)) continue;
     const next = slots.map(([start]) => start).filter(start => start > at).sort()[0] ?? null;
     free.push({ id: room, label: room, until: next });
   }
@@ -389,7 +420,7 @@ async function listView(store, kind, now, context) {
   const date = await basisDay(store, today);
   const { byDate, plans } = await sources(store, date, date, "", "", { allPlans: true, context });
   const entries = byDate.get(date) ?? [];
-  const variants = [...entries.flatMap(({ schedule }) => lessons(schedule).flatMap(lesson => lesson.variants ?? [])), ...planVariants(plans)];
+  const variants = [...entries.flatMap(({ schedule }) => searchableLessons(schedule).flatMap(lesson => lesson.variants ?? [])), ...planVariants(plans)];
   if (kind === "teacher") {
     const names = variants.map(variant => variant.teacher);
     return { ok: true, status: "ready", kind, date, items: teacherIndex(names).items.slice(0, MAX_ITEMS).map(({ id, label }) => ({ id, label })) };
@@ -446,9 +477,9 @@ async function view(store, userId, query, now, context) {
       { context, surname: /^[\p{L}'’-]+$/u.test(surname) ? surname : undefined });
     const days = dates(span.start, span.end).map(date => {
       const entries = byDate.get(date) ?? [];
-      return { ...dayShell(date, entries, published), events: indexed.has(date)
+      return detailDay(date, entries, published, indexed.has(date)
         ? indexed.get(date).filter(event => teacherMatches(event.teacher, key))
-        : matchingEvents(entries, variant => teacherMatches(variant.teacher, key)) };
+        : matchingEvents(entries, variant => teacherMatches(variant.teacher, key)));
     });
     const seen = days.flatMap(day => day.events.map(event => event.teacher));
     const index = teacherIndex(seen);
@@ -463,7 +494,7 @@ async function view(store, userId, query, now, context) {
   const { published, byDate } = await sources(store, span.start, span.end, needle, needle, { context });
   const days = dates(span.start, span.end).map(date => {
     const entries = byDate.get(date) ?? [];
-    return { ...dayShell(date, entries, published), events: matchingEvents(entries, variant => splitRooms(variant.room).some(part => fold(part) === roomKey)) };
+    return detailDay(date, entries, published, matchingEvents(entries, variant => splitRooms(variant.room).some(part => fold(part) === roomKey)));
   });
   return { ...base, status: "ready", id: room, label: room, days };
 }

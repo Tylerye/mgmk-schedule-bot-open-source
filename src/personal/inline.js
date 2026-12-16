@@ -167,6 +167,10 @@ function dayLabel(date, today, language) {
 export function summarizeSchedule(schedule, language = "ru") {
   const w = words[lang(language)];
   const lessons = scheduleViewTimeline(schedule).filter(event => event.type === "lesson");
+  if (schedule.untimedLessons?.length) {
+    const total = lessons.length + schedule.untimedLessons.length;
+    return total + " " + w.lessons(total);
+  }
   if (!lessons.length) {
     const status = schedule.statuses?.[0]?.text;
     return status ? Array.from(status).slice(0, 80).join("") : w.none;
@@ -195,7 +199,7 @@ export function renderInlineSchedule(schedule, { today, now = new Date(), langua
   for (const event of timeline) lines.push("", ...personalEventLines(event, user, { branded }));
   const notes = (schedule.notes ?? []).filter(note => note?.text && !(schedule.degraded && note.text === degradedNotice));
   for (const item of [...(schedule.statuses ?? []), ...notes]) if (item?.text) lines.push("", escapeHtml(item.text));
-  if (!timeline.some(event => event.type === "lesson") && !(schedule.statuses ?? []).length) lines.push("", "<i>" + w.none + "</i>");
+  if (!timeline.some(event => event.type === "lesson") && !schedule.untimedLessons?.length && !(schedule.statuses ?? []).length) lines.push("", "<i>" + w.none + "</i>");
   const footer = "<i>" + w.fresh + " " + timeInTimezone(now, zone) + " · @" + bot + "</i>";
   // One message only: Telegram's limit is 4096 characters after parsing.
   let body = head;

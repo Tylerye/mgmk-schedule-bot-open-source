@@ -20,7 +20,7 @@ export const words = {
     resume: "Возобновить автообновления", back: "Назад", more: "Далее", choose: "<b>В какой ты группе?</b>\n\nНайди свою в списке или просто напиши ее название сюда",
     missing: "<b>Расписания на этот день пока нет</b>\n\nКогда колледж опубликует расписание, бот пришлет его сюда",
     full: "Показать все пары", compact: "Скрывать прошедшие", past: "Прошедшие пары", remaining: "Оставшиеся пары", ended: "На сегодня все", lesson: "урок", room: "Кабинет",
-    break: "Перемена", large_break: "Большая перемена", lunch: "Обед", curator_hour: "Кураторский час", information_hour: "Информационный час",
+    assembly: "Организационный момент", break: "Перемена", large_break: "Большая перемена", lunch: "Обед", curator_hour: "Кураторский час", information_hour: "Информационный час",
     supportText: "<b>Поддержать автора</b>\n\nВсе функции бесплатны\nПоддержка автора добровольная",
     donate: "Реквизиты", later: "Позже", details: "<b>Реквизитов пока нет</b>", closed: "<b>Привет! Это расписание МГМК</b>\n\nКакой день посмотрим?",
     helpText: "<b>Как пользоваться</b>\n\n«Сегодня» и «Завтра» открывают пары на день\nЕсли расписания еще нет, нажми «Ближайший день»\n\n«На неделю» показывает учебные дни с понедельника по субботу\n\nВ любом чате напиши @MGMK_app и группу, например @MGMK_app 22МД завтра\n\nВ «Мое ДЗ» нажми «Записать ДЗ», выбери предмет, отправь задание и выбери дату\n\nЗакреп и уведомления можно изменить в настройках",
@@ -36,7 +36,7 @@ export const words = {
     resume: "Resume automatic updates", back: "Back", more: "Next", choose: "<b>Which group are you in?</b>\n\nPick yours below or type its name here",
     missing: "<b>No timetable for this day yet</b>\n\nThe bot will post it here when it’s ready",
     full: "Show all classes", compact: "Hide finished classes", past: "Finished classes", remaining: "Remaining classes", ended: "All done for today", lesson: "lesson", room: "Room",
-    break: "Break", large_break: "Long break", lunch: "Lunch", curator_hour: "Tutor period", information_hour: "Information period",
+    assembly: "Morning assembly", break: "Break", large_break: "Long break", lunch: "Lunch", curator_hour: "Tutor period", information_hour: "Information period",
     supportText: "<b>Want to support the bot?</b>\n\nAll features are free\nSupporting the author is optional",
     donate: "Payment details", later: "Later", details: "<b>Payment details aren’t available yet</b>", closed: "<b>Hey! This is the МГМК timetable</b>\n\nWhich day do you want to see?",
     helpText: "<b>How to use the bot</b>\n\nTap Today or Tomorrow for your classes. If the timetable is missing, tap Next school day\n\nThis week shows Monday through Saturday\n\nIn any chat, type @MGMK_app and a group, for example @MGMK_app 22МД tomorrow\n\nIn My homework, tap Add homework, choose a subject, send the task and pick a date\n\nOpen Settings to change pins and alerts",
@@ -185,8 +185,8 @@ export function subjectChanges(before, after, language = "ru") {
   if (!before) return [];
   const w = words[language];
   const subjects = l => [...new Set(l.variants.map(v => v.subject))].sort().join(" / ");
-  const a = new Map(before.lessons.map(l => [l.number, subjects(l)]));
-  const b = new Map(after.lessons.map(l => [l.number, subjects(l)]));
+  const byNumber = day => new Map(day.lessons.concat(day.untimedLessons ?? []).map(l => [l.number, subjects(l)]));
+  const a = byNumber(before), b = byNumber(after);
   const changes = [...new Set([...a.keys(), ...b.keys()])].sort((x, y) => x - y).flatMap(n => {
     if (a.get(n) === b.get(n)) return [];
     return [`${n} ${w.lesson}: ${!a.has(n) ? `${w.added} — ${b.get(n)}` : !b.has(n) ? `${w.removed} — ${a.get(n)}` : `${a.get(n)} → ${b.get(n)}`}`];
@@ -297,7 +297,7 @@ export function renderPersonal(schedule, user, { mode = "compact", now = new Dat
   }
   const notes = schedule.degraded ? schedule.notes.filter(n => n.text !== degradedNotice) : schedule.notes;
   for (const n of [...schedule.statuses, ...notes]) lines.push("", ...textLines(n.text));
-  if (!visible && schedule.lessons.length) lines.push("", `<i>${w.ended}</i>`);
+  if (!visible && schedule.lessons.length && !schedule.untimedLessons?.length) lines.push("", `<i>${w.ended}</i>`);
   if (schedule.degraded?.rows.length)
     lines.push("", ...schedule.degraded.rows.map(row => `<code>${escapeHtml(row)}</code>`));
   const bodies = []; let body = "";

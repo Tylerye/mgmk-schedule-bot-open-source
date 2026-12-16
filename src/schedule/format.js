@@ -60,6 +60,7 @@ function formatEvent(event, completed, branded) {
     const label = `Перемена · ${eventDuration(event)} минут · ${event.start}–${event.end}`;
     block = branded ? `${themeIcon("break", true)} <u><i>${label}</i></u>` : `<u>☕ ${label}</u>`;
   }
+  else if (event.type === "assembly") block = `<u>Организационный момент · ${event.start}–${event.end}</u>`;
   else if (event.type === "large_break") block = `<u>${branded ? themeIcon("large_break", true) : "🌿"} Большая перемена · ${eventDuration(event)} минут · ${event.start}–${event.end}</u>`;
   else if (event.type === "lunch") {
     const lunch = `${branded ? themeIcon("lunch", true) : "🍽"} ОБЕД · ${eventDuration(event)} минут · ${event.start}–${event.end}`;
@@ -137,11 +138,15 @@ export function formatScheduleMessage(schedule, {
       || (schedule.date === today && event.end <= currentTime))),
   }));
   const visible = mode === "compact" ? eventStates.filter(({ completed }) => !completed) : eventStates;
-  if (mode === "compact" && (completed || visible.length === 0)) {
+  if (mode === "compact" && !schedule.untimedLessons?.length && (completed || visible.length === 0)) {
     blocks.push(branded ? heading("completed", "Учебный день завершён", true) : "✅ Учебный день завершён");
   }
   else {
     blocks.push(...visible.map(({ event, completed }) => formatEvent(event, mode === "full" && completed, branded)));
+  }
+  for (const row of schedule.untimedLessons ?? []) {
+    const details = [row.subject, ...(row.subjectVariants ?? []), ...(row.rooms ?? []), ...(row.teachers ?? [])];
+    blocks.push(`<b>${row.number} урок · время уточните в колледже</b>\n${joinValues(details)}`);
   }
   return blocks.join("\n\n");
 }

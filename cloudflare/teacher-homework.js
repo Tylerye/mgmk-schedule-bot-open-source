@@ -1,3 +1,4 @@
+import bells from "../config/bells.json" with { type: "json" };
 import { subjectId } from "../miniapp/app/subjects.js";
 import { addDays, dateInTimezone } from "../src/dates.js";
 import { displayGroup, groupKey, isGroupLabel } from "../src/personal/catalog.js";
@@ -84,12 +85,17 @@ async function weekLessons(personal, scope, id, previewUsername, botDay, signal)
     }
   }
   const lessons = [];
-  for (const { date, events } of data.days) for (const event of events) {
-    if (event.type !== "lesson" || !event.start) continue;
-    const subject = field(event.subject, 80);
-    if (!subject) continue;
-    for (const name of event.groups ?? []) if (isGroupLabel(name))
-      lessons.push({ date, start: event.start, group: displayGroup(name), subject });
+  // Only the authenticated teacher's own directory can supply these rows.
+  // Never infer an assignment right from notes, a room or a curator hour.
+  for (const { date, events, untimedLessons } of data.days) {
+    const late = bells.shortDates.includes(date) && Array.isArray(untimedLessons)
+      ? untimedLessons.filter(e => e.type === "lesson" && Number.isInteger(e.number) && e.number > 8 && e.number <= 24) : [];
+    for (const event of events.filter(e => e.type === "lesson" && e.start).concat(late)) {
+      const subject = field(event.subject, 80);
+      if (!subject) continue;
+      for (const name of event.groups ?? []) if (isGroupLabel(name))
+        lessons.push({ date, start: event.start ?? null, group: displayGroup(name), subject });
+    }
   }
   if (scope) {
     lessonCache.delete(key);

@@ -188,6 +188,10 @@ function GroupGrid(items, choose, {selected, compact = false, marks = false} = {
 }
 function freeRooms(free) {
   const box = make("div"), w = words();
+  if (free.state === "unknown") {
+    box.append(SectionHeader(state.lang === "en" ? "Some class times are unknown" : "Время некоторых уроков уточняется"));
+    return box;
+  }
   box.append(SectionHeader(free.state === "lessons" ? w.freeNow : ["before","break"].includes(free.state) ? w.freeAt(free.at) : free.state === "after" ? w.classesOver : w.noClasses));
   const row = make("div",null,"free-list");
   for (const room of free.rooms) {

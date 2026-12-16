@@ -22,7 +22,7 @@ function renderingFor(record, config, now, pinned) {
   }));
   const currentTime = timeInTimezone(now, config.timezone);
   const dayFinished = record.schedule.date < today || (record.schedule.date === today
-    && events.length > 0
+    && !record.schedule.untimedLessons?.length && events.length > 0
     && events.every((event) => event.end && event.end <= currentTime));
   if (dayFinished && !record.completionViewInitialized) {
     if (record.viewMode !== "full") record.viewMode = "compact";

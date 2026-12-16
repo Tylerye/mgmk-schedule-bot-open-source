@@ -26,9 +26,14 @@ export function validGroupResult(schedule) {
   if (!schedule || !bounded(schedule) || !validDate(schedule.date) || typeof schedule.hash !== "string"
     || !/^[a-f0-9]{64}$/.test(schedule.hash) || !Array.isArray(schedule.lessons) || schedule.lessons.length > 64
     || schedule.lessons.some(item => !lesson(item)) || new Set(schedule.lessons.map(item => item.number)).size !== schedule.lessons.length) return false;
+  if (schedule.untimedLessons !== undefined) {
+    const rows = schedule.untimedLessons;
+    if (!Array.isArray(rows) || rows.some(item => !lesson(item) || item.start !== undefined || item.end !== undefined)
+      || new Set([...schedule.lessons, ...rows].map(item => item.number)).size !== schedule.lessons.length + rows.length) return false;
+  }
   if (schedule.timeline !== undefined) {
     if (!Array.isArray(schedule.timeline) || schedule.timeline.some(event => !event || !validTime(event.start) || !validTime(event.end)
-      || event.start >= event.end || !["lesson", "break", "large_break", "lunch", "curator_hour", "information_hour"].includes(event.type)
+      || event.start >= event.end || !["lesson", "break", "large_break", "lunch", "assembly", "curator_hour", "information_hour"].includes(event.type)
       || event.type === "lesson" && !lesson(event))) return false;
     const events = schedule.timeline.filter(event => event.type === "lesson");
     if (events.length !== schedule.lessons.length || schedule.lessons.some(item => !events.some(event => event.number === item.number

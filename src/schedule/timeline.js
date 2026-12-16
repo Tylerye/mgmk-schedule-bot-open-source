@@ -1,3 +1,12 @@
+import { dayKey } from "../dates.js";
+
+// Dates are the timetable's local calendar dates, including at the year boundary.
+export function bellEvents(bells, date, { regular = false } = {}) {
+  if (!regular && bells?.shortDates?.includes(date)) return bells.shortDay;
+  const table = bells?.previous && date < bells.effectiveFrom ? bells.previous : bells;
+  return table?.[dayKey(date)] ?? [];
+}
+
 function timeToMinutes(value) {
   const match = /^(\d{2}):(\d{2})$/.exec(String(value));
   if (!match) throw new Error(`Invalid bell time: ${value}`);
@@ -32,6 +41,7 @@ export function buildScheduleTimeline(lessons, dayEvents = []) {
   });
 
   for (const event of dayEvents) {
+    if (event.type === "assembly" && lessons.some(lesson => lesson.number === 1)) coreEvents.push({ ...event });
     if (event.type === "curator_hour" || event.type === "information_hour") coreEvents.push({ ...event });
   }
   coreEvents.sort((left, right) => {

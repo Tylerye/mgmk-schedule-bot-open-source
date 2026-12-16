@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { parseScheduleDate, dayKey } from "../dates.js";
-import { buildScheduleTimeline } from "../schedule/timeline.js";
+import { parseScheduleDate } from "../dates.js";
+import { bellEvents, buildScheduleTimeline } from "../schedule/timeline.js";
 import { lessonMark, mergedStudentRoom, outsideLessonMark, studentTableLine } from "../schedule/student-table.js";
 import { groupKey, displayGroup, isGroupLabel, mergeCatalog } from "./catalog.js";
 import { degradedNotice, degradedRowsLimit, degradedRowLength } from "./degraded.js";
@@ -152,8 +152,7 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
       lesson.notes.push({ text: outsideMark, ...ref });
   }
   if (!tableSeen || !groups.size || !(footerSeen || closedSeen)) structuralErrors.push({ message: "Incomplete student table envelope" });
-  const scheduleSet = bells?.previous && date < bells.effectiveFrom ? bells.previous : bells;
-  const dayEvents = scheduleSet?.[dayKey(date)] ?? [];
+  const dayEvents = bellEvents(bells, date);
   const schedules = [];
   const errors = [];
   const warnings = [];
@@ -168,8 +167,10 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
       errors.push({ group: group.group, id: group.id, errors: group.errors });
       group.notes.unshift({ text: degradedNotice });
     }
+    const untimed = [];
     group.lessons = group.lessons.filter(lesson => {
       if (dayEvents.some(e => e.type === "lesson" && e.number === lesson.number)) return true;
+      if (bells?.shortDates?.includes(date)) untimed.push(lesson);
       const variants = lesson.variants.map(v => ({
         text: [v.subject, v.room && `ауд. ${v.room}`, v.teacher].filter(Boolean).join(" · "),
       }));
@@ -179,12 +180,14 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     });
     const schedule = { date, group: group.group, canonicalGroup: group.id, displayGroup: displayGroup(group.group),
       lessons: group.lessons, notes: group.notes, statuses: group.statuses,
+      ...(untimed.length && { untimedLessons: untimed }),
       timeline: group.lessons.length ? buildScheduleTimeline(group.lessons, dayEvents) : [],
       source: { id: pdf.source.id, name: pdf.source.name, url: pdf.source.downloadUrl, pageCount: pdf.pageCount }, rows: group.rawRows,
       ...(degraded && { degraded }) };
     schedule.hash = scheduleHash(schedule);
     if (degraded && !validSchedule(compactSchedule(schedule), { date }, { [group.id]: schedule.hash })) {
       // An unsafe prefix must not make staging reject the entire document.
+      delete schedule.untimedLessons;
       Object.assign(schedule, { lessons: [], timeline: [], statuses: [], notes: [{ text: degradedNotice }] });
       schedule.hash = scheduleHash(schedule);
     }

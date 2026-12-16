@@ -281,7 +281,8 @@ async function deliverHomeworkMedia(store, client, user, job, requests, now, clo
 
 const pinCards = cards => cards.map(c => ({ date: c.date, messageId: c.parts[0]?.id,
   teacher: Boolean(c.schedule?.teacherDay),
-  hasContent: Boolean(c.schedule?.teacherDay ? c.schedule.timeline.length : c.schedule?.lessons?.length || c.schedule?.statuses?.length) }));
+  hasContent: Boolean(c.schedule?.teacherDay ? c.schedule.timeline.length || c.schedule.notes?.length
+    : c.schedule?.lessons?.length || c.schedule?.untimedLessons?.length || c.schedule?.statuses?.length) }));
 const currentPin = user => ({ messageId: user.pin_message_id, date: user.pin_date });
 const needsLegacyPinTheme = (user, card, branded) => branded && user.auto_pin && !user.paused && user.pin_message_id
   && card.date === user.pin_date && card.parts[0]?.id === user.pin_message_id && card.parts[0].themeAccepted === undefined;
@@ -327,7 +328,7 @@ async function expiredPin(store, user, cards, now) {
   if (!row) return false;
   if (row.date < today) return true;
   const day = JSON.parse(row.payload);
-  return !day?.lessons?.length && !day?.statuses?.length && !day?.degraded;
+  return !day?.lessons?.length && !day?.untimedLessons?.length && !day?.statuses?.length && !day?.degraded;
 }
 
 async function nextDue(store, user, schedules, cards, now) {

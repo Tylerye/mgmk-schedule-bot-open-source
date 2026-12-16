@@ -18,6 +18,7 @@ export function compactSchedule(schedule) {
   const lesson = l => ({ number: l.number, variants: l.variants.map(v => ({ subject: v.subject, room: v.room, teacher: v.teacher })),
     notes: l.notes.map(n => ({ text: n.text })) });
   return { ...schedule, rows: undefined, lessons: schedule.lessons.map(lesson),
+    ...(schedule.untimedLessons && { untimedLessons: schedule.untimedLessons.map(lesson) }),
     notes: schedule.notes.map(n => ({ text: n.text })), statuses: schedule.statuses.map(n => ({ text: n.text })),
     timeline: schedule.timeline.map(e => e.type === "lesson" ? { type: "lesson", ...lesson(e), start: e.start, end: e.end } : e) };
 }
@@ -31,9 +32,11 @@ export function validSchedule(s, dataset, manifest) {
   const validLesson = l => Number.isInteger(l.number) && l.number > 0 && l.number <= 24 && Array.isArray(l.variants)
     && l.variants.length > 0 && l.variants.length <= 12 && l.variants.every(v => text(v.subject) && v.subject.trim() && text(v.room) && text(v.teacher))
     && Array.isArray(l.notes) && l.notes.length <= 30 && l.notes.every(note);
-  return new Set(s.lessons.map(l => l.number)).size === s.lessons.length && s.lessons.every(validLesson)
+  if (s.untimedLessons !== undefined && !Array.isArray(s.untimedLessons)) return false;
+  const rows = s.untimedLessons ? s.lessons.concat(s.untimedLessons) : s.lessons;
+  return rows.length <= 24 && new Set(rows.map(l => l.number)).size === rows.length && rows.every(validLesson)
     && s.notes.length <= 50 && s.statuses.length <= 50 && s.notes.every(note) && s.statuses.every(note)
-    && s.timeline.every(e => ["lesson", "break", "large_break", "lunch", "curator_hour", "information_hour"].includes(e.type)
+    && s.timeline.every(e => ["lesson", "break", "large_break", "lunch", "assembly", "curator_hour", "information_hour"].includes(e.type)
       && time(e.start) && time(e.end) && e.start < e.end && (e.type !== "lesson" || validLesson(e)))
     && s.timeline.filter(e => e.type === "lesson").length === s.lessons.length
     && s.lessons.every(l => JSON.stringify(l) === JSON.stringify((({ type, start, end, ...l }) => l)(s.timeline.find(e => e.type === "lesson" && e.number === l.number) ?? {})));
