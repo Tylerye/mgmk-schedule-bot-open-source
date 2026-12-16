@@ -195,7 +195,7 @@ export function study(parent) {
   add?.append(icon("plus"), make("span", w.record));
   parent.append(LargeTitle(w.study, add));
   homeworkWarning(parent);
-  const content = make("div", null, "task-groups"), chips = make("div");
+  const content = make("div", null, "task-groups"), chips = make("div", null, "task-filters");
   const isLate = item => !item.done && item.date && item.date < date;
   function paint() {
     const late = tasks.filter(isLate).length, done = tasks.filter(item => item.done).length;
@@ -210,7 +210,10 @@ export function study(parent) {
     for (const key of [...groups.keys()].sort((a,b) => (a || "9999").localeCompare(b || "9999"))) {
       content.append(SectionHeader(key ? dateLabel(key) : w.noDeadline), Card(...groups.get(key).map(item => TaskRow(item))));
     }
-    if (!groups.size) content.append(state.data.preview ? OwlEmpty(EmptyState(w.emptyHomework)) : EmptyState(w.emptyHomework));
+    if (!groups.size) {
+      const empty = EmptyState(w.emptyTasks[filter]);
+      content.append(state.data.preview ? OwlEmpty(empty) : empty);
+    }
   }
   paint(); parent.append(chips);
   if (state.data.preview && state.data.settings && tasks.length && !taskHintSeen()) {

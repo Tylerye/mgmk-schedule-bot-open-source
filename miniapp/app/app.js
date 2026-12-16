@@ -86,7 +86,10 @@ function tabLayout() {
   const teacher = teacherMode(), { order, hidden } = tabOrder(teacher ? "teacher" : "student", tabSet(teacher));
   // The teacher's week starts loading with the app, not when a tab opens.
   if (teacher) teacherWeek();
-  return [order.filter(name => !hidden.has(name)), teacher ? { schedule: en ? "Classes" : "Пары", groups: en ? "Groups" : "Группы" } : { ideas: en ? "Ideas" : "Идеи" }];
+  const visible = order.filter(name => !hidden.has(name));
+  const labels = teacher ? { groups: en ? "Groups" : "Группы" } : { ideas: en ? "Ideas" : "Идеи" };
+  if (teacher || visible.length > 4) labels.schedule = en ? "Classes" : "Пары";
+  return [visible, labels];
 }
 export function render(uploadOnly) {
   document.documentElement.lang = state.lang;
@@ -351,7 +354,8 @@ async function clearAccountCache() {
   try {
     for (const name of Object.keys(localStorage)) {
       if (name.startsWith("mgmk.split." + viewer + ".") || name.startsWith("mgmk.directory." + viewer + ".")
-        || name.startsWith("mgmk.directory.v2.") || name.startsWith("mgmk.detail.") || ["mgmk.app.v0","mgmk.app.v1","mgmk.motion","mgmk.demo.now","mgmk.ideas.notice","mgmk.theme","mgmk.snow","mgmk.scene","mgmk.sceneChoice","mgmk.tabs.student","mgmk.tabs.teacher","mgmk.hint.task","mgmk.preview.seen","mgmk.teacher.week","mgmk.teacher.list","mgmk.teacher.groups","mgmk.thw.done","mgmk.thw.hidden"].includes(name))
+        || name.startsWith("mgmk.directory.v2.") || name.startsWith("mgmk.detail.") || name === "homework_reminder_v1." + viewer
+        || name === "mgmk.release.v3.1." + viewer || ["mgmk.app.v0","mgmk.app.v1","mgmk.motion","mgmk.demo.now","mgmk.ideas.notice","mgmk.theme","mgmk.snow","mgmk.scene","mgmk.sceneChoice","mgmk.tabs.student","mgmk.tabs.teacher","mgmk.hint.task","mgmk.preview.seen","mgmk.teacher.week","mgmk.teacher.list","mgmk.teacher.groups","mgmk.thw.done","mgmk.thw.hidden"].includes(name))
         localStorage.removeItem(name);
     }
   } catch { /* Storage is optional. */ }

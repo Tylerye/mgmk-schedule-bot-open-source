@@ -384,3 +384,85 @@ test("the page keeps the full WebView height while the Telegram sheet is still m
   const css = await readFile(new URL("app.css", app), "utf8");
   assert.doesNotMatch(css, /height:min\([^)]*--tg-viewport-height/u);
 });
+
+test("V3.1 survives redraws, is consumed on first display per account and opens release history", async () => {
+  const source = await readFile(new URL("screens/schedule.js", app), "utf8");
+  const values = new Map(), history = () => {};
+  let screen;
+  const launch = id => runInNewContext(source.slice(source.indexOf("const releaseKey"), source.indexOf("function HeadTools")) + "\nreleaseNotice", {
+    state: { lang: "ru" }, webApp: { initDataUnsafe: { user: { id } } }, words: () => ({}),
+    make: () => ({ append(...nodes) { this.nodes = nodes; }, remove() { this.removed = true; } }),
+    icon: name => name, button: (label, _, tap) => ({ label, tap, append() {}, setAttribute() {} }),
+    localStorage: { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) },
+    switchTab: (tab, options) => { assert.equal(tab, "profile"); options.then(); },
+    releaseHistory: history, push: view => { screen = view; },
+  });
+  const first = launch(1);
+  assert.ok(first());
+  assert.ok(first());
+  assert.equal(launch(1)(), null);
+  const second = launch(2), box = second();
+  assert.equal(box.nodes[2].label, "Что нового");
+  box.nodes[2].tap();
+  assert.equal(screen, history);
+  assert.equal(second(), null);
+  assert.equal(launch(2)(), null);
+});
+
+test("shortcut hint is immediate for added, delayed for a first attempt and cancelled on confirmation", async () => {
+  const source = await readFile(new URL("screens/profile.js", app), "utf8");
+  const body = source.slice(source.indexOf("let cancelShortcutHint"), source.indexOf("function lookCards"));
+  for (const status of ["added", "missed", "unknown", "unsupported"]) {
+    let calls = 0, hint, timer, added;
+    const card = runInNewContext(body + "\nHomeScreenCard()", {
+      state: { lang: "ru" }, webApp: {
+        isVersionAtLeast: () => true, checkHomeScreenStatus: cb => cb(status),
+        addToHomeScreen: () => { calls++; }, onEvent: (_, cb) => { added = cb; }, offEvent() {},
+      },
+      showToast: text => { hint = text; }, icon() {}, Card: row => row,
+      ListRow: (_, tap) => ({ tap, isConnected: true, classList: { add() {} }, prepend() {}, remove() {}, querySelector: () => ({}) }),
+      setTimeout: (fn, delay) => { assert.equal(delay, 3000); timer = fn; }, clearTimeout: () => { timer = null; },
+    });
+    if (status === "unsupported") { assert.equal(card, null); continue; }
+    card.tap();
+    assert.equal(calls, 1);
+    if (status !== "added") assert.equal(hint, undefined);
+    if (status === "unknown") { added(); assert.equal(timer, null); assert.equal(hint, undefined); continue; }
+    if (status === "missed") timer();
+    assert.match(hint, /Меню Telegram/u);
+  }
+});
+
+test("five visible tabs use a short timetable label, four keep the usual name", async () => {
+  const source = await readFile(new URL("app.js", app), "utf8");
+  const layout = source.slice(source.indexOf("export const tabSet"), source.indexOf("export function render(")).replace("export ", "");
+  for (const lang of ["ru", "en"]) for (const ideas of [true, false]) {
+    const [names, labels] = runInNewContext(layout + "\ntabLayout()", {
+      state: { lang, data: { preview: true, ideas: true } }, teacherMode: () => false,
+      tabOrder: (_, order) => ({ order, hidden: new Set(ideas ? [] : ["ideas"]) }),
+    });
+    assert.equal(names.length, ideas ? 5 : 4);
+    assert.equal(labels.schedule, ideas ? (lang === "ru" ? "Пары" : "Classes") : undefined);
+  }
+});
+
+test("empty homework describes the selected filter in both languages", async () => {
+  const source = await readFile(new URL("screens/study.js", app), "utf8");
+  const model = await readFile(new URL("model.js", app), "utf8");
+  const languages = runInNewContext(model.replaceAll("export ", "") + "\nlanguages", { window: {}, navigator: {} });
+  const body = source.slice(source.indexOf("export function study("), source.indexOf("export function openHomeworkDay(")).replace("export ", "");
+  for (const lang of ["ru", "en"]) {
+    let choose, message;
+    runInNewContext("let filter='active';\n" + body + "\nstudy(parent)", {
+      words: () => languages[lang], state: { data: { homework: [] } }, parent: { append() {} },
+      teacherTasks: () => [], today() {}, LargeTitle() {}, homeworkWarning() {},
+      Segmented: (_, __, fn) => { choose = fn; }, EmptyState: text => { message = text; },
+      make: () => ({ replaceChildren() {}, append() {} }),
+    });
+    assert.match(message, /активных|active/u);
+    choose("late");
+    assert.match(message, /просроченных|overdue/u);
+    choose("done");
+    assert.match(message, /выполненных|completed/u);
+  }
+});

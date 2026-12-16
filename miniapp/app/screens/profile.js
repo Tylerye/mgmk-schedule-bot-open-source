@@ -70,7 +70,7 @@ export function profile(parent) {
   parent.append(summary);
 }
 
-async function releaseHistory(parent) {
+export async function releaseHistory(parent) {
   const en = state.lang === "en", w = words();
   parent.append(BackButton(), LargeTitle(en ? "What’s new" : "Что нового"));
   const body = make("div", null, "releases");
@@ -308,8 +308,15 @@ let cancelShortcutHint;
 function HomeScreenCard() {
   if (!webApp?.isVersionAtLeast?.("8.0") || typeof webApp.addToHomeScreen !== "function") return null;
   const en = state.lang === "en";
+  let added = false;
+  const hint = () => showToast(en ? "Telegram menu ⋮ → Add to home screen" : "Меню Telegram ⋮ → «Добавить на главный экран»");
   const row = ListRow(en ? "Add to home screen" : "Добавить на главный экран", () => {
     cancelShortcutHint?.();
+    if (added) {
+      hint();
+      try { webApp.addToHomeScreen(); } catch { /* The menu hint is already visible. */ }
+      return;
+    }
     const cancel = () => {
       clearTimeout(timer);
       webApp.offEvent?.("homeScreenAdded", cancel);
@@ -317,7 +324,7 @@ function HomeScreenCard() {
     };
     const timer = setTimeout(() => {
       cancel();
-      if (row.isConnected) showToast(en ? "Telegram menu ⋮ → Add to home screen" : "Меню Telegram ⋮ → «Добавить на главный экран»");
+      if (row.isConnected) hint();
     }, 3000);
     cancelShortcutHint = cancel;
     webApp.onEvent?.("homeScreenAdded", cancel);
@@ -331,6 +338,7 @@ function HomeScreenCard() {
     webApp.checkHomeScreenStatus?.(status => {
       if (status === "unsupported") { supported = false; card.remove(); }
       else if (status === "added") {
+        added = true;
         // Android can report a shortcut that has already been removed.
         row.querySelector(".row-label").textContent = en ? "Add again" : "Добавить еще раз";
       }

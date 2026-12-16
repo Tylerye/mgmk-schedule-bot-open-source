@@ -1,6 +1,6 @@
 import { state, words, haptic } from "../model.js";
 import { button, Card, confirmAction, EmptyState, icon, LargeTitle, make, Segmented, showToast } from "../ui.js";
-import { back, closeSheet, push, Sheet, switchTab } from "../nav.js";
+import { back, closeSheet, Sheet } from "../nav.js";
 import { api, say } from "../app.js";
 import { voteQueue } from "../votes.js";
 
@@ -240,26 +240,4 @@ async function change(body) {
   }
   catch (error) { say(error?.status === 404 ? words().ideaGone : words().failed); void load(); }
   finally { paintList(); }
-}
-
-// One announcement for everyone who can use the wall. It stays above the
-// timetable until the cross is tapped; the choice is kept on this device.
-const noticeKey = "mgmk.ideas.notice";
-const noticeClosed = () => { try { return localStorage.getItem(noticeKey) === "1"; } catch { return false; } };
-export function IdeasNotice() {
-  if (!state.data?.ideas || noticeClosed()) return null;
-  const w = words(), box = make("aside", null, "idea-notice"), text = make("div", null, "idea-notice-text");
-  const mark = make("span", null, "idea-notice-mark");
-  mark.append(icon("bulb"));
-  text.append(make("strong", w.ideasNoticeTitle), make("p", w.ideasNoticeText));
-  const open = button(w.ideasNoticeGo, "primary idea-notice-go", () => switchTab("profile", { root: true, then: () => push(ideasScreen) }));
-  const close = button(null, "idea-notice-close", () => {
-    try { localStorage.setItem(noticeKey, "1"); } catch { /* Shown again next time. */ }
-    haptic("select");
-    box.remove();
-  });
-  close.setAttribute("aria-label", w.close);
-  close.append(icon("close"));
-  box.append(mark, text, open, close);
-  return box;
 }
