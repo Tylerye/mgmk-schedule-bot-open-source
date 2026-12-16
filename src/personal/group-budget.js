@@ -18,7 +18,7 @@ export class GroupBudget {
     this.credit = { read: 0, written: 0 };
     this.free = 0;
   }
-  async reserve(count, now) {
+  async reserve(count, now, ahead = false) {
     if (this.closed || this.free || count < 2 || count > 6 || !Number.isInteger(count)
       || now < this.end - 86400000 || now + 30000 >= this.end) return false;
     // Reconcile completed calls on the next debit. Never wait for a slower
@@ -27,9 +27,13 @@ export class GroupBudget {
     this.credit = { read: 0, written: 0 };
     const pending = this.store.takeCredit(this.day);
     const r = count * read - credit.read - pending.read, w = count * written - credit.written - pending.written;
+    const limits = this.store.budgetLimits("background");
+    // Speculative slots must leave room for a cold directory read. Check
+    // the net balance atomically, not the router's earlier snapshot.
+    if (ahead) limits[1] = Math.min(limits[1], this.store.budgetLimits("directory")[1] - 1000);
     const row = await this.store.first("UPDATE budgets SET requests=requests+?,rows_read=rows_read+?,rows_written=rows_written+?"
       + " WHERE day=? AND requests+?<? AND rows_read+?<? AND rows_written+?<? RETURNING day",
-      count, r, w, this.day, ...[count, r, w].flatMap((n, i) => [n, this.store.budgetLimits("background")[i]]));
+      count, r, w, this.day, ...[count, r, w].flatMap((n, i) => [n, limits[i]]));
     if (!row) {
       this.credit.read += credit.read;
       this.credit.written += credit.written;

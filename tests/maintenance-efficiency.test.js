@@ -132,6 +132,26 @@ test("aggregate accepts only matching successes and cannot erase a newer error o
   assert.equal(h.lastQueuesSuccessAt,new Date(old).toISOString());
 });
 
+test("a fresh queue success joins a due source stamp but never starts a write", async t => {
+  const { DB } = await mainFixture(t);
+  const now = Date.now(), old = now - 120000;
+  const anchor = { version: "local", tick: old, at: new Date(old).toISOString() };
+  await patchHealth(DB, { queuesStamp: anchor, sourceStamp: anchor });
+  const queue = await collectClock({ DB }, "queues", now);
+  const source = await collectClock({ DB }, "source", now);
+  assert.equal(queue.optional, true);
+  const read = () => DB.prepare("SELECT owner FROM runtime_locks WHERE name='maintenance:success'").first();
+  for (const due of [false, true]) {
+    const collector = clockCollector({ DB }, now);
+    collector.add("queues", { ok: true, lane: "queues", ...queue });
+    if (due) collector.add("source", { ok: true, lane: "source", ...source });
+    await collector.finish();
+    const row = await read();
+    if (!due) assert.equal(row, null);
+    else assert.deepEqual(JSON.parse(row.owner), { queues: queue.stamp, source: source.stamp });
+  }
+});
+
 test("last chance lane saves its clock even when the response is lost", async t => {
   const {DB,sqlite} = await mainFixture(t);
   const now = Date.now(), old = now-900000;

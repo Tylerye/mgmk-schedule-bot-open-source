@@ -518,7 +518,7 @@ async function handleMaintenance(request, env, pathname, context) {
   try {
     const result = await task;
     if (result?.duplicate) return json({ ok: true, duplicate: true });
-    return json({ ok: true, lane, stamp: result?.stamp });
+    return json({ ok: true, lane, stamp: result?.stamp, optional: result?.optional });
   }
   catch (error) {
     await patchHealth(env.DB, { [lane+"Stamp"]: stamp, [lane+"Error"]: { at: new Date().toISOString(), event: lane } }, { lane, tick });

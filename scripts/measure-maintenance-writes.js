@@ -19,7 +19,8 @@ function dbProxy(db){const record=(sql,r)=>{const written=r.meta?.rows_written??
 }
 export default{async fetch(req,env,ctx){
  if(new URL(req.url).pathname==='/measure'){clock+=60000;counts={rowsWritten:0,rowsRead:0,queries:0,writesByTable:{}};const pending=[];
- await worker.scheduled({cron:'* * * * *'},env,{waitUntil(p){pending.push(p)}});await Promise.all(pending);return Response.json(counts);}
+ // The clock collector also writes from the scheduled invocation itself.
+ await worker.scheduled({cron:'* * * * *'},{...env,DB:dbProxy(env.DB)},{waitUntil(p){pending.push(p)}});await Promise.all(pending);return Response.json(counts);}
  return worker.fetch(req,{...env,DB:dbProxy(env.DB)},ctx);
 }};`;
 const bundle=(await build({stdin:{contents:wrapper,resolveDir:process.cwd()},bundle:true,write:false,format:'esm',platform:'neutral',external:['node:crypto'],

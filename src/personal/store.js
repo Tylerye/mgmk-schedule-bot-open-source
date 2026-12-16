@@ -384,7 +384,13 @@ export class PersonalStore {
       pool.pending = next;
       return;
     }
-    // Settle overruns and excess concurrent/group credits immediately.
+    // This adjustment already costs a write. Settle the whole same-day
+    // balance, including earlier completions that could otherwise be lost
+    // on eviction. Detach before I/O, never replay on an ambiguous result.
+    if (next) {
+      pool.pending = emptyCredit;
+      ({ read, written } = next);
+    }
     // Charge for this UPDATE too, with one extra row for boundary races.
     await this.run("UPDATE budgets SET rows_read=rows_read+?,rows_written=rows_written+? WHERE day=?",
       2 - read, 2 - written, day);
@@ -414,7 +420,9 @@ export class PersonalStore {
     const [reserved, ...results] = statements.length ? await this.batch([reserve, ...statements]) : [];
     const row = reserved ? reserved.results[0] ?? null : await this.first(...reserve);
     if (!row) {
-      if (!service) stoppedDays.set(this.db, { day, lane, until: now.getTime() + 60000 });
+      // The directory fallback is only valid above its read ceiling. A
+      // concurrent refund can restore normal admission at any moment.
+      if (!service && lane !== "directory") stoppedDays.set(this.db, { day, lane, until: now.getTime() + 60000 });
       this.reserved = null;
       await this.returnCredit(day, credit);
       return {mode:'stopped', results};

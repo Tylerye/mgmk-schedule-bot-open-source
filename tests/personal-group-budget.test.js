@@ -147,6 +147,59 @@ test("refusal retains a credit, an ambiguous debit never replays it", async t =>
   await assert.rejects(lost.budget(noon), /lost receipt/u);
   assert.equal((await new PersonalStore(db).budget(noon)).rows_written, 22411);
 });
+test("advance funding leaves room for directory reads and ordinary groups still run", async t => {
+  const { db, store } = await setup(t);
+  const group = await router(db);
+  await store.run("UPDATE budgets SET rows_read=687000");
+  assert.equal(await group.reserve(6, +noon, true), false);
+  assert.equal(group.free, 0);
+  assert.equal(await group.reserve(2, +noon), true);
+  assert.equal((await new PersonalStore(db).budget(noon, 1, { lane: "directory" })).mode, "normal");
+  assert.equal((await store.first("SELECT rows_read FROM budgets")).rows_read, 692000);
+});
+
+test("directory admission recovers immediately after a group returns unused slots", async t => {
+  const { db, store } = await setup(t);
+  const group = await router(db);
+  await store.run("UPDATE budgets SET rows_read=690000");
+  assert.equal(await group.reserve(6, +noon), true);
+  const read = () => new PersonalStore(db).budget(noon, 1, { lane: "directory" });
+  assert.equal((await read()).mode, "stopped");
+  group.close();
+  await group.store.flushBudget(noon);
+  assert.equal((await read()).mode, "normal");
+});
+
+test("a concurrent settlement clears both refunds before a cold directory read", async t => {
+  const { db, store } = await setup(t);
+  await store.run("INSERT INTO budgets(day,rows_read) VALUES('2099-01-02',698000)");
+  const calls = [new PersonalStore(db), new PersonalStore(db)];
+  await Promise.all(calls.map(s => s.budget(noon)));
+  for (const s of calls) { s.read = 30; s.written = 10; }
+  await Promise.all(calls.map(s => s.flushBudget(noon)));
+  assert.deepEqual(store.takeCredit("2099-01-02"), { read: 0, written: 0 });
+  const cold = new PersonalStore({ ...db });
+  const next = await cold.budget(noon, 1, { lane: "directory" });
+  assert.deepEqual([next.mode, next.rows_read, next.rows_written], ["normal", 699062, 26]);
+});
+
+test("a lost settlement reply cannot double-refund or consume a later completion", async t => {
+  const { db, store } = await setup(t);
+  const a = new PersonalStore(db), b = new PersonalStore(db);
+  for (const s of [a, b, store]) await s.budget(noon);
+  await a.flushBudget(noon);
+  const run = b.run.bind(b);
+  b.run = async (...args) => {
+    await store.flushBudget(noon);
+    await run(...args);
+    throw Error("lost adjustment");
+  };
+  await assert.rejects(b.flushBudget(noon), /lost adjustment/u);
+  await b.flushBudget(noon);
+  const next = await new PersonalStore(db).budget(noon);
+  assert.deepEqual([next.requests, next.rows_written, next.rows_read], [4, 205, 2005]);
+});
+
 test("profile and legacy claims exclude each other across flag changes and wake the oldest tap", async t => {
   const { db, store } = await setup(t);
   const old = new PersonalStore(db, disabled);

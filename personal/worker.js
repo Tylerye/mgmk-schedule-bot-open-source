@@ -213,6 +213,10 @@ async function runUserLanes(env, store, context, users, startedAt, { due = false
     + (publication ? `&resume=${publication}&owner=${owner}` : "");
   const group = env.PERSONAL_GROUP_BUDGET === "true" && context.exports?.Background && users.length > 1
     ? new GroupBudget(store, startedAt) : null;
+  // Only pre-fund sequential starts while draining the priority-2 backlog
+  // (normally automatic pins). Keep the original pacing for publications,
+  // interactive work and due edits with short-lived Telegram slots.
+  let prepay = !due && users.every(row => row.first_priority === 2);
   // Keep independent CPU invocations. Pipeline D1/Telegram I/O across
   // recipients while spacing starts and enforcing the durable rate gate.
   const inFlight = new Set();
@@ -224,6 +228,10 @@ async function runUserLanes(env, store, context, users, startedAt, { due = false
       if (inFlight.size >= parallel) await Promise.race(inFlight);
       if (lastStart && Date.now() - startedAt >= startWindowMs) break;
       const count = Math.min(parallel - inFlight.size, users.length - index);
+      const batch = Math.min(parallel, users.length - index);
+      if (prepay && !individual && !group.free && count < batch) {
+        prepay = await group.reserve(batch, Date.now(), true);
+      }
       if (!individual && !group.free && count > 1) {
         individual = !await group.reserve(count, Date.now());
         if (due && !individual && store.userLease) dueSlot = dueSlots(store, count);

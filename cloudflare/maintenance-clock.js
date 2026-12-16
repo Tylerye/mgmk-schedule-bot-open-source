@@ -36,8 +36,11 @@ export async function collectClock(env, lane, tick, context) {
   const since = previous?.anchor === direct.tick && previous.version === version ? previous.at : null;
   const age = now - Math.max(Date.parse(result.at ?? direct.at), Date.parse(since) || 0);
   if (!Number.isFinite(age)) return null;
-  if (tick <= direct.tick || tick <= previous?.tick || age < (lane.endsWith("source") ? 110000 : 170000)) return {};
+  if (tick <= direct.tick || tick <= previous?.tick) return {};
   const stamp = { tick, anchor: direct.tick, version, at: new Date(now).toISOString() };
+  // A fresh success can join a sibling's write, but never start its own.
+  // This aligns the three-minute clocks with the two-minute source poll.
+  if (age < (lane === "source" ? 110000 : 170000)) return { stamp, optional: true };
   // On sparse night checks and the last chance before readiness expires,
   // confirm persistence independently even if the HTTP caller disappeared.
   if (age >= 225000) context.waitUntil((async () => {
@@ -77,7 +80,7 @@ export function clockCollector(env, tick) {
         || stamp.version !== (env.CF_VERSION_METADATA?.id ?? "local") || !(stamp.anchor < tick)
         || !Number.isFinite(Date.parse(stamp.at)) || Date.parse(stamp.at) < tick || Date.parse(stamp.at) > Date.now()+1000) return;
       pending[lane] = stamp;
-      if (!timer) timer = setTimeout(flush, 550);
+      if (!timer && !result.optional) timer = setTimeout(flush, 550);
     },
     async finish() { if (timer) flush(); await Promise.all(writes); },
   };
