@@ -179,7 +179,7 @@ export function showToast(text, actionLabel, action) {
     toast = null; clearTimeout(toastTimer); clearInterval(toastTick);
     if (lite()) { el.remove(); return; }
     el.style.pointerEvents = "none";
-    const opacity = getComputedStyle(el).opacity, from = "translate(" + dx + "px," + dy + "px)";
+    const { opacity, transform: from } = getComputedStyle(el);
     const to = dx ? "translate(" + Math.sign(dx) * (innerWidth + 40) + "px," + dy + "px)" : "translate(0," + Math.max(dy, 0) + "px) translateY(140%)";
     el.style.transform = "";
     el.animate([{ transform: from, opacity }, { transform: to, opacity: 0 }], { duration: dx ? 240 : 220, easing: "cubic-bezier(.4,0,.9,.6)", fill: "forwards" }).onfinish = () => el.remove();
@@ -187,46 +187,50 @@ export function showToast(text, actionLabel, action) {
   if (actionLabel) el.append(button(actionLabel, "toast-action", () => { dismiss(); action(); }));
   document.body.append(el);
   if (seconds) toastTick = setInterval(() => { seconds.textContent = String(Math.max(0, --left)); }, 1000);
-  toastTimer = setTimeout(() => dismiss(), (actionLabel ? TOAST_SECONDS : 3) * 1000);
-  let drag = null;
+  let drag = null, expired = false;
+  toastTimer = setTimeout(() => {
+    // Keep an informational hint under the finger. Undo still expires on time.
+    if (drag && !actionLabel && el.hasPointerCapture?.(drag.id)) expired = true;
+    else dismiss();
+  }, (actionLabel || text.length > 70 ? TOAST_SECONDS : 3) * 1000);
   const place = (dx, dy) => {
     el.style.transform = "translate(" + dx + "px," + dy + "px)";
     el.style.opacity = String(1 - Math.min(.6, dx ? Math.abs(dx) / el.offsetWidth : dy / 120));
   };
   el.addEventListener("pointerdown", e => {
-    if (e.target.closest("button") || !e.isPrimary) return;
-    drag = { x: e.clientX, y: e.clientY, axis: null, dx: 0, dy: 0, samples: [] };
+    if (drag || e.target.closest("button") || !e.isPrimary || e.button !== 0) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, axis: null, dx: 0, dy: 0 };
     try { el.setPointerCapture(e.pointerId); } catch { /* Synthetic pointer. */ }
-    el.getAnimations().forEach(a => a.cancel());
   });
   el.addEventListener("pointermove", e => {
-    if (!drag) return;
+    if (!drag || drag.id !== e.pointerId || toast !== el) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!drag.axis) {
       if (Math.hypot(dx, dy) < 8) return;
+      el.getAnimations().forEach(a => a.cancel());
       drag.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
     }
-    // Upward the toast only resists a little and comes back.
+    // Stay at rest above the origin. A return from above is not a fling.
     drag.dx = drag.axis === "x" ? dx : 0;
-    drag.dy = drag.axis === "y" ? (dy > 0 ? dy : dy / 4) : 0;
-    drag.samples.push([e.timeStamp, drag.axis === "x" ? dx : dy]);
-    while (drag.samples.length > 2 && e.timeStamp - drag.samples[0][0] > 100) drag.samples.shift();
+    drag.dy = drag.axis === "y" ? Math.max(0, dy - 8) : 0;
     place(drag.dx, drag.dy);
   });
-  const release = commit => {
+  const release = (e, commit) => {
+    if (!drag || drag.id !== e.pointerId || toast !== el) return;
     const gesture = drag; drag = null;
-    if (!gesture?.axis) return;
-    const [a, b] = [gesture.samples[0], gesture.samples[gesture.samples.length - 1]];
-    const speed = a && b && b[0] > a[0] ? (b[1] - a[1]) / (b[0] - a[0]) : 0;
-    if (commit && gesture.axis === "x" && (Math.abs(gesture.dx) > el.offsetWidth * .3 || Math.abs(speed) > .4)) dismiss(gesture.dx || Math.sign(speed), 0);
-    else if (commit && gesture.axis === "y" && (gesture.dy > 28 || speed > .3)) dismiss(0, gesture.dy);
+    const distance = Math.abs(gesture.dx);
+    const flick = distance > 20 && distance > .4 * (e.timeStamp - gesture.at);
+    if (commit && (distance > el.offsetWidth * .3 || flick)) dismiss(gesture.dx, 0);
+    else if (expired || (commit && gesture.dy > 20)) dismiss(0, gesture.dy);
+    else if (!gesture.axis) return;
     else {
       const from = el.style.transform, opacity = el.style.opacity;
       el.style.transform = ""; el.style.opacity = "";
       if (!lite()) el.animate([{ transform: from, opacity }, { transform: "none", opacity: 1 }], { duration: 180, easing: "cubic-bezier(.2,.8,.25,1)" });
     }
   };
-  el.addEventListener("pointerup", () => release(true));
-  el.addEventListener("pointercancel", () => release(false));
+  el.addEventListener("pointerup", e => release(e, true));
+  el.addEventListener("pointercancel", e => release(e, false));
+  el.addEventListener("lostpointercapture", e => { if (e.target === el) release(e, false); });
   return () => dismiss();
 }

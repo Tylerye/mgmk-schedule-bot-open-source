@@ -423,10 +423,10 @@ test("V3.1 survives redraws, is consumed on first display per account and opens 
 test("shortcut hint is immediate for added, delayed for a first attempt and cancelled on confirmation", async () => {
   const source = await readFile(new URL("screens/profile.js", app), "utf8");
   const body = source.slice(source.indexOf("let cancelShortcutHint"), source.indexOf("function lookCards"));
-  for (const status of ["added", "missed", "unknown", "unsupported"]) {
+  for (const lang of ["ru", "en"]) for (const status of ["added", "missed", "unknown", "unsupported"]) {
     let calls = 0, hint, timer, added;
     const card = runInNewContext(body + "\nHomeScreenCard()", {
-      state: { lang: "ru" }, webApp: {
+      state: { lang }, webApp: {
         isVersionAtLeast: () => true, checkHomeScreenStatus: cb => cb(status),
         addToHomeScreen: () => { calls++; }, onEvent: (_, cb) => { added = cb; }, offEvent() {},
       },
@@ -440,8 +440,37 @@ test("shortcut hint is immediate for added, delayed for a first attempt and canc
     if (status !== "added") assert.equal(hint, undefined);
     if (status === "unknown") { added(); assert.equal(timer, null); assert.equal(hint, undefined); continue; }
     if (status === "missed") timer();
-    assert.match(hint, /Меню Telegram/u);
+    assert.match(hint, lang === "ru" ? /В приложении.*⋮ справа вверху.*Добавить на главный экран.*Ярлык.*расписанием/u
+      : /In this app.*⋮ at the top right.*Add to Home screen.*shortcut.*timetable/u);
   }
+});
+
+test("toast ignores other pointers, returns after reversals and releases on capture loss", async () => {
+  const source = await readFile(new URL("ui.js", app), "utf8");
+  const handlers = {}, style = {};
+  let removed = 0;
+  const el = { style, offsetWidth: 300, setAttribute() {}, append() {}, setPointerCapture() {},
+    getAnimations: () => [], addEventListener: (key, fn) => { handlers[key] = fn; }, remove: () => removed++ };
+  const show = runInNewContext(source.slice(source.indexOf("let toast,")).replace("export ", "") + "\nshowToast", {
+    make: () => el, document: { body: { append() {}, classList: { contains: () => true } } },
+    clearTimeout() {}, clearInterval() {}, setTimeout() {},
+  });
+  const point = (type, clientY, timeStamp, pointerId = 1) => handlers[type]({ target: type === "lostpointercapture" ? el : { closest: () => null },
+    pointerId, button: 0, clientX: 20, clientY, timeStamp, isPrimary: pointerId === 1 });
+  show("Saved");
+  point("pointerdown", 50, 0);
+  for (const [i, y] of [15, 58, 12, 50].entries()) point("pointermove", y, i * 10);
+  point("pointerup", 50, 31);
+  assert.equal(removed, 0);
+  for (const end of ["pointercancel", "lostpointercapture", "pointerup"]) {
+    point("pointerdown", 50, 40);
+    point("pointermove", 100, 50);
+    point("pointerup", 100, 55, 2);
+    assert.equal(removed, 0);
+    point(end, 100, 60);
+    if (end !== "pointerup") assert.equal(style.transform, "");
+  }
+  assert.equal(removed, 1);
 });
 
 test("five visible tabs use a short timetable label, four keep the usual name", async () => {

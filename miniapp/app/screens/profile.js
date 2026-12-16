@@ -309,7 +309,9 @@ function HomeScreenCard() {
   if (!webApp?.isVersionAtLeast?.("8.0") || typeof webApp.addToHomeScreen !== "function") return null;
   const en = state.lang === "en";
   let added = false;
-  const hint = () => showToast(en ? "Telegram menu ⋮ → Add to home screen" : "Меню Telegram ⋮ → «Добавить на главный экран»");
+  const hint = () => showToast(en
+    ? "In this app, tap ⋮ at the top right → Add to Home screen. The shortcut opens the timetable app"
+    : "В приложении нажми ⋮ справа вверху → «Добавить на главный экран». Ярлык откроет приложение с расписанием");
   const row = ListRow(en ? "Add to home screen" : "Добавить на главный экран", () => {
     cancelShortcutHint?.();
     if (added) {
