@@ -1133,6 +1133,8 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     }
     if (method === "getFile") {
       const id = new URLSearchParams(await request.text()).get("file_id");
+      // Telegram also returns opaque filenames without an extension.
+      if (id.startsWith("album_")) return Response.json({ ok: true, result: { file_path: "photos/" + id } });
       if (uploadMode.failOnce?.delete(id)) return Response.json({ ok: false }, { status: 503 });
       if (uploadMode.failOnce && id === "retry_9") return Response.json({ ok: true,
         result: { file_path: "photos/large.jpg", file_size: 1048577 } });
@@ -1140,9 +1142,9 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     }
     if (method === "large.jpg") return new Response(new Uint8Array(1048577));
     if (uploadMode.value === "download-limited") return new Response("", { status: 429, headers: { "retry-after": "75" } });
-    if (method === "tiny.jpg") return new Response(uploadMode.value === "huge"
+    if (method === "tiny.jpg" || method === "album_thumb") return new Response(uploadMode.value === "huge"
       ? new Uint8Array(50000) : new Uint8Array([255,216,255,217]));
-    if (method === "test.jpg") return new Response("mock bytes");
+    if (method === "test.jpg" || /^album_\d+$/u.test(method)) return new Response("mock bytes");
     assert.equal(method, "sendPhoto");
     const form = await request.formData();
     assert.equal(form.get("chat_id"), String(owner));
@@ -1280,7 +1282,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     const api = (path, body) => main.fetch("http://local/app/api/" + path, { method: "POST",
       headers: { authorization: signed() }, body: JSON.stringify(body) });
     await storeHomework({ items: [{ ...item, id: 11, media: Array.from({ length: 10 }, (_, index) => ({
-      t: "p", id: "album_" + index, u: "album_key_" + index, s: "private_thumb",
+      t: "p", id: "album_" + index, u: "album_key_" + index, s: "album_thumb",
     })) }] });
     await main.fetch("http://local/test/download-limit");
     const task = (await (await call(owner, true)).json()).homework.find(task => task.id === 11);

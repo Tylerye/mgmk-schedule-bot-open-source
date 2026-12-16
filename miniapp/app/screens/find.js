@@ -215,7 +215,7 @@ function section(result, key, items, searching) {
   }
   for (const [group, entries] of buckets) {
     section.append(SectionHeader(key === "teacher" ? group : group ? words().floor(group) : words().other));
-    const list = key === "teacher" ? teacherResults() : make("div",null,"chip-grid");
+    const list = key === "teacher" ? Card() : make("div",null,"chip-grid");
     for (const i of entries) {
       const fav = isFavorite(key, i.id);
       if (key !== "teacher") { list.append(starred(button(display(key,i), "chip", () => openDetail(key,i)), fav)); continue; }
@@ -227,16 +227,10 @@ function section(result, key, items, searching) {
   }
   return section;
 }
-function teacherResults() {
-  const card = Card();
-  card.classList.add("teacher-results");
-  return card;
-}
-
 // Search results: one flat block per kind, favorites marked.
 function flatResults(key, items) {
   if (key === "teacher") {
-    const card = teacherResults();
+    const card = Card();
     for (const item of items) {
       const row = ListRow(display(key, item), () => openDetail(key, item));
       if (isFavorite(key, item.id)) row.querySelector(".row-label").after(icon("star", "icon fav-star"));
@@ -252,7 +246,7 @@ function history(box, key, segment, skip = new Set()) {
   const items = saved(key).filter(item => item.kind === segment && !skip.has(item.id)).slice(0, key === "recent" ? 3 : 8);
   if (!items.length) return;
   box.append(SectionHeader(words()[key]));
-  const card = segment === "teacher" ? teacherResults() : Card();
+  const card = Card();
   for (const item of items) {
     const row = button(null, "list-row history-row", () => openDetail(item.kind,item));
     row.append(icon(key === "favorites" ? "star" : "clock", "icon history-mark" + (key === "favorites" ? " fav-star" : "")),
@@ -262,7 +256,7 @@ function history(box, key, segment, skip = new Set()) {
   box.append(card);
 }
 export function find(parent) {
-  const results = make("div"), filters = make("div");
+  const results = make("div"), filters = make("div", null, "find-filters");
   const input = searchBox(query, value => { query = value; void fill(); });
   let version = 0;
   async function fill() {

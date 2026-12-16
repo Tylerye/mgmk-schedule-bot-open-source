@@ -47,7 +47,7 @@ const bundle = await build({
     export {loadPreview} from "./miniapp/app/preview.js";
     export {scenePref, snowPref} from "./miniapp/app/winter.js";
     export {assignmentDate} from "./miniapp/app/assignment-date.js";
-    export {assignSheet, TeacherWelcome, teacherWeek} from "./miniapp/app/screens/teacher.js";
+    export {assignSheet, TeacherWelcome, teacherWeek, teacherGroups} from "./miniapp/app/screens/teacher.js";
     export {today} from "./miniapp/app/model.js";
     export {schedule} from "./miniapp/app/screens/schedule.js";
     export {DayPager} from "./miniapp/app/screens/day.js";
@@ -67,7 +67,7 @@ const bundle = await build({
     }));
   } }],
 });
-const { loadPreview, scenePref, snowPref, assignmentDate, assignSheet, TeacherWelcome, teacherWeek, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const { loadPreview, scenePref, snowPref, assignmentDate, assignSheet, TeacherWelcome, teacherWeek, teacherGroups, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const byClass = (node, name) => node.findAll(element => element.className?.split(" ").includes(name));
 const lesson = (number, start, end, subject = "Физика") => ({ type: "lesson", number, start, end, subject, variants: [] });
 const day = (date, events = [], extra = {}) => ({ date, source: "pdf", events, ...extra });
@@ -513,4 +513,29 @@ test("the student role opens the enrollment catalog supplied by the signed boots
   roles[0].click();
   assert.equal(globalThis.testGroups, groups);
   delete globalThis.testGroups;
+});
+
+test("a teacher without a curator group has no preselected class or curator badge", async t => {
+  const prior = state.data;
+  state.data = { preview: true, teacher: { status: "approved", key: "no-curator", curator: null } };
+  t.after(() => { state.data = prior; delete globalThis.wallApi; });
+  globalThis.wallApi = body => body.op === "list"
+    ? { items: [{ group: "8Са", subject: "Физика", text: "№ 1", date: today() }] }
+    : { days: [{ date: today(), events: [{ type: "lesson", groups: ["8Са"] }] }] };
+  teacherGroups(new Element("div"));
+  await new Promise(resolve => setImmediate(resolve));
+  const root = new Element("div");
+  teacherGroups(root);
+  assert.match(root.text, /№ 1/u);
+  assert.equal(byClass(root, "group-switch")[0].firstChild["aria-pressed"], "false");
+  assert.equal(byClass(root, "mine").length + byClass(root, "curator-hours").length, 0);
+  const chip = page => byClass(page, "group-switch")[0].firstChild;
+  chip(root).click();
+  const selected = new Element("div");
+  teacherGroups(selected);
+  assert.equal(chip(selected)["aria-pressed"], "true");
+  chip(selected).click();
+  const all = new Element("div");
+  teacherGroups(all);
+  assert.equal(chip(all)["aria-pressed"], "false");
 });

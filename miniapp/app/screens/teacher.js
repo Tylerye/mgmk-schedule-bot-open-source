@@ -534,45 +534,51 @@ export function teacherGroups(parent) {
   const hasHomework = Boolean(hw.items?.length);
   const emptyForAll = hw.items?.length === 0 && !hw.failed;
   const names = taughtGroups(data, item.curator, hasHomework);
-  const give = button(null, "pill-button", () => assignSheet({ group: hasHomework ? groupPick : null }));
+  if (!names.includes(groupPick)) groupPick = null;
+  const selected = groupPick ?? (hasHomework && item.curator ? item.curator : null);
+  const give = button(null, "pill-button", () => assignSheet({ group: selected }));
   give.append(icon("plus"), make("span", en() ? "Homework" : "ДЗ"));
   parent.append(LargeTitle(en() ? "Groups" : "Группы", names.length ? give : null, en() ? "From your classes" : "По вашим парам"));
   if (!names.length) { parent.append(EmptyState(data ? (en() ? "No groups in this week’s classes" : "На этой неделе групп в парах нет") : words()[loadFailed ? "offline" : "loading"])); return; }
-  if (!names.includes(groupPick)) groupPick = names[0];
   const row = make("div", null, "group-switch");
   for (const name of names) {
-    const chip = Chip(name, name === groupPick, () => { groupPick = name; groupCursor.date = undefined; redraw(); });
+    const chip = Chip(name, name === selected, () => {
+      groupPick = !item.curator && name === selected ? null : name;
+      groupCursor.date = undefined;
+      redraw();
+    });
     if (hasHomework && name === item.curator) chip.classList.add("mine");
     row.append(chip);
   }
   parent.append(row);
-  if (hasHomework && groupPick === item.curator) {
+  if (hasHomework && item.curator && selected === item.curator) {
     const hours = make("div", null, "curator-hours");
     hours.append(owl(44), make("div"));
     hours.lastChild.append(make("b", en() ? "You are the curator" : "Вы куратор этой группы"),
       make("span", en() ? "Curator hour Mon 14:35–15:20 · information hour Thu 11:00–11:20" : "Кураторский час пн 14:35–15:20 · информационный чт 11:00–11:20"));
     parent.append(hours);
   }
-  const given = (hw.items ?? []).filter(i => i.group === groupPick).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+  const given = (hw.items ?? []).filter(i => !selected || i.group === selected).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
   parent.append(SectionHeader(en() ? "Homework given" : "Выданные задания"));
   if (given.length) parent.append(Card(...given.map(HomeworkCard)));
   else {
     const empty = make("div", null, "given-empty");
-    const add = button(en() ? "Give homework" : "Выдать ДЗ", "link", () => assignSheet({ group: hasHomework ? groupPick : null }));
+    const add = button(en() ? "Give homework" : "Выдать ДЗ", "link", () => assignSheet({ group: selected }));
     const message = hw.failed ? words().offline : emptyForAll
       ? (en() ? "No homework has been given yet" : "Группам пока ничего не задано")
-      : hasHomework ? (en() ? "Nothing given to " + groupPick + " yet" : "Группе " + groupPick + " пока ничего не задано")
+      : hasHomework ? (en() ? "Nothing given to " + selected + " yet" : "Группе " + selected + " пока ничего не задано")
       : words().loading;
     empty.append(make("span", message), add);
     parent.append(empty);
   }
+  if (!selected) return;
   const host = make("div", null, "group-day");
   parent.append(host);
-  const shown = groupWeeks.get(groupPick);
-  if (shown?.days) host.append(DayPager(shown.days, groupCursor, { heading: groupPick }));
+  const shown = groupWeeks.get(selected);
+  if (shown?.days) host.append(DayPager(shown.days, groupCursor, { heading: selected }));
   else host.append(EmptyState(shown?.failed ? words().offline : words().loading));
   if (!shown || (shown.fetched !== today() && !shown.loading)) {
-    const name = groupPick;
+    const name = selected;
     groupWeeks.set(name, { ...shown, loading: true });
     loadGroups().then(all => {
       const match = all.find(g => fold(g.label) === fold(name));

@@ -242,6 +242,25 @@ export function attachments(item) {
     + (uploading.retrying ? " · " + words().uploadRetry : ""), "upload-note"));
   const grid = make("div", null, "thumbs");
   let downloadNotice;
+  const waiting = new Set();
+  function retryAfterLimit(load) {
+    waiting.add(load);
+    if (downloadNotice) return;
+    downloadNotice = make("p", words().downloadsBusy, "upload-note");
+    downloadNotice.setAttribute("role", "status");
+    grid.before(downloadNotice);
+    // One timer per visible album. A later 429 may extend the cooldown.
+    function resume() {
+      if (!grid.isConnected) return;
+      const delay = quietUntil - Date.now();
+      if (delay > 0) { setTimeout(resume, Math.min(delay, 2147483647)); return; }
+      downloadNotice.remove();
+      downloadNotice = null;
+      for (const retry of waiting) retry();
+      waiting.clear();
+    }
+    resume();
+  }
   for (const [position, file] of photosOf(item).entries()) {
     const tile = make("div", null, "thumb"), open = button(null, "thumb-open", () => openViewer(item.id, position));
     const image = make("img");
@@ -254,15 +273,12 @@ export function attachments(item) {
     open.append(number);
     whenBroken(image, tile, () => healPhoto(item, file.index));
     // The full-size viewer stays independent of a pending batch.
-    photoUrl(item, file.index).then(url => { if (url) { image.src = url; number.remove(); } })
+    const load = () => photoUrl(item, file.index).then(url => { if (url) { image.src = url; number.remove(); } })
       .catch(error => {
         if ([403, 404].includes(error?.status)) tile.classList.add("broken");
-        if (error?.status === 429 && !downloadNotice) {
-          downloadNotice = make("p", words().downloadsBusy, "upload-note");
-          downloadNotice.setAttribute("role", "status");
-          grid.before(downloadNotice);
-        }
+        if (error?.status === 429) retryAfterLimit(load);
       });
+    load();
     grid.append(tile);
   }
   // Photos on their way show at once from the phone, dimmed until they land.

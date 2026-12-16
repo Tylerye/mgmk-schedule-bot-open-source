@@ -245,15 +245,14 @@ export function personalEventLines(event, user, { branded = false, completed = f
   return lines;
 }
 
-export function renderPersonal(schedule, user, { mode = "compact", now = new Date(), lessonChanges, branded = false, previewTimer = false } = {}) {
+export function renderPersonal(schedule, user, { mode = "compact", now = new Date(), lessonChanges, branded = false } = {}) {
   const w = t(user), today = dateInTimezone(now, "Europe/Minsk"), time = timeInTimezone(now, "Europe/Minsk");
   const timeline = scheduleViewTimeline(schedule);
   const ended = e => schedule.date < today || (schedule.date === today && e.end && e.end <= time);
   const summary = hasLessonSummary(schedule) && schedule.date === today ? lessonSummary(timeline, time, user.language === "en") : [];
   const changes = lessonChanges?.filter(change => schedule.date >= today && !timeline.some(e => e.type === "lesson" && e.number === change.number && ended(e)));
-  // The preview stores a fixed timestamp. Telegram renders the countdown
-  // from it, so no elapsed-minute values enter the render hash or due queue.
-  const active = previewTimer && summary.length ? currentLesson(timeline, time) : null;
+  // Both the chat preview and the pin use Telegram's live time, never a minute-based render hash.
+  const active = summary.length ? currentLesson(timeline, time) : null;
   const end = active && Date.parse(schedule.date + "T" + active.end + ":00+03:00") / 1000;
   const cacheKey = JSON.stringify([schedule.hash, schedule.displayGroup, user.language === "en" ? "en" : "ru", mode, branded, timeline.map(ended), summary, end || null, changes]);
   if (cohortRenders.has(cacheKey)) return cohortRenders.get(cacheKey);
@@ -263,9 +262,10 @@ export function renderPersonal(schedule, user, { mode = "compact", now = new Dat
     return `<b>${escapeHtml(chars.length > 150 ? chars.slice(0, 149).join("") + "…" : line)}</b>`;
   });
   if (end) {
-    const until = user.language === "en" ? "Ends" : "До конца урока";
-    lines.splice(1, 0, themeIcon("live", branded) + " " + until
-      + ' · <tg-time unix="' + end + '" format="r">' + active.end + '</tg-time>');
+    const bell = user.language === "en" ? "Bell " : "Звонок ";
+    const timer = themeIcon("live", branded) + " " + bell
+      + '<tg-time unix="' + end + '" format="r">' + active.end + '</tg-time>';
+    lines[1] = timer + (lines[1] ? " · " + lines[1] : "");
   }
   if (schedule.degraded) {
     const notice = user.language === "en" ? "Part of the timetable could not be read. Check the PDF" : degradedNotice;

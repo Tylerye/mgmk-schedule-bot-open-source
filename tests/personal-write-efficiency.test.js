@@ -268,7 +268,7 @@ test('8-Сба shows current and next lessons and retains PDF details across clo
   await drain(f, local('08:50'));
   const edit = f.calls.find(call => call.method === 'editMessageText' && call.body.message_id === 88);
   assert.match(edit.body.text, /Сейчас · до 09:01/u);
-  assert.match(edit.body.text, /Дальше · .*ФИЗИКА/u);
+  assert.match(edit.body.text, /<\/tg-time> · <b>дальше 8 ФИЗИКА, каб\. 210/u);
   assert.match(edit.body.text, /Кабинет 245 → 214/u);
   const card = await f.store.card(f.user, revised.date);
   assert.ok(card.parts[0].lessonChanges[0].time);

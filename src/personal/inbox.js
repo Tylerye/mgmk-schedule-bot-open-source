@@ -415,7 +415,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
           const pinned = brandedMenu && user.auto_pin && !user.paused && user.pin_message_id && user.pin_date === date;
           const card = pinned || hasLessonSummary(schedule) ? await store.card(user, date) : null;
           const lessonChanges = lessonDetailsChanges(schedule, card);
-          const base = renderPersonal(schedule, user, { now, branded: brandedMenu, previewTimer: true, lessonChanges,
+          const base = renderPersonal(schedule, user, { now, branded: brandedMenu, lessonChanges,
             mode: action.startsWith("preview:") ? action.split(":")[2] : "compact" });
           const assignments = await cardHomework(schedule.date);
           const rendered = homeworkOnCard(base, schedule, user, assignments, brandedMenu);

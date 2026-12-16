@@ -31,12 +31,17 @@ export function lessonSummary(timeline, time, english) {
   const lessons = timeline.filter(e => e.type === "lesson" && e.start && e.end);
   const current = currentLesson(lessons, time);
   const next = lessons.find(e => e.start > time);
-  const line = (lesson, label, timing) => {
-    const places = [...new Set(lesson.variants.map(v => v.room ? `${v.subject} · ${english ? "room" : "каб."} ${v.room}` : v.subject))];
-    return `${label} · ${timing} · ${places.join(" / ")}`;
-  };
-  return [
-    ...(current ? [line(current, english ? "Now" : "Сейчас", (english ? "until " : "до ") + current.end)] : []),
-    ...(next ? [line(next, english ? "Next" : "Дальше", next.start)] : []),
-  ];
+  const places = lesson => [...new Set(lesson.variants.map(v =>
+    v.room ? `${v.subject}, ${english ? "room" : "каб."} ${v.room}` : v.subject))].join(" / ");
+  const lines = [];
+  if (current) lines.push((english ? "Now · until " : "Сейчас · до ") + current.end + " · " + places(current));
+  if (next) {
+    const following = lessons[lessons.indexOf(next) + 1];
+    const pair = following && next.number % 2 === 1 && following.number === next.number + 1
+      && places(next) === places(following);
+    const numbers = pair ? next.number + "–" + following.number : next.number;
+    lines.push(current ? (english ? "next " : "дальше ") + numbers + " " + places(next)
+      : (english ? "Next · " : "Дальше · ") + next.start + " · " + places(next));
+  }
+  return lines;
 }

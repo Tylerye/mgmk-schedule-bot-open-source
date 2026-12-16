@@ -331,6 +331,7 @@ test("the owner approves only the request shown and one account per teacher", as
   const fresh = messages.find(m => m.method === "editMessageText").reply_markup.inline_keyboard[0][0].callback_data;
   assert.equal((await decideTeacher(env, tap(fresh))).text, "Подтверждено");
   assert.equal((await teacherApplication(env.DB, 5)).key, "сидоров|сс");
+  assert.equal(applicationView(await teacherApplication(env.DB, 5)).curator, null);
   await applyTeacher(env, 6, {}, { key: "сидоров|сс" }, directory);
   const second = messages.filter(m => m.chat_id === owner).at(-1).reply_markup.inline_keyboard[0][0].callback_data;
   assert.match((await decideTeacher(env, tap(second))).text, /уже есть подтвержденный аккаунт/u);

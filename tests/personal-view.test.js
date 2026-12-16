@@ -89,14 +89,21 @@ test("same group/language/mode cohort shares a render, while lesson end and lang
   assert.notEqual(renderPersonal(s, { language: "ru" }, { now: new Date("2026-11-12T09:00:00+03:00") }), first);
 });
 
-test("current lesson countdown uses the same preview payload throughout the class", async () => {
+test("the lesson countdown is stable in the preview and the pin, including the next pair", async () => {
   const schedule = await sampleSchedule();
   const user = { language: "ru" };
   const local = time => new Date(schedule.date + "T" + time + ":00+03:00");
-  const open = time => renderPersonal(schedule, user, { now: local(time), previewTimer: true, branded: true });
+  const next = schedule.timeline.find(e => e.number === 8);
+  next.number = 9;
+  schedule.timeline.push({ ...next, number: 10, start: "17:00", end: "17:45" });
+  const open = time => renderPersonal(schedule, user, { now: local(time), branded: true });
   const first = open("08:20");
-  assert.match(first.parts[0], /До конца урока · <tg-time unix="\d+" format="r">09:00<\/tg-time>/u);
+  assert.match(first.parts[0], /Звонок <tg-time unix="\d+" format="r">09:00<\/tg-time> · <b>дальше 9–10 ФИЗИКА, каб\. 210/u);
   assert.deepEqual(first.hashes, open("08:47").hashes);
   assert.doesNotMatch(open("09:05").parts[0], /<tg-time/u);
-  assert.doesNotMatch(renderPersonal(schedule, user, { now: local("08:20") }).parts[0], /<tg-time/u);
+  const pin = renderPersonal(schedule, user, { now: local("08:20"), branded: true, mode: "full" });
+  assert.equal(first.parts[0].split("\n\n")[1], pin.parts[0].split("\n\n")[1]);
+  schedule.timeline.at(-1).variants = [{ subject: "Химия", room: "207" }];
+  assert.match(open("08:20").parts[0], /дальше 9 ФИЗИКА/u);
+  assert.doesNotMatch(open("17:01").parts[0], /дальше/u);
 });

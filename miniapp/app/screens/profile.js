@@ -1,6 +1,6 @@
 import { showLaunchSummary } from "../start.js";
 import { hidePast, saveHidePast, state, words, motionLevel, saveMotion, haptic, webApp } from "../model.js";
-import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, confirmAction } from "../ui.js";
+import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, confirmAction, showToast } from "../ui.js";
 import { back, push, redraw, invalidateRoot } from "../nav.js";
 import { acceptBootstrap, act, api, eraseAccount, render, requestId, say, tabSet } from "../app.js";
 import { applyScheme, FIXED_TABS, profileOwl, resetTabOrder, saveScene, saveTabOrder, saveTheme, scenePref, snow, snowPref, tabOrder, themePref, winterSeason } from "../preview.js";
@@ -304,11 +304,24 @@ function TabsCard() {
   return card;
 }
 // "Add to home screen", where Telegram supports it (Bot API 8.0).
+let cancelShortcutHint;
 function HomeScreenCard() {
   if (!webApp?.isVersionAtLeast?.("8.0") || typeof webApp.addToHomeScreen !== "function") return null;
   const en = state.lang === "en";
   const row = ListRow(en ? "Add to home screen" : "Добавить на главный экран", () => {
-    try { webApp.addToHomeScreen(); } catch { /* The client may refuse. */ }
+    cancelShortcutHint?.();
+    const cancel = () => {
+      clearTimeout(timer);
+      webApp.offEvent?.("homeScreenAdded", cancel);
+      cancelShortcutHint = null;
+    };
+    const timer = setTimeout(() => {
+      cancel();
+      if (row.isConnected) showToast(en ? "Telegram menu ⋮ → Add to home screen" : "Меню Telegram ⋮ → «Добавить на главный экран»");
+    }, 3000);
+    cancelShortcutHint = cancel;
+    webApp.onEvent?.("homeScreenAdded", cancel);
+    try { webApp.addToHomeScreen(); } catch { /* The menu hint still applies. */ }
   }, en ? "an icon like an app" : "значок как у приложения");
   row.classList.add("profile-detail");
   row.prepend(icon("plus", "icon row-icon"));

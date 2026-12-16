@@ -70,7 +70,8 @@ async function telegramFile(token, id, limit = Infinity, signal = AbortSignal.ti
       const { result, status, retryAfter } = await telegram(token, "getFile", new URLSearchParams({ file_id: id }), undefined, signal);
       if (status === 429 || status >= 500) throw Object.assign(Error("getFile unavailable"), { status, retryAfter });
       const path = result?.file_path;
-      if (typeof path !== "string" || !/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/u.test(path)) return null;
+      // Telegram can return an opaque basename with no extension.
+      if (typeof path !== "string" || !/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_-]+(?:\.[A-Za-z0-9]+)?$/u.test(path)) return null;
       file = { path, size: result.file_size, expires: Date.now() + 50 * 60000 };
       if (filePaths.size >= 500) filePaths.delete(filePaths.keys().next().value);
       if (bot === token) filePaths.set(id, file);
