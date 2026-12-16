@@ -148,7 +148,7 @@ test("D1 teacher batch delivery to 30 students with open access", async t => {
     let receipt;
     const result = await teacherHomework(env.DB, 7, input, async () => Response.json({
     ok: true, status: "ready", days: [{ date: item.date, events: [
-      { type: "lesson", start: "08:15", groups: [item.group], subject: item.subject }] }],
+      { type: "lesson", assignmentKey: "test", start: "08:15", groups: [item.group], subject: item.subject }] }],
   }), null, new Date(now), undefined, (task, key) => { receipt = authorCopy(env, 7, task, key); });
     await receipt;
     return result;

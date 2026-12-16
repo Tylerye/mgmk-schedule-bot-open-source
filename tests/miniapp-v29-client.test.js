@@ -63,7 +63,7 @@ const bundle = await build({
       ? "export function openTask() {} export function openTeacherTask() {} export function teacherTasks() { return []; }"
       : args.path === "./find.js" ? "export function groupPicker() {} export function chooseFirstGroup(groups) { globalThis.testGroups = groups; }"
       : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {} export async function api(route, body) { return globalThis.wallApi?.(body) ?? { ok: true, ideas: [] }; } export function say(text) { globalThis.testNotice = text; } export function accept() {} export function acceptBootstrap() {} export function render() {} export function tabSet() { return []; } export function requestId() { return \"r\"; }"
-      : "export const lowMotion=()=>true; export function closeSheet() {} export function hasOverlay() { return false; } export function currentTab() { return 'schedule'; } export function redrawSheet() { redraw({ sheet: true }); } export function invalidateRoot() {} export function Sheet(_, draw) { globalThis.testSheet.paint = draw; draw(globalThis.testSheet); } export function dirty() {} export function back() {} export function push() {} export function switchTab() {} export function redraw(opts) { const sheet = globalThis.testSheet; if (opts?.sheet && sheet?.paint) { sheet.replaceChildren(); sheet.paint(sheet); } }",
+      : "export const lowMotion=()=>true; export function closeSheet() {} export function hasOverlay() { return false; } export function currentTab() { return globalThis.testTab ?? 'schedule'; } export function redrawSheet() { redraw({ sheet: true }); } export function invalidateRoot() {} export function Sheet(_, draw) { globalThis.testSheet.paint = draw; draw(globalThis.testSheet); } export function dirty() {} export function back() {} export function push() {} export function switchTab() {} export function redraw(opts) { const sheet = globalThis.testSheet; if (opts?.sheet && sheet?.paint) { sheet.replaceChildren(); sheet.paint(sheet); } }",
     }));
   } }],
 });
@@ -538,4 +538,59 @@ test("a teacher without a curator group has no preselected class or curator badg
   const all = new Element("div");
   teacherGroups(all);
   assert.equal(chip(all)["aria-pressed"], "false");
+});
+
+test("curator date picker limits hours, keeps room and sends only the selected class details", async t => {
+  const prior = state.data;
+  t.after(() => { state.data = prior; delete globalThis.wallApi; delete globalThis.testSheet; });
+  state.lang = "ru";
+  state.data = { preview: true, teacher: { status: "approved", key: "tutor|aa", curator: "8Са" } };
+  const date = new Date(Date.parse(today()) + 86400000).toISOString().slice(0, 10);
+  let payload;
+  globalThis.wallApi = body => {
+    if (body.op === "options") return { lessons: [
+      { group: "8Са", subject: "Кураторский час", hour: "curator_hour", date, start: "14:35" },
+      { group: "9Са", subject: "Физика", date, start: "10:00" },
+    ] };
+    payload = body;
+    throw { status: 503 };
+  };
+  const sheet = globalThis.testSheet = new Element("div");
+  await assignSheet({ group: "8Са" });
+  assert.equal(byClass(sheet, "due-legend")[0].text, "— Есть занятие");
+  const week = byClass(sheet, "due-week")[0];
+  assert.equal(week.children[1].disabled, false);
+  assert.equal(week.children[0].disabled, true);
+  const room = byClass(sheet, "assign-room")[0];
+  const text = sheet.findAll(el => el.tagName === "textarea")[0];
+  room.value = "205"; room.input();
+  text.value = "Сбор группы"; text.input();
+  byClass(sheet, "due-other")[0].click();
+  assert.equal(byClass(sheet, "assign-room")[0].value, "205");
+  await byClass(sheet, "primary")[0].click();
+  assert.deepEqual(payload, { op: "add", group: "8Са", subject: "Кураторский час", date, text: text.value, room: room.value });
+  byClass(sheet, "assign-chips")[0].children[1].click();
+  assert.equal(byClass(sheet, "assign-room").length, 0);
+  assert.doesNotMatch(sheet.text, /Кураторский час/u);
+  await byClass(sheet, "primary")[0].click();
+  assert.equal(payload.room, undefined);
+});
+
+test("late assignment options cannot reopen the previous group", async t => {
+  const prior = state.data;
+  t.after(() => {
+    state.data = prior; state.teacherGroup = null;
+    delete globalThis.wallApi; delete globalThis.testTab; delete globalThis.testSheet;
+  });
+  state.data = { preview: true, teacher: { status: "approved", key: "tutor|aa", curator: "8Са" } };
+  globalThis.testTab = "groups";
+  const sheet = globalThis.testSheet = new Element("div");
+  globalThis.wallApi = () => ({ lessons: [{ group: "8Са", subject: "Физика", date: today(), start: "09:00" }] });
+  for (const later of ["9Са", null]) {
+    state.teacherGroup = "8Са";
+    const opening = assignSheet({ group: state.teacherGroup });
+    state.teacherGroup = later;
+    await opening;
+    assert.equal(sheet.text, "");
+  }
 });

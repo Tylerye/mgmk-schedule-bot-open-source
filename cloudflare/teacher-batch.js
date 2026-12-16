@@ -17,7 +17,8 @@ export function batchStatement(db, author, groupKey, item, at) {
       JSON.stringify({ author, group: item.group, ids: [item.id], due: at, keepUntil: keepUntil(item), copies: { [item.id]: "unknown" } }));
 }
 
-const revision = item => createHash("sha256").update(JSON.stringify([item.date, item.text])).digest("hex").slice(0, 32);
+const revision = item => createHash("sha256").update(JSON.stringify(item.hour
+  ? [item.date, item.text, item.room] : [item.date, item.text])).digest("hex").slice(0, 32);
 const keepUntil = item => Date.parse(item.date + "T21:00:00Z") + 7 * 86400000;
 const currentRevision = (job, items) => job.removed ? "removed" : items.length ? revision(items[0]) : null;
 

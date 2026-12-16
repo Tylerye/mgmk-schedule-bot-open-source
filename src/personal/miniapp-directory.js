@@ -137,7 +137,8 @@ function detailDay(date, entries, published, rows) {
   for (const event of rows) {
     if (event.start && event.end) events.push(event);
     else {
-      untimedLessons.push({ type: event.type, number: event.number, subject: event.subject, groups: event.groups });
+      untimedLessons.push({ type: event.type, number: event.number, subject: event.subject, groups: event.groups,
+        ...(event.assignmentKey && { assignmentKey: event.assignmentKey }) });
       notes.push(short([event.number + "-й урок · время уточните в колледже", event.subject,
         event.groups.join(", "), event.room, event.teacher].filter(Boolean).join(" · "), 500));
     }
@@ -330,12 +331,14 @@ async function readSources(store, from, to, needle, planNeedle, { allPlans = fal
     byDate.set(row.date, [...byDate.get(row.date) ?? [], { schedule, label: displayGroup(schedule.displayGroup ?? schedule.group) }]);
   }
   const missing = dates(from, to).filter(date => !published.has(date));
-  const plans = [];
+  const plans = [], planKeys = new Set();
   if (missing.length || allPlans) {
     const rows = weekly ?? await loadPlans();
     const manifest = rows[0] ? JSON.parse(rows[0].manifest) : null;
     if (rows[0]?.teacherPlan) {
       const plan = JSON.parse(rows[0].teacherPlan);
+      if (allPlans && surname) for (const day of Object.values(plan.days))
+        for (const event of day[surname] ?? []) planKeys.add(parseTeacher(event.teacher)?.key);
       const visible = new Set(plan.presence.flatMap(([raw, days]) => raw.includes(planNeedle) ? days : []));
       for (const date of missing) if (date >= manifest.effectiveFrom && visible.has(dayKey(date))) {
         // A weekly index can predate the announcement and is keyed by weekday.
@@ -363,7 +366,11 @@ async function readSources(store, from, to, needle, planNeedle, { allPlans = fal
       }
     }
   }
-  return { value: { published, byDate, plans, indexed }, size: size * BYTES_PER_CHAR + 1024 };
+  if (allPlans && surname) for (const variant of planVariants(plans)) {
+    const key = parseTeacher(variant.teacher)?.key;
+    if (key?.startsWith(surname + "|")) planKeys.add(key);
+  }
+  return { value: { published, byDate, plans, indexed, planKeys }, size: size * BYTES_PER_CHAR + 1024 };
 }
 
 // Teacher and room of every lesson in the weekly plans, whatever the day.
@@ -481,19 +488,31 @@ async function view(store, userId, query, now, context) {
     if (!key || !/^[^|]+\|[^|]*$/u.test(key)) return { ...base, status: "not-found", label: id, days: [] };
     const [surname, initials] = key.split("|");
     const needle = surnameNeedle(surname);
-    const { published, byDate, indexed } = await sources(store, span.start, span.end, needle, needle,
-      { context, surname: /^[\p{L}'’-]+$/u.test(surname) ? surname : undefined });
+    const homework = query.homework === true && Boolean(query.botDay);
+    const { published, byDate, indexed, planKeys } = await sources(store, span.start, span.end, needle, needle,
+      { context, allPlans: homework, surname: /^[\p{L}'’-]+$/u.test(surname) ? surname : undefined });
+    const keys = new Set(planKeys);
     const days = dates(span.start, span.end).map(date => {
       const entries = byDate.get(date) ?? [];
-      return detailDay(date, entries, published, indexed.has(date)
+      const matches = indexed.has(date)
         ? indexed.get(date).filter(event => teacherMatches(event.teacher, key))
-        : matchingEvents(entries, variant => teacherMatches(variant.teacher, key)));
+        : matchingEvents(entries, variant => teacherMatches(variant.teacher, key));
+      if (!homework) return detailDay(date, entries, published, matches);
+      // Include namesakes even when their full initials don't match the
+      // requested teacher. Never mutate the shared directory projection.
+      const all = indexed.get(date) ?? matchingEvents(entries, () => true);
+      for (const event of all) {
+        const candidate = parseTeacher(event.teacher)?.key;
+        if (candidate?.startsWith(surname + "|")) keys.add(candidate);
+      }
+      return detailDay(date, entries, published, matches.map(event =>
+        ({ ...event, assignmentKey: parseTeacher(event.teacher)?.key })));
     });
     const seen = days.flatMap(day => day.events.map(event => event.teacher));
     const index = teacherIndex(seen);
     const label = index.items.find(item => item.id === index.alias.get(key))?.label ?? index.items[0]?.label
       ?? teacherLabel({ surname: surname.charAt(0).toUpperCase() + surname.slice(1), initials: initials.toUpperCase() });
-    return { ...base, status: "ready", id: key, label, days };
+    return { ...base, status: "ready", id: key, label, days, ...(homework && { identityKeys: [...keys] }) };
   }
 
   const room = roomLabel(id);

@@ -29,7 +29,7 @@ function auth(id) {
 
 function directory(group) {
   return Response.json({ ok: true, status: "ready", days: [{ date: task.date, events: [
-    { type: "curator_hour", groups: ["2К"] }, { type: "lesson", start: "08:15", subject: task.subject, groups: ["9Са", group] },
+    { type: "curator_hour", groups: ["2К"] }, { type: "lesson", assignmentKey: teacher.key, start: "08:15", subject: task.subject, groups: ["9Са", group] },
   ] }] });
 }
 
@@ -158,7 +158,7 @@ test("options, subject+group rights and atomic edits including a deadline change
   assert.equal((await post(1, { ...task, date: today(), subject: "Физика" })).status, 400);
   const added = await post(1, { ...task, date: today() });
   const { id } = added.data.item;
-  assert.equal(weeks.length, 3, "add reused cached options");
+  assert.equal(weeks.length, 9, "each write checks all three source versions");
   assert.equal(env.DB.prepare("SELECT COUNT(*) n FROM teacher_settings WHERE key>=? AND key<?").bind("thwj:", "thwj;").first().n, 1);
   const edit = { op: "edit", id, date: addDays(today(), 2), text: "Упр. 9" };
   assert.equal((await post(2, edit)).status, 404);
@@ -277,7 +277,7 @@ test("one week survives a timeout, previous week grants only its own subjects, t
 
 test("only structured lessons of the teacher on a shortened date count without a start", async t => {
   const { env } = setup(t);
-  const event = { type: "lesson", number: 9, subject: "Химия", groups: ["2К"] };
+  const event = { type: "lesson", assignmentKey: teacher.key, number: 9, subject: "Химия", groups: ["2К"] };
   const lookup = async () => Response.json({ ok: true, status: "ready", days: [
     { date: "2026-12-24", events: [], untimedLessons: [event, { ...event, type: "curator_hour", subject: "Физика" }] },
     { date: "2026-12-25", events: [], untimedLessons: [event] },
@@ -298,10 +298,10 @@ test("curator navigation gives no assignment rights without personal lessons", a
   t.mock.method(Date, "now", () => at);
   assert.ok((await run({ op: "options" })).lessons.every(l => l.group !== "8Са"));
   await assert.rejects(run(task), { status: 400, message: "lesson" });
-  assert.deepEqual(calls, Array(3).fill("teacher"));
+  assert.deepEqual(calls, Array(6).fill("teacher"));
   at += 600001;
   await run({ op: "options" });
-  assert.deepEqual(calls, Array(6).fill("teacher"));
+  assert.deepEqual(calls, Array(9).fill("teacher"));
 });
 
 test("one six-second deadline covers concurrent weeks even when a binding ignores cancellation", async t => {
@@ -477,9 +477,9 @@ test("curator with personal lessons can assign tomorrow by abbreviation and stor
   const full = "Производственное обучение", short = "ПРОИЗВ.ОБУЧ";
   const read = async (_, { kind }) => Response.json({ ok: true, status: "ready", days: [{ date: task.date,
     events: kind === "teacher" ? [
-      { type: "lesson", groups: ["8Са"], start: "08:15", subject: full },
-      { type: "lesson", groups: ["9Са"], start: "10:00", subject: "Физика" },
-    ] : [{ type: "lesson", start: "08:15", subject: "История" }] }] });
+      { type: "lesson", assignmentKey: teacher.key, groups: ["8Са"], start: "08:15", subject: full },
+      { type: "lesson", assignmentKey: teacher.key, groups: ["9Са"], start: "10:00", subject: "Физика" },
+    ] : [{ type: "lesson", assignmentKey: teacher.key, start: "08:15", subject: "История" }] }] });
   const run = body => teacherHomework(env.DB, 1, body, read, null, now, "fixture");
   const { lessons } = await run({ op: "options" });
   assert.deepEqual(lessons.map(l => [l.group, l.subject]), [["8Са", full], ["9Са", "Физика"]]);
@@ -658,4 +658,70 @@ test("owner can page through pending requests and approve a previously hidden on
   const ok = calls.at(-1).reply_markup.inline_keyboard[0][0].callback_data;
   assert.equal((await decideTeacher(env, decision(ok))).text, "Подтверждено");
   assert.equal((await teacherApplication(env.DB, 18)).status, "approved");
+});
+
+test("assignment identity resolves unique shorthand only and checks corrected publications on add and edit", async t => {
+  const { env, sql } = setup(t);
+  const f = await personalFixture(["0008_account_privacy.sql"]);
+  clearDirectoryCache();
+  t.after(() => { f.close(); clearDirectoryCache(); });
+  f.sqlite.exec("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) VALUES(1,2,1)");
+  const read = (path, body) => personal.fetch(new Request("https://personal.internal/" + path, {
+    method: "POST", headers: { authorization: "Bearer fixture" }, body: JSON.stringify({ ...body, userId: 1 }),
+  }), { ...env, DB: f.db }, {});
+  const run = (input, service = read) => teacherHomework(env.DB, 1, input, service, null, now, "corrections");
+  const lesson = await sampleSchedule("8Са", task.date);
+  const publish = async (group, date, name, generation) => {
+    const sample = await sampleSchedule(group, date);
+    const payload = JSON.stringify(sample).replaceAll("Иванов А.А.", name);
+    assert.ok(payload.includes(name));
+    await installSchedules(f.store, [JSON.parse(payload)], { id: String(generation).repeat(64), generation });
+  };
+  await publish("8Са", lesson.date, "Иванов А", 1);
+  const open = { op: "options" };
+  assert.equal((await run(open)).lessons[0].group, "8Са");
+  const saved = await run(task);
+  const edit = { op: "edit", id: saved.item.id, date: task.date, text: "New" };
+  const other = sql.prepare("UPDATE teacher_settings SET value=? WHERE key='apply:2'");
+  other.run(JSON.stringify({ ...teacher, key: "иванов|аб" }));
+  assert.deepEqual((await run(open)).lessons, []);
+  await assert.rejects(run(edit), { status: 400, message: "lesson" });
+  other.run(JSON.stringify({ ...teacher, status: "pending", key: "иванов|аб" }));
+  assert.equal((await run(open)).lessons.length, 1);
+  const failed = async () => { throw new Error("offline"); };
+  for (const action of [edit, task]) await assert.rejects(run(action, failed), { status: 503 });
+  await publish("9Са", "2026-12-07", "Иванов А Б", 2);
+  for (const action of [edit, task]) await assert.rejects(run(action), { status: 400, message: "lesson" });
+  await publish("8Са", task.date, "Иванов А А", 3);
+  assert.equal((await run(edit)).item.text, edit.text);
+  other.run(JSON.stringify({ ...teacher, key: "иванов|а" }));
+  const shortOwner = input => teacherHomework(env.DB, 2, input, read, null, now, "corrections");
+  assert.deepEqual((await shortOwner(open)).lessons, []);
+  await assert.rejects(shortOwner(task), { status: 400, message: "lesson" });
+  assert.equal((await run(edit)).item.subject, saved.item.subject);
+  await publish("8Са", task.date, "Петров В В", 4);
+  for (const action of [edit, task]) await assert.rejects(run(action), { status: 400, message: "lesson" });
+  await publish("8Са", task.date, "Иванов А А", 5);
+  sql.prepare("UPDATE teacher_settings SET value=? WHERE key='apply:1'").run(JSON.stringify({ ...teacher, key: "иванов|а" }));
+  await assert.rejects(run(task), { status: 400, message: "lesson" });
+  sql.prepare("UPDATE teacher_settings SET value=? WHERE key='apply:1'").run(JSON.stringify(teacher));
+  await assert.rejects(run({ ...task, text: "Late" }, async (...args) => {
+    sql.exec("DELETE FROM teacher_settings WHERE key='apply:1'");
+    return read(...args);
+  }), { status: 403 });
+  await assert.rejects(run(task), { status: 403 });
+});
+
+test("a cached curator hour expires at the Minsk start minute", async t => {
+  const { env, sql } = setup(t);
+  sql.prepare("UPDATE teacher_settings SET value=? WHERE key='apply:1'").run(JSON.stringify({ ...teacher, curator: "8Са" }));
+  let calls = 0;
+  const open = clock => teacherHomework(env.DB, 1, { op: "options" }, async (_, args) => {
+    calls++;
+    return Response.json({ ok: true, status: "ready", days: [], periods: args.homeworkGroup
+      ? [{ date: task.date, hour: "curator_hour", start: "14:35" }] : [] });
+  }, null, new Date(task.date + "T" + clock + ":00+03:00"), "period-cache");
+  assert.equal((await open("14:34")).lessons.length, 1);
+  assert.equal((await open("14:35")).lessons.length, 0);
+  assert.equal(calls, 3);
 });

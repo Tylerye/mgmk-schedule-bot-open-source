@@ -102,3 +102,13 @@ export function subjectLabel(name) {
   if (id.endsWith("курсовой") && labels.has(id.slice(0, -8))) return labels.get(id.slice(0, -8)) + " (курсовой)";
   return sentence(raw);
 }
+
+export function hourName(hour, en = false) {
+  if (hour === "curator_hour") return en ? "Tutor period" : "Кураторский час";
+  if (hour === "information_hour") return en ? "Information period" : "Информационный час";
+  return null;
+}
+
+export function assignmentDetails(item, en) {
+  return item.hour && item.room ? (en ? "Room " : "Кабинет ") + item.room + "\n" + item.text : item.text;
+}

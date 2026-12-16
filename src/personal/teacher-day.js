@@ -1,8 +1,30 @@
-import { addDays, dateInTimezone } from "../dates.js";
+import { addDays, dateInTimezone, dayKey, timeInTimezone } from "../dates.js";
+import bells from "../../config/bells.json" with { type: "json" };
+import { bellEvents } from "../schedule/timeline.js";
 import { groupKey, displayGroup, isGroupLabel } from "./catalog.js";
 import { directoryView, reserveDirectoryRead } from "./miniapp-directory.js";
 import { plannedDay } from "./week.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
+
+// Only the approved curator's group supplied by Main. A published date
+// supersedes the plan even if the group is absent from that day's PDF.
+async function upcomingHours(store, group, today, now) {
+  const end = addDays(today, 30), time = timeInTimezone(now, "Europe/Minsk");
+  const data = await store.weekSchedules(groupKey(displayGroup(group)), today, end);
+  const periods = [];
+  for (let date = today; date <= end; date = addDays(date, 1)) {
+    const published = data.publishedDates.includes(date);
+    const schedule = published ? data.schedules.find(s => s.date === date) : null;
+    const planned = !published && date >= data.plan?.effectiveFrom ? data.plan.days[dayKey(date)] : null;
+    for (const { type, start } of bellEvents(bells, date)) {
+      if (!["curator_hour", "information_hour"].includes(type) || (date === today && start <= time)) continue;
+      if (published ? schedule?.timeline?.some(e => e.type === type && e.start === start)
+        : planned?.hours.includes(type))
+        periods.push({ date, start, hour: type });
+    }
+  }
+  return periods;
+}
 
 // Internal, authenticated Main -> Personal only. Public directory requests never
 // forward botDay. One bounded week per tap, even across a weekend or year end.
@@ -33,6 +55,8 @@ export async function teacherWeek(store, input, now) {
     },
   });
   if (groupWeek) return result;
+  if (result.ok && input.homework === true && isGroupLabel(input.homeworkGroup))
+    result.periods = await upcomingHours(store, input.homeworkGroup, today, now);
   if (input.botCard) result.lang = account.language === "en" ? "en" : "ru";
   if (!result.ok || result.status !== "ready" || !curator || !isGroupLabel(curator)) return result;
   // The teacher index contains lessons only. Use the actual group's timeline

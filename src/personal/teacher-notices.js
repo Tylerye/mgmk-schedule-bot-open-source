@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { previewAllowed } from "./miniapp-access.js";
 import { groupKey, displayGroup, isGroupLabel } from "./catalog.js";
 import { themedButton, themeIcon } from "../chat-theme.js";
-import { subjectLabel } from "../../miniapp/app/subjects.js";
+import { assignmentDetails, hourName, subjectLabel } from "../../miniapp/app/subjects.js";
 import { escapeHtml } from "../schedule/format.js";
 
 const canonical = name => groupKey(displayGroup(name));
@@ -79,14 +79,14 @@ export function assignmentText(item, en, branded, mergedIndex = -1, edited = fal
   const weekday = (en ? "Sun Mon Tue Wed Thu Fri Sat" : "вс пн вт ср чт пт сб").split(" ")[date.getUTCDay()];
   const month = (en ? "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
     : "января февраля марта апреля мая июня июля августа сентября октября ноября декабря").split(" ")[date.getUTCMonth()];
-  const subject = escapeHtml(subjectLabel(item.subject));
+  const subject = escapeHtml(hourName(item.hour, en) ?? subjectLabel(item.subject));
   const title = themeIcon("homework", branded) + " <b>" + (edited ? (en ? "Homework updated" : "ДЗ изменено") : en ? "New homework" : "Новое ДЗ");
   const heading = mergedIndex < 0 ? title + ": " + subject + "</b>"
     : (mergedIndex === 0 ? title + "</b>\n" : "") + "<b>" + subject + "</b>";
   const due = (en ? "Due: " : "Срок: ") + weekday + ", " + date.getUTCDate() + " " + month;
   const teacher = escapeHtml(item.teacher.replace(/(\p{Lu}\.)\s+(?=\p{Lu}\.)/gu, "$1"));
   return heading + "\n" + due + "\n" + (en ? "Teacher: " : "Преподаватель: ") + teacher
-    + "\n<blockquote>" + escapeHtml(item.text) + "</blockquote>";
+    + "\n<blockquote>" + escapeHtml(assignmentDetails(item, en)) + "</blockquote>";
 }
 
 export const noticeKeyboard = (url, en, branded) => ({ inline_keyboard: [[themedButton(

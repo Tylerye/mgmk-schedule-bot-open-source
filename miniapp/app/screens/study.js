@@ -4,6 +4,7 @@ import { back, closeSheet, dirty, push, redraw, Sheet } from "../nav.js";
 import { act, actSeries, refreshAttachmentConflict, render, requestId, say } from "../app.js";
 import { attachments, draftThumb, healPhoto, pickFiles, storedPhoto, uploadAll } from "../media.js";
 import { recentSubjects } from "../recent-classes.js";
+import { assignmentDetails, hourName } from "../subjects.js";
 import { OwlEmpty } from "../preview.js";
 
 let filter = "active";
@@ -93,7 +94,8 @@ export function teacherTasks() {
   if (!state.data.preview) return [];
   const done = readSet(teacherDoneKey), hidden = readSet(teacherHiddenKey);
   return (state.data.teacherHomework ?? []).filter(item => !hidden.has(item.id)).map(item => ({ id: "t:" + item.id, raw: item.id,
-    subject: item.subject, text: item.text, date: item.date, done: done.has(item.id), teacher: item.teacher, fromTeacher: true, media: [] }));
+    subject: hourName(item.hour, en()) ?? item.subject, text: assignmentDetails(item, en()),
+    date: item.date, done: done.has(item.id), teacher: item.teacher, fromTeacher: true, media: [] }));
 }
 function flipTeacher(key, id, on) {
   const set = readSet(key);

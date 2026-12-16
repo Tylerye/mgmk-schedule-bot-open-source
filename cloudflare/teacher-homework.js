@@ -1,6 +1,6 @@
 import bells from "../config/bells.json" with { type: "json" };
-import { subjectId } from "../miniapp/app/subjects.js";
-import { addDays, dateInTimezone } from "../src/dates.js";
+import { hourName, subjectId } from "../miniapp/app/subjects.js";
+import { addDays, dateInTimezone, timeInTimezone } from "../src/dates.js";
 import { displayGroup, groupKey, isGroupLabel } from "../src/personal/catalog.js";
 import { InputError } from "./request-json.js";
 import { teacherApplication } from "./teacher-apply.js";
@@ -65,17 +65,17 @@ function field(value, max) {
 const lessonCache = new Map();
 export function clearLessonCache() { lessonCache.clear(); }
 const ttl = 600000;
-async function weekLessons(personal, scope, id, previewUsername, botDay, signal) {
+async function weekLessons(personal, scope, id, previewUsername, botDay, signal, fresh, homeworkGroup) {
   const kind = "teacher";
-  const key = JSON.stringify([scope, kind, id, botDay]);
+  const key = JSON.stringify([scope, kind, id, botDay, homeworkGroup]);
   const cached = lessonCache.get(key);
-  if (scope && cached?.expires > Date.now()) return cached.lessons;
+  if (!fresh && scope && cached?.expires > Date.now()) return cached.projection;
   let data;
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     try {
       const response = await personal("miniapp/directory", {
-        kind, id, week: true, botDay, previewUsername, homework: true,
+        kind, id, week: true, botDay, previewUsername, homework: true, homeworkGroup,
       }, { signal });
       data = await response.json();
       if (!data.ok || data.status !== "ready" || !Array.isArray(data.days)) throw new InputError(503, "directory");
@@ -94,21 +94,46 @@ async function weekLessons(personal, scope, id, previewUsername, botDay, signal)
       const subject = field(event.subject, 80);
       if (!subject) continue;
       for (const name of event.groups ?? []) if (isGroupLabel(name))
-        lessons.push({ date, start: event.start ?? null, group: displayGroup(name), subject });
+        lessons.push({ date, start: event.start ?? null, group: displayGroup(name), subject, assignmentKey: event.assignmentKey });
     }
   }
+  const periods = [];
+  if (homeworkGroup) for (const { date, start, hour } of data.periods ?? []) {
+    const subject = hourName(hour);
+    if (subject) periods.push({ date, start, hour, subject, group: displayGroup(homeworkGroup) });
+  }
+  const projection = { lessons, keys: data.identityKeys ?? [], periods };
   if (scope) {
     lessonCache.delete(key);
     if (lessonCache.size >= 96) lessonCache.delete(lessonCache.keys().next().value);
-    lessonCache.set(key, { lessons, expires: Date.now() + ttl });
+    lessonCache.set(key, { projection, expires: Date.now() + ttl });
   }
-  return lessons;
+  return projection;
 }
 
-async function options(personal, teacher, previewUsername, today, scope) {
+// A shortened name may identify a single chain of increasingly specific
+// initials. Two incompatible expansions make the short name unsafe.
+function matchesAssignment(id, candidate, keys, seats, complete) {
+  if (!candidate || !(candidate.startsWith(id) || id.startsWith(candidate))) return false;
+  const prefix = candidate.length < id.length ? candidate : id;
+  const exact = candidate === id && id.split("|")[1]?.length >= 2;
+  if (!complete) return exact;
+  // A shorter approved key is a different account, never an alias for
+  // another approved teacher. Retain the full exact owner's own lessons.
+  if (!exact && seats.some(key => key !== id && (key.startsWith(prefix) || prefix.startsWith(key)))) return false;
+  let longest = candidate.length > id.length ? candidate : id;
+  for (const key of keys) if (key?.startsWith(prefix)) {
+    if (key.startsWith(longest)) longest = key;
+    else if (!longest.startsWith(key)) return false;
+  }
+  return true;
+}
+
+async function options(db, personal, teacher, previewUsername, now, scope, fresh) {
+  const today = day(now);
   const monday = addDays(today, -((new Date(today).getUTCDay() + 6) % 7));
   const deadline = AbortSignal.timeout(6000);
-  // A curator may browse the group, but only their own lessons grant rights.
+  // Only the current week also requests the curator's upcoming periods.
   const results = await Promise.allSettled([-7, 0, 7].map(async offset => {
     deadline.throwIfAborted();
     let abort;
@@ -118,14 +143,28 @@ async function options(personal, teacher, previewUsername, today, scope) {
     });
     try {
       return await Promise.race([expired,
-        weekLessons(personal, scope, teacher.key, previewUsername, addDays(monday, offset), deadline)]);
+        weekLessons(personal, scope, teacher.key, previewUsername, addDays(monday, offset), deadline, fresh,
+          offset === 0 && isGroupLabel(teacher.curator) ? teacher.curator : undefined)]);
     } finally { deadline.removeEventListener("abort", abort); }
   }));
   const good = results.filter(r => r.status === "fulfilled");
   if (!good.length) throw new InputError(503, "directory");
   // Keep one spelling for equivalent subjects across weeks.
   const groups = new Map(), labels = new Map(), unique = new Map();
-  for (const result of good) for (const lesson of result.value) {
+  const keys = new Set(good.flatMap(result => result.value.keys));
+  const approved = [];
+  // A second approved teacher may be absent from every current source.
+  // Read only the application key range, and only for shortened matches.
+  if (good.some(r => r.value.lessons.some(l => l.assignmentKey !== teacher.key
+    || teacher.key.split("|")[1]?.length < 2))) {
+    const prefix = "apply:";
+    const seats = await db.prepare("SELECT json_extract(value,'$.key') AS id FROM teacher_settings "
+      + "WHERE key>=? AND key<? AND json_extract(value,'$.status')='approved'")
+      .bind(prefix, upper(prefix)).all();
+    for (const seat of seats.results) if (typeof seat.id === "string") approved.push(seat.id);
+  }
+  for (const result of good) for (const { assignmentKey, ...lesson } of result.value.lessons) {
+    if (!matchesAssignment(teacher.key, assignmentKey, keys, approved, good.length === results.length)) continue;
     const id = subjectId(lesson.subject);
     if (!id) continue;
     const group = canonical(lesson.group);
@@ -134,8 +173,12 @@ async function options(personal, teacher, previewUsername, today, scope) {
     labels.set(key, lesson.subject);
     unique.set(key + ":" + lesson.date + ":" + lesson.start, { lesson, group, key });
   }
-  if (!unique.size && good.length < results.length) throw new InputError(503, "directory");
+  const time = timeInTimezone(now, "Europe/Minsk");
+  const periods = good.flatMap(result => result.value.periods)
+    .filter(p => p.date > today || (p.date === today && p.start > time));
+  if (!unique.size && !periods.length && good.length < results.length) throw new InputError(503, "directory");
   return [...unique.values()].map(({ lesson, group, key }) => ({ ...lesson, group: groups.get(group), subject: labels.get(key) }))
+    .concat(periods)
     .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
 }
 
@@ -156,14 +199,18 @@ function validate(input, today) {
   return { text, date };
 }
 
-async function allowedLesson(getLessons, group, subject) {
+async function allowedLesson(getLessons, group, subject, date, room) {
   const requested = field(group, 24), course = field(subject, 80);
   if (!requested || !isGroupLabel(requested) || !course) throw new InputError(400, "lesson");
   const key = subjectId(course);
+  const hour = ["curator_hour", "information_hour"].find(type => subjectId(hourName(type)) === key);
   const lesson = (await getLessons()).find(item => canonical(item.group) === canonical(requested)
-    && subjectId(item.subject) === key);
+    && subjectId(item.subject) === key && item.hour === hour && (!hour || item.date === date));
   if (!lesson) throw new InputError(400, "lesson");
-  return lesson;
+  if (!hour) return { group: lesson.group, subject: lesson.subject };
+  const place = field(room, 40);
+  if (!place) throw new InputError(400, "room");
+  return { group: lesson.group, subject: lesson.subject, hour, room: place };
 }
 
 // Count issued tasks, not just remaining ones. Both copies are inserted by
@@ -173,26 +220,30 @@ const insertPair = "WITH copies(k) AS (VALUES(?),(?)) INSERT INTO teacher_settin
   + "WHERE key>=? AND key<? LIMIT 1 OFFSET 19) "
   + "AND NOT EXISTS(SELECT 1 FROM teacher_settings WHERE key>=? AND key<? "
   + "AND json_extract(value,'$.group')=? AND json_extract(value,'$.subject')=? "
-  + "AND json_extract(value,'$.date')=? AND json_extract(value,'$.text')=?) "
+  + "AND json_extract(value,'$.date')=? AND json_extract(value,'$.text')=? AND json_extract(value,'$.room') IS ?) "
   + "AND EXISTS(SELECT 1 FROM teacher_settings WHERE key=? AND json_extract(value,'$.status')='approved' AND json_extract(value,'$.key')=? AND json_extract(value,'$.curator') IS ?)";
 
 async function add(db, prefix, userId, teacher, input, getLessons, now, onCreated) {
   const today = day(now), { text, date } = validate(input, today);
-  const { group, subject } = await allowedLesson(getLessons, input.group, input.subject);
+  const lesson = await allowedLesson(getLessons, input.group, input.subject, date, input.room);
+  const { group, subject } = lesson;
   const id = today + ":" + now.getTime() + ":" + crypto.randomUUID();
-  const item = { id, group, subject, date, text, teacher: teacher.label, at: now.toISOString() };
+  const item = { id, ...lesson, date, text, teacher: teacher.label, at: now.toISOString() };
   const issued = prefix + today + ":";
   const since = new Date(now.getTime() - 180000);
   const [written, , list] = await db.batch([
     db.prepare(insertPair).bind(prefix + id, groupPrefix(group) + date + ":" + id, JSON.stringify(item), issued, upper(issued),
-      prefix + day(since) + ":" + since.getTime(), upper(prefix), group, subject, date, text, "apply:" + userId, teacher.key, teacher.curator ?? null),
+      prefix + day(since) + ":" + since.getTime(), upper(prefix), group, subject, date, text, item.room ?? null, "apply:" + userId, teacher.key, teacher.curator ?? null),
     batchStatement(db, userId, canonical(group), item, now.getTime()),
     teacherList(db, prefix),
   ]);
   if (!written.meta.changes) {
+    const current = await teacherApplication(db, userId);
+    if (current?.status !== "approved" || current.key !== teacher.key
+      || (current.curator ?? null) !== (teacher.curator ?? null)) throw new InputError(403, "teacher");
     const items = rows(list);
     const existing = items.find(r => r.group === group && r.subject === subject && r.date === date
-      && r.text === text && Date.parse(r.at) >= since.getTime());
+      && r.text === text && r.room === item.room && Date.parse(r.at) >= since.getTime());
     if (existing) return { ok: true, item: existing, items };
     throw new InputError(429, "daily limit");
   }
@@ -220,12 +271,14 @@ async function change(db, prefix, input, today, getLessons, userId, teacher, now
     if ((input.group !== undefined && input.group !== item.group)
       || (input.subject !== undefined && input.subject !== item.subject)) throw new InputError(400, "immutable");
     const updated = { ...item, ...validate(input, today) };
-    updated.subject = (await allowedLesson(getLessons, item.group, item.subject)).subject;
+    const lesson = await allowedLesson(getLessons, item.group, item.subject, updated.date, input.room);
+    updated.subject = lesson.subject;
+    if (lesson.hour) updated.room = lesson.room;
     // Compare both old copies in the same statement. A concurrent delete,
     // correction or account revocation cannot leave a second group key.
     const old = groupRow(item);
     const move = item.date !== updated.date;
-    const notify = move || item.text !== updated.text;
+    const notify = move || item.text !== updated.text || item.room !== updated.room;
     const [changed, ...rest] = await db.batch([
       db.prepare("UPDATE teacher_settings SET " + (move ? "key=CASE WHEN key=? THEN ? ELSE key END," : "") + "value=? "
         + "WHERE key IN (?,?) AND (SELECT count(*) FROM teacher_settings WHERE key IN (?,?) AND value=?)=2 "
@@ -269,7 +322,9 @@ export async function teacherHomework(db, userId, input, personal, previewUserna
     || (teacher.userId != null && teacher.userId !== userId)) throw new InputError(403, "teacher");
   const prefix = "thwt:" + userId + ":";
   if (input.op === "list") return { ok: true, items: rows(await teacherList(db, prefix).all()) };
-  const getLessons = () => options(personal, teacher, previewUsername, day(now), origin);
+  // Only browsing may use Main's TTL. Personal checks the publication and
+  // weekly plan versions before serving its own cached rows on every write.
+  const getLessons = () => options(db, personal, teacher, previewUsername, now, origin, input.op !== "options");
   if (input.op === "options") return { ok: true, lessons: await getLessons() };
   // Replaying an issued ID is read-only, even after the merge window.
   if (input.op === "add" && input.id !== undefined) {

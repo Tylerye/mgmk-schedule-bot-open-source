@@ -10,16 +10,16 @@ function monthStart(date, offset = 0) {
 
 // Only replace the date controls. The textarea, primary action and keyboard
 // handling in the enclosing sheet keep their original DOM nodes.
-export function assignmentDate(today, selected, dates, choose) {
+export function assignmentDate(today, selected, dates, choose, periodsOnly = false) {
   const en = state.lang === "en";
   const end = shift(today, 30), marked = new Set(dates);
   const section = make("section", null, "assign-pick due-picker");
-  const inRange = value => value >= today && value <= end;
-  const heading = make("h3", en ? "Due" : "Срок");
+  const inRange = value => value >= today && value <= end && (!periodsOnly || marked.has(value));
+  const heading = make("h3", periodsOnly ? (en ? "Date" : "Дата") : (en ? "Due" : "Срок"));
   const lesson = en ? "Class scheduled" : "Есть занятие";
   const title = make("div", null, "due-title");
   title.append(heading);
-  if (dates.some(inRange)) title.append(make("span", lesson, "due-legend"));
+  if (dates.some(inRange)) title.append(make("span", "— " + lesson, "due-legend"));
   const body = make("div");
   section.append(title, body);
   let month = null;

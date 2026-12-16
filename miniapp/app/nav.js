@@ -174,6 +174,10 @@ function swapTab(name, root, same, then) {
   if (requested !== name) return;
   if (hasOverlay() || state.pending) return restoreTab();
   const previous = tabs.get(active);
+  if (!same && active === "groups" && state.teacherGroup) {
+    state.teacherGroup = null;
+    invalidateRoot("groups");
+  }
   if (previous && !same) shown(previous.panel, false);
   active = name;
   const next = getTab(name);

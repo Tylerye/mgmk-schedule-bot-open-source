@@ -1,4 +1,4 @@
-import { subjectId, subjectLabel } from "../subjects.js";
+import { assignmentDetails, hourName, subjectId, subjectLabel } from "../subjects.js";
 import { assignmentDate } from "../assignment-date.js";
 import { themeIcon } from "../chat-theme.js";
 import { dateLabel, haptic, nowTime, state, today, webApp, words } from "../model.js";
@@ -358,8 +358,8 @@ function HomeworkCard(item) {
   const row = make("div", null, "given");
   const text = make("div");
   const head = make("small");
-  head.append(make("b", item.group, "given-group"), " " + subjectLabel(item.subject) + " · " + (item.date ? dateLabel(item.date) : ""));
-  text.append(head, make("p", item.text));
+  head.append(make("b", item.group, "given-group"), " " + (hourName(item.hour, en()) ?? subjectLabel(item.subject)) + " · " + (item.date ? dateLabel(item.date) : ""));
+  text.append(head, make("p", assignmentDetails(item, en())));
   const action = (label, key, run, variant = "") => {
     const control = button(null, "secondary " + variant, run);
     const mark = make("span", themeIcon(key, false));
@@ -380,8 +380,9 @@ function HomeworkCard(item) {
 }
 
 let assignmentOptions;
+const assignmentScope = () => JSON.stringify([teacherOf()?.key, teacherOf()?.curator, today()]);
 function loadAssignmentOptions() {
-  const key = teacherOf()?.key + ":" + today();
+  const key = assignmentScope();
   if (assignmentOptions?.key === key && assignmentOptions.until > Date.now()) return assignmentOptions.promise;
   const entry = { key, until: Infinity };
   entry.promise = api("teacher-hw", { op: "options" }).then(result => {
@@ -404,7 +405,7 @@ let openingAssignment = false;
 export async function assignSheet(preset = {}) {
   if (openingAssignment || hasOverlay()) return;
   openingAssignment = true;
-  const tab = currentTab(), trigger = document.activeElement;
+  const tab = currentTab(), scope = assignmentScope(), selection = state.teacherGroup, trigger = document.activeElement;
   trigger?.setAttribute("aria-busy", "true");
   let lessons;
   try { lessons = await loadAssignmentOptions(); }
@@ -414,11 +415,18 @@ export async function assignSheet(preset = {}) {
     openingAssignment = false;
     trigger?.removeAttribute("aria-busy");
   }
-  if (!teacherMode() || hasOverlay() || currentTab() !== tab) return;
+  if (!teacherMode() || scope !== assignmentScope() || hasOverlay() || currentTab() !== tab
+    || (tab === "groups" && selection !== state.teacherGroup)) return;
   const editing = preset.edit ?? null, date = today();
+  const currentTime = nowTime();
+  lessons = lessons.filter(l => !l.hour || (l.group === teacherOf()?.curator
+    && (l.date > date || (l.date === date && l.start > currentTime))));
   const draft = editing ? { group: editing.group, subject: editing.subject, date: editing.date, text: editing.text }
     : { group: preset.group ?? null, subject: null, date: null, text: "" };
   let sending = false;
+  draft.room = editing?.room ?? "";
+  const period = subject => lessons.find(e => e.hour && e.group === draft.group && e.subject === subject)?.hour;
+  const labelOf = subject => hourName(period(subject), en()) ?? subjectLabel(subject);
   const subjectsOf = group => [...new Set(lessons.filter(e => e.group === group).map(e => e.subject))];
   const datesOf = (group, subject) => [...new Set(lessons.filter(e =>
     e.group === group && subjectId(e.subject) === subjectId(subject) && e.date >= date).map(e => e.date))].sort();
@@ -427,7 +435,7 @@ export async function assignSheet(preset = {}) {
     const subjects = subjectsOf(draft.group);
     if (!subjects.includes(draft.subject)) draft.subject = subjects[0];
     const dates = datesOf(draft.group, draft.subject);
-    if (!draft.date || draft.auto) { draft.date = dates.find(d => d > date) ?? date; draft.auto = true; }
+    if (!draft.date || draft.auto) { draft.date = period(draft.subject) ? dates[0] : dates.find(d => d > date) ?? date; draft.auto = true; }
   };
   if (!editing && lessons.length) {
     const choices = lessons.filter(e => e.group === preset.group);
@@ -462,18 +470,29 @@ export async function assignSheet(preset = {}) {
     // The group and the subject of a given task stay; the date and text change.
     if (editing) {
       const fixed = make("div", null, "assign-fixed");
-      fixed.append(make("b", editing.group), make("span", subjectLabel(draft.subject)));
+      fixed.append(make("b", editing.group), make("span", labelOf(draft.subject)));
       parent.append(fixed);
     } else parent.append(pick(en() ? "Group" : "Группа", names, draft.group, value => { draft.group = value; draft.auto = true; }));
     const subjects = editing ? [] : subjectsOf(draft.group);
-    if (subjects.length) parent.append(pick(en() ? "Subject" : "Предмет", subjects, draft.subject, value => { draft.subject = value; draft.auto = true; }, subjectLabel));
+    if (subjects.length) parent.append(pick(en() ? "Subject" : "Предмет", subjects, draft.subject, value => { draft.subject = value; draft.auto = true; }, labelOf));
     const dates = datesOf(draft.group, draft.subject);
-    parent.append(assignmentDate(date, draft.date, dates, value => { draft.date = value; draft.auto = false; }));
+    const hour = period(draft.subject);
+    parent.append(assignmentDate(date, draft.date, dates, value => { draft.date = value; draft.auto = false; }, Boolean(hour)));
+    if (hour) {
+      const room = make("input", null, "assign-room");
+      room.placeholder = en() ? "Room" : "Кабинет";
+      room.setAttribute("aria-label", room.placeholder);
+      room.maxLength = 40;
+      room.value = draft.room;
+      room.addEventListener("input", () => { draft.room = room.value; dirty(Boolean(room.value.trim() || draft.text.trim())); });
+      parent.append(room);
+    }
     const text = make("textarea");
-    text.placeholder = en() ? "What to do: pages, exercises, a question" : "Что сделать: страницы, номера, вопрос";
+    text.placeholder = hour ? (en() ? "Details for the group" : "Подробности для группы")
+      : en() ? "What to do: pages, exercises, a question" : "Что сделать: страницы, номера, вопрос";
     text.maxLength = 1000;
     text.value = draft.text;
-    text.addEventListener("input", () => { draft.text = text.value; dirty(Boolean(text.value.trim())); });
+    text.addEventListener("input", () => { draft.text = text.value; dirty(Boolean(text.value.trim() || (hour && draft.room.trim()))); });
     parent.append(text);
     const label = editing ? (en() ? "Save" : "Сохранить") : en() ? "Give to the group" : "Выдать группе";
     const feedback = make("p", null, "assign-error");
@@ -487,13 +506,16 @@ export async function assignSheet(preset = {}) {
     };
     const send = button(label, "primary", async () => {
       if (sending) return;
+      if (hour && !dates.includes(draft.date)) { explain(en() ? "Choose a scheduled date" : "Выберите дату с занятием"); return; }
+      if (hour && (!draft.room.trim() || !draft.text.trim())) { explain(en() ? "Enter the room and details" : "Укажите кабинет и подробности"); return; }
       if (!draft.text.trim() || !draft.group || !draft.subject || !draft.date) { explain(en() ? "Fill in the task and the date" : "Заполните задание и срок"); return; }
       feedback.hidden = true;
       sending = true; send.disabled = true;
       try {
+        const fields = { date: draft.date, text: draft.text.trim(), ...(hour && { room: draft.room.trim() }) };
         const result = editing
-          ? await api("teacher-hw", { op: "edit", id: editing.id, date: draft.date, text: draft.text.trim() })
-          : await api("teacher-hw", { op: "add", group: draft.group, subject: draft.subject, date: draft.date, text: draft.text.trim() });
+          ? await api("teacher-hw", { op: "edit", id: editing.id, ...fields })
+          : await api("teacher-hw", { op: "add", group: draft.group, subject: draft.subject, ...fields });
         hw.items = result.items ?? (editing ? (hw.items ?? []).map(i => i.id === editing.id ? result.item ?? i : i) : [...(hw.items ?? []), result.item]);
         haptic("success");
         dirty(false);
@@ -509,6 +531,7 @@ export async function assignSheet(preset = {}) {
 // Say what went wrong instead of a bare "failed".
 function assignError(error) {
   const status = error?.status;
+  if (status === 400 && error.reason === "room") return en() ? "Check the room" : "Проверьте кабинет";
   if (status === 400 && error.reason === "date") return en() ? "Choose a date from today through the next 30 days" : "Выберите срок на сегодня или на один из следующих 30 дней";
   if (status === 400 && error.reason === "lesson") return en() ? "This group has no such subject now. Reopen the form" : "Этого предмета у группы сейчас нет. Откройте форму заново";
   if (status === 400 && error.reason === "text") return en() ? "Check the text: up to 1000 characters" : "Проверьте текст задания: до 1000 символов";
@@ -523,7 +546,6 @@ function assignError(error) {
 }
 // Groups from the teacher's own classes, plus the curator's group.
 // A group shows the homework given to it and its own day, as students see it.
-let groupPick = null;
 const groupCursor = {};
 const groupWeeks = new Map();
 export function teacherGroups(parent) {
@@ -534,28 +556,30 @@ export function teacherGroups(parent) {
   const hasHomework = Boolean(hw.items?.length);
   const emptyForAll = hw.items?.length === 0 && !hw.failed;
   const names = taughtGroups(data, item.curator, hasHomework);
-  if (!names.includes(groupPick)) groupPick = null;
-  const selected = groupPick ?? (hasHomework && item.curator ? item.curator : null);
+  if (!names.includes(state.teacherGroup)) state.teacherGroup = null;
+  const selected = state.teacherGroup;
   const give = button(null, "pill-button", () => assignSheet({ group: selected }));
   give.append(icon("plus"), make("span", en() ? "Homework" : "ДЗ"));
-  parent.append(LargeTitle(en() ? "Groups" : "Группы", names.length ? give : null, en() ? "From your classes" : "По вашим парам"));
-  if (!names.length) { parent.append(EmptyState(data ? (en() ? "No groups in this week’s classes" : "На этой неделе групп в парах нет") : words()[loadFailed ? "offline" : "loading"])); return; }
+  const hint = selected ? (en() ? "Tap the selected group again to hide the timetable" : "Нажмите на выбранную группу еще раз, чтобы свернуть расписание")
+    : (en() ? "Select a group to see its timetable" : "Выберите группу, чтобы увидеть расписание");
+  parent.append(LargeTitle(en() ? "Groups" : "Группы", give, names.length ? hint : ""));
+  if (!names.length) parent.append(EmptyState(data ? (en() ? "No groups in this week’s classes" : "На этой неделе групп в парах нет") : words()[loadFailed ? "offline" : "loading"]));
   const row = make("div", null, "group-switch");
   for (const name of names) {
     const chip = Chip(name, name === selected, () => {
-      groupPick = !item.curator && name === selected ? null : name;
+      state.teacherGroup = name === selected ? null : name;
       groupCursor.date = undefined;
       redraw();
     });
     if (hasHomework && name === item.curator) chip.classList.add("mine");
     row.append(chip);
   }
-  parent.append(row);
-  if (hasHomework && item.curator && selected === item.curator) {
+  if (names.length) parent.append(row);
+  if (item.curator && selected === item.curator) {
     const hours = make("div", null, "curator-hours");
     hours.append(owl(44), make("div"));
     hours.lastChild.append(make("b", en() ? "You are the curator" : "Вы куратор этой группы"),
-      make("span", en() ? "Curator hour Mon 14:35–15:20 · information hour Thu 11:00–11:20" : "Кураторский час пн 14:35–15:20 · информационный чт 11:00–11:20"));
+      make("span", en() ? "Open Homework to set the room and details for a scheduled period" : "В ДЗ можно указать кабинет и подробности для кураторского или информационного часа"));
     parent.append(hours);
   }
   const given = (hw.items ?? []).filter(i => !selected || i.group === selected).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
@@ -586,6 +610,6 @@ export function teacherGroups(parent) {
       return api("directory", { kind: "group", id: match.id, week: true });
     }).then(value => { groupWeeks.set(name, { days: value.days ?? [], fetched: today() }); },
       () => { groupWeeks.set(name, { ...groupWeeks.get(name), loading: false, failed: true, fetched: today() }); })
-      .finally(() => redraw());
+      .finally(() => { if (state.teacherGroup === name && currentTab() === "groups") redraw(); });
   }
 }

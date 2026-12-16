@@ -280,7 +280,9 @@ test("curator can only assign personal lessons in the group and receives one imm
     assert.ok(opts.lessons.some(l => l.group === task.group && l.subject === "Производственное обучение"));
     const { item } = await added.json();
     assert.equal(item.subject, "Производственное обучение");
-    assert.ok(opts.lessons.every(l => l.subject === item.subject));
+    assert.ok(opts.lessons.filter(l => !l.hour).every(l => l.subject === item.subject));
+    assert.deepEqual(opts.lessons.filter(l => l.hour).map(l => [l.hour, l.group, l.date]),
+      [["curator_hour", seat.curator, lesson.date]]);
     assert.equal((await run(task)).status, 200);
     for (let i = 0; i < 30 && !telegram.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(telegram.length, 1);
@@ -346,7 +348,8 @@ test("teacher without group: cold add, cached options, edit, language and bot st
     async function meter(label) {
       const current = await costs();
       console.log(label, current.map((x, i) => [x.reads - prev[i].reads, x.writes - prev[i].writes]));
-      if (label.startsWith("cached")) assert.equal(current[1].reads - prev[1].reads, 2);
+      if (label === "cached options") assert.equal(current[1].reads - prev[1].reads, 2);
+      if (label === "cached edit" || label === "cached add") assert.ok(current[1].reads - prev[1].reads <= 18);
       if (label.includes("add") || label.includes("cached")) assert.equal(current[1].writes, prev[1].writes);
       prev = current;
     }
@@ -1515,3 +1518,64 @@ test("at 22:00 Minsk moderation sends immediately, a busy lease recovers on the 
   assert.equal(messages.length, 5);
   assert.match(messages[4].text, /Статус: Выполнена/u);
 });
+
+test("approved curator periods follow bells and PDF, stay in the current group and reach its student only", () =>
+  withAccountWorkers(async ({ db, mainDb, app, main, personal, telegram }) => {
+    const instant = Date.parse("2026-12-17T12:00:00+03:00");
+    const api = (body, id = owner, path = "teacher-hw") => main.fetch("http://local/app/api/" + path,
+      { method: "POST", headers: { authorization: signed(id, instant) }, body: JSON.stringify(body) });
+    await Promise.all([main, personal].map(w => w.fetch("http://local/test/time?at=" + instant)));
+    for (const id of [owner, 200, 300]) assert.equal((await api({ version: privacyVersion }, id, "consent")).status, 200);
+    for (const [id, group] of [[200, "8СА"], [300, "9СА"]])
+      await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?,?)").bind(id, group).run();
+    const settings = { status: "approved", key: "иванов|аа", label: "Иванов А.А.", curator: "8Са" };
+    const seat = patch => mainDb.prepare("INSERT OR REPLACE INTO teacher_settings VALUES('apply:100',?)")
+      .bind(JSON.stringify({ ...settings, ...patch })).run();
+    const plan = { label: "8Са", days: {
+      monday: { lessons: [], hours: ["curator_hour"] }, thursday: { lessons: [], hours: ["information_hour"] },
+    } };
+    for (const [key, value] of [["weekly:manifest", { groups: ["8СА"], effectiveFrom: "2026-12-01" }], ["weekly:8СА", plan]])
+      await db.prepare("INSERT INTO settings(key,value) VALUES(?,?)").bind(key, JSON.stringify(value)).run();
+    const tutor = { op: "add", group: "8Са", subject: "Кураторский час", date: "2026-12-21", room: "205", text: "Сбор группы" };
+    const info = { ...tutor, subject: "Информационный час", date: "2027-01-07", room: "310" };
+    await seat({ status: "pending" });
+    assert.equal((await api(tutor)).status, 403);
+    await seat({ curator: null, curatorRequest: { status: "pending", group: "8Са" } });
+    assert.equal((await api(tutor)).status, 400);
+    await seat({});
+    const meters = () => Promise.all([main, personal].map(w => w.fetch("http://local/test/meters").then(r => r.json())));
+    let prev = await meters();
+    const measure = async (label, input) => {
+      const response = await api(input), current = await meters();
+      console.log(label, current.map((x, i) => [x.reads - prev[i].reads, x.writes - prev[i].writes]));
+      assert.equal(current[1].writes, prev[1].writes);
+      prev = current;
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const { lessons } = await measure("period options", { op: "options" });
+    assert.ok(lessons.some(l => l.date === tutor.date && l.hour === "curator_hour"));
+    assert.deepEqual(lessons.filter(l => l.hour === "information_hour").map(l => l.date), ["2027-01-07", "2027-01-14"]);
+    const first = await measure("period add", tutor);
+    assert.equal((await measure("period duplicate", tutor)).item.id, first.item.id);
+    await measure("period info", info);
+    const change = { ...tutor, id: first.item.id, op: "edit", room: "212" };
+    assert.equal((await measure("period room edit", change)).item.room, "212");
+    const feed = async id => (await (await api({}, id, "bootstrap?v=1")).json()).teacherHomework;
+    assert.deepEqual((await feed(200)).map(i => [i.subject, i.room, i.text]), [[tutor.subject, "212", tutor.text], [info.subject, "310", info.text]]);
+    assert.deepEqual(await feed(300), []);
+    assert.equal((await api(tutor, 200)).status, 403);
+    for (const extra of [{ date: "2026-12-22" }, { group: "9Са" }, { subject: "Физика" }, { room: "" },
+      { room: "a\nb" }, { room: "1".repeat(41) }, { date: "2026-12-24", subject: info.subject }])
+      assert.equal((await api({ ...tutor, ...extra })).status, 400);
+    await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,'replacement',2)").bind(tutor.date).run();
+    assert.equal((await api(change)).status, 400);
+    for (const curator of ["9Са", null]) {
+      await seat({ curator });
+      assert.equal((await api(info)).status, 400);
+      assert.equal((await api({ ...change, date: "2026-12-28" })).status, 400);
+      assert.deepEqual(await feed(300), []);
+    }
+    assert.ok(telegram.every(m => m.chat_id !== 300));
+    assert.ok(telegram.some(m => m.chat_id === 200 && m.text.includes("Кабинет 310")));
+  }, "all"));
