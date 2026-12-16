@@ -167,6 +167,8 @@ img,nav { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none
 .has-value .row-label { flex:none; max-width:55%; overflow-wrap:normal }
 .has-value .row-value { flex:1; min-width:0; overflow-wrap:break-word }
 .row-chevron { width:18px; height:18px; color:var(--hint); opacity:.7 }
+.teacher-results { width:fit-content; min-width:min(100%,240px); max-width:min(100%,272px) }
+.teacher-results .row-chevron { flex:none }
 .setting-label,.setting-toggle { display:flex; align-items:center; gap:10px }
 .setting-label { font-weight:600; color:var(--ink) }
 .setting-label .icon,.setting-toggle .icon { width:21px; height:21px; color:var(--accent); flex:none }
