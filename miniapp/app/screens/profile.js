@@ -318,10 +318,8 @@ function HomeScreenCard() {
     webApp.checkHomeScreenStatus?.(status => {
       if (status === "unsupported") { supported = false; card.remove(); }
       else if (status === "added") {
-        const value = row.querySelector(".row-value");
-        value.replaceChildren(icon("check"), make("span", en ? "added" : "добавлено"));
-        value.classList.add("added-badge");
-        row.classList.add("is-added");
+        // Android can report a shortcut that has already been removed.
+        row.querySelector(".row-label").textContent = en ? "Add again" : "Добавить еще раз";
       }
     });
   } catch { /* Keep the row. */ }

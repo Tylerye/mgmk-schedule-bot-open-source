@@ -850,10 +850,6 @@ button:focus:not(:focus-visible) { outline:none }
 .tab-reset { display:flex; align-items:center; justify-content:center; gap:6px; width:100%; min-height:42px; margin:var(--s2) 0 var(--s3); border-radius:var(--r-m); background:var(--fill); color:var(--accent); font-weight:700 }
 .tab-reset .icon { width:18px; height:18px }
 .tab-reset:disabled { opacity:.45 }
-.is-added .row-label { flex:1; max-width:none }
-.is-added .row-chevron { display:none }
-.row-value.added-badge { flex:none; display:inline-flex; align-items:center; gap:4px; padding:4px 10px 4px 7px; border-radius:999px; background:color-mix(in srgb,var(--accent) 16%,transparent); color:var(--accent); font-size:13px; font-weight:750; white-space:nowrap }
-.added-badge .icon { width:15px; height:15px; stroke-width:2.6 }
 /* Profile: the owl perched on the first card, icons on the main rows. */
 .card.perch { position:relative }
 .perch > .owl { position:absolute; right:14px; top:-64px; margin:0; pointer-events:none; filter:drop-shadow(0 4px 6px rgb(0 0 0 / .18)) }
@@ -886,7 +882,6 @@ button:focus:not(:focus-visible) { outline:none }
 .profile-detail .row-chevron { grid-area:1 / 3 / 3 }
 .profile-detail .row-label { max-width:none }
 .profile-detail .row-value { text-align:start; font-size:14px }
-.profile-detail .added-badge { justify-self:start }
 .list-row > .row-icon { flex:none; width:22px; height:22px; color:var(--accent) }
 /* Schedule: homework from the teacher next to one's own. */
 .hw-choice .row-label { display:grid; gap:2px }
