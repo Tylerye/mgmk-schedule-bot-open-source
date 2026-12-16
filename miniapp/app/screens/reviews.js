@@ -4,6 +4,8 @@ import { back, closeSheet, Sheet } from "../nav.js";
 import { api } from "../app.js";
 import { voteQueue } from "../votes.js";
 
+const voteCooldown = { until: 0 };
+
 export function reviewsScreen(parent) {
   const en = state.lang === "en", w = words();
   const goBack = button(null, "back", back);
@@ -16,7 +18,7 @@ export function reviewsScreen(parent) {
   const votes = voteQueue(async (id, on) => {
     const data = await api("reviews", { op: "vote", id, on });
     return data.reviews.find(row => row.id === id);
-  }, paint, error => { report(error); if (error?.status === 404) void load(); });
+  }, paint, report, load, voteCooldown);
 
   function take(data, revision) {
     owner = data.owner;

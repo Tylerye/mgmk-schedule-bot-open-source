@@ -17,8 +17,7 @@ const voting = voteQueue(async (id, on) => {
 }, paintList, error => {
   if (error?.status === 404) say(words().ideaGone);
   else say(error?.status === 429 ? words().busy : words().failed);
-  if ([404, 409].includes(error?.status)) void load();
-});
+}, load);
 
 // The server answer replaces the list. After a vote the order stays as the
 // person sees it, so the idea does not jump away from under the finger.
