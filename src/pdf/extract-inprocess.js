@@ -49,6 +49,18 @@ function groupRows(items) {
     return { y, line: renderMonospaceRow(items), items };
   });
 }
+// The college sometimes prints two table columns side by side on one sheet,
+// vertically offset from each other. Read such a page left column first,
+// then right, so each column keeps its own row order.
+export function pageRows(items, pageWidth) {
+  const middle = pageWidth / 2;
+  const left = items.filter(item => item.x + item.width <= middle);
+  const right = items.filter(item => item.x >= middle);
+  const tableRows = side => new Set(side.filter(item => /[¦|]/u.test(item.text)).map(item => Math.round(item.y))).size;
+  if (!Number.isFinite(middle) || left.length + right.length !== items.length
+    || tableRows(left) < 5 || tableRows(right) < 5) return groupRows(items);
+  return [...groupRows(left), ...groupRows(right)];
+}
 
 export async function extractPdf(rawSource) {
   if (rawSource.bytes.byteLength > 20 * 1024 * 1024) throw new Error("PDF byte limit exceeded");
@@ -74,7 +86,7 @@ export async function extractPdf(rawSource) {
     symbols += items.reduce((n,i)=>n+i.text.length,0);
     if (symbols > 2000000) { await document.destroy(); throw new Error("PDF text limit exceeded"); }
     allText.push(...items.map((item) => item.text));
-    pages.push({ pageNumber, rows: groupRows(items) });
+    pages.push({ pageNumber, rows: pageRows(items, page.getViewport({ scale: 1 }).width) });
   }
   await document.destroy();
   return {
