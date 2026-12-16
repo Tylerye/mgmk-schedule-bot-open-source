@@ -169,10 +169,11 @@ test("options, subject+group rights and atomic edits including a deadline change
   assert.equal(result.status, 200);
   assert.deepEqual(result.data.item, { ...added.data.item, date: edit.date, text: edit.text });
   assert.deepEqual(result.data.items, [result.data.item]);
-  const feed = { userId: 3, group: "8СА" };
+  const student = 3, otherTeacher = 2;
+  const feed = { userId: student, group: "8СА" };
   assert.deepEqual(await studentAssignments(env.DB, feed), result.data.items);
   assert.deepEqual(await studentAssignments(env.DB, { ...feed, group: "9Са" }), []);
-  assert.deepEqual(await studentAssignments(env.DB, { ...feed, userId: 2 }), []);
+  assert.deepEqual(await studentAssignments(env.DB, { ...feed, userId: otherTeacher }), []);
   const gone = async () => directory("7Са");
   await assert.rejects(teacherHomework(env.DB, 1, edit, gone), { status: 400 });
   assert.equal(env.DB.prepare("SELECT COUNT(*) n FROM teacher_settings WHERE key>=? AND key<?").bind("thwj:", "thwj;").first().n, 1);
