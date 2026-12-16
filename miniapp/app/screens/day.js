@@ -1,4 +1,4 @@
-import { hidePast, capital, format, haptic, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, state, today, webApp, words, dayDiff } from "../model.js";
+import { hidePast, capital, format, haptic, lessonsOf, longDate, minutes, noon, nowTime, person, roomName, lessonRoom, state, today, webApp, words, dayDiff } from "../model.js";
 import { Banner, button, EmptyState, icon, make } from "../ui.js";
 import { closeSheet, invalidateRoot, lowMotion, Sheet } from "../nav.js";
 import { subjectId, subjectLabel } from "../subjects.js";
@@ -37,11 +37,7 @@ export function dayBanner(day) {
   if (day.degraded && /^https:\/\//iu.test(day.pdfUrl ?? "")) banner.append(button(words().pdfOpen, "link", () => webApp?.openLink?.(day.pdfUrl)));
   return banner;
 }
-const roomText = raw => {
-  const room = roomName(raw);
-  return room && (/^\d/u.test(room) ? (state.lang === "en" ? "Rm " : "каб. ") : "") + room;
-};
-const metaOf = variant => [roomText(variant.room), person(variant.teacher)].filter(Boolean).join(" · ");
+const metaOf = variant => [lessonRoom(variant), person(variant.teacher)].filter(Boolean).join(" · ");
 const sameSubject = split => new Set(split.variants.map(v => subjectId(v.subject))).size === 1;
 
 // One question per split: which teacher is yours. The answer stays on this device.
@@ -53,7 +49,7 @@ function chooseSplit(split, group, done) {
     for (const variant of split.variants) {
       const option = button(null, "option", () => pick(variant));
       option.append(make("strong", [!sameSubject(split) && variant.subject, person(variant.teacher) || variant.subject].filter(Boolean).join(" · ")),
-        make("small", [roomText(variant.room), variant.subgroup && w.subgroupNo(variant.subgroup)].filter(Boolean).join(" · ")));
+        make("small", [lessonRoom(variant), variant.subgroup && w.subgroupNo(variant.subgroup)].filter(Boolean).join(" · ")));
       list.append(option);
     }
     parent.append(list, button(w.allSplits, "link block", () => pick("all")));
@@ -100,7 +96,7 @@ function LessonRow(event, time, tasks, group, changed, places = new Map(), kind 
     for (const variant of view.variants) {
       const item = make("li");
       item.append(make("span", [!uniform && variant.subject, person(variant.teacher)].filter(Boolean).join(" · ") || variant.subject),
-        make("small", roomText(variant.room)));
+        make("small", lessonRoom(variant)));
       list.append(item);
     }
     body.append(list);
@@ -169,7 +165,7 @@ function SlotRow(event, time, kind) {
   const list = make("ul", null, "variants");
   const entry = item => {
     const line = make("li");
-    const where = [kind !== "room" && roomText(item.room), (item.groups ?? []).join(", ")].filter(Boolean).join(" · ");
+    const where = [kind !== "room" && lessonRoom(item), (item.groups ?? []).join(", ")].filter(Boolean).join(" · ");
     line.append(make("span", person(item.teacher) || item.subject), make("small", where));
     return line;
   };

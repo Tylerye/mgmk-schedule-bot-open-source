@@ -84,3 +84,21 @@ test("homework suggests only started classes and the previous study day, using t
 test("vocational groups share one heading and the K suffix stays with its specialty", () => {
   assert.deepEqual(["8-Сба","9Са","3Ст","12МДК","23ТМ"].map(specialtyCode),["С","С","С","МД","ТМ"]);
 });
+
+test("a blank first room stays unknown in both Thursday sources even when the next room is known", async () => {
+  const { lessonRoom } = await import("../miniapp/app/model.js");
+  const { plannedDay } = await import("../src/personal/week.js");
+  const plan = { effectiveFrom: "2026-09-01", days: { thursday: { hours: [],
+    lessons: [[1, "ФИЗИКА", ""], [2, "Физическая культура и здоровье", "СЗ"]] } } };
+  const [first, second] = plannedDay(plan, "2026-12-17").lessons;
+  const previous = state.lang;
+  try {
+    state.lang = "ru";
+    assert.equal(lessonRoom(first.variants[0]), "Кабинет не указан");
+    assert.equal(lessonRoom(second.variants[0]), words().gym);
+    assert.equal(lessonRoom({ subject: "ФИЗКУЛЬТУРА", room: "" }), "Спортзал не указан");
+    assert.equal(lessonRoom({ subject: "ФИЗИКА", room: "123" }), "каб. 123");
+    state.lang = "en";
+    assert.equal(lessonRoom(first.variants[0]), "Room not specified");
+  } finally { state.lang = previous; }
+});

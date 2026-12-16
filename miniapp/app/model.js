@@ -446,6 +446,15 @@ export const person = raw => {
 export const roomName = raw => /^СЗ\b|^СЗ-?$/iu.test(String(raw ?? "").trim())
   ? words().gym + String(raw).replace(/^СЗ-?/iu, " ").trimEnd() : String(raw ?? "");
 
+// Empty cells in either source should not borrow another lesson's room.
+export function lessonRoom({ room, subject }) {
+  const name = roomName(room).trim();
+  const en = state.lang === "en";
+  if (name) return (/^\d/u.test(name) ? (en ? "Rm " : "каб. ") : "") + name;
+  if (/^физ(?:культура|ическая культура)/iu.test(subject ?? "")) return en ? "Gym not specified" : "Спортзал не указан";
+  return en ? "Room not specified" : "Кабинет не указан";
+}
+
 export function dateLabel(date) {
   const shift = dayDiff(today(), date);
   return shift === 0 ? words().today : shift === 1 ? words().tomorrow : capital(shortDate(date));
