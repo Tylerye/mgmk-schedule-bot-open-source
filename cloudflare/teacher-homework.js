@@ -75,7 +75,7 @@ async function weekLessons(personal, scope, id, previewUsername, botDay, signal)
     signal.throwIfAborted();
     try {
       const response = await personal("miniapp/directory", {
-        kind, id, week: true, botDay, previewUsername,
+        kind, id, week: true, botDay, previewUsername, homework: true,
       }, { signal });
       data = await response.json();
       if (!data.ok || data.status !== "ready" || !Array.isArray(data.days)) throw new InputError(503, "directory");
@@ -134,6 +134,7 @@ async function options(personal, teacher, previewUsername, today, scope) {
     labels.set(key, lesson.subject);
     unique.set(key + ":" + lesson.date + ":" + lesson.start, { lesson, group, key });
   }
+  if (!unique.size && good.length < results.length) throw new InputError(503, "directory");
   return [...unique.values()].map(({ lesson, group, key }) => ({ ...lesson, group: groups.get(group), subject: labels.get(key) }))
     .sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
 }

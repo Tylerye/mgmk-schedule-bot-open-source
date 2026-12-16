@@ -200,6 +200,55 @@ test("first add from an empty directory cache uses the real Personal teacher PDF
   assert.equal(changes(), before);
 });
 
+test("approved homework can use the bounded browse reserve after re-registration, without borrowing application slots", async t => {
+  const { env, post, sql } = setup(t), applicant = 2;
+  const f = await personalFixture(["0008_account_privacy.sql"]);
+  clearDirectoryCache();
+  t.after(() => { f.close(); clearDirectoryCache(); });
+  const date = today();
+  await installSchedules(f.store, [await sampleSchedule("8Са", date)]);
+  const day = new Date().toISOString().slice(0, 10);
+  f.sqlite.prepare("INSERT INTO budgets(day,rows_read) VALUES(?,750000)").run(day);
+  f.sqlite.exec("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) VALUES(2,2,1)");
+  const original = env.PERSONAL.fetch;
+  env.PERSONAL.fetch = (url, opts) => url.endsWith("/directory")
+    ? personal.fetch(new Request(url, opts), { ...env, DB: f.db }, {}) : original(url, opts);
+  const open = () => post(2, { op: "options" });
+  const used = () => f.sqlite.prepare("SELECT json_extract(value,'$.used') n FROM settings WHERE key='directory:reserve'").get()?.n;
+  await eraseTeacherData(env.DB, 2);
+  assert.equal((await open()).status, 403);
+  assert.equal((await post(3, { op: "options", homework: true, userId: applicant })).status, 403);
+  assert.equal(used(), undefined);
+  sql.prepare("INSERT INTO teacher_settings VALUES('apply:2',?)").run(JSON.stringify({ ...teacher, userId: applicant }));
+  const first = await open();
+  assert.equal(first.status, 200);
+  const [lesson] = first.data.lessons;
+  assert.equal(lesson.group, task.group);
+  assert.deepEqual(await open(), first);
+  const add = { ...task, date, subject: lesson.subject };
+  assert.equal((await post(2, { ...add, group: "9Са" })).status, 400);
+  const saved = await post(2, add);
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await post(2, add), saved);
+  assert.equal(saved.data.items.length, 1);
+  assert.equal(used(), 3);
+  clearLessonCache(); clearDirectoryCache();
+  f.sqlite.exec("UPDATE settings SET value=json_set(value,'$.used',200) WHERE key='directory:reserve'");
+  assert.equal((await open()).status, 503);
+  assert.equal(used(), 200);
+});
+
+test("empty partial results cannot conceal a directory failure", async t => {
+  const { env } = setup(t);
+  const empty = async () => Response.json({ ok: true, status: "ready", days: [] });
+  const open = read => teacherHomework(env.DB, 1, { op: "options" }, read, null, now);
+  assert.deepEqual((await open(empty)).lessons, []);
+  await assert.rejects(open(async (_, { botDay }) => {
+    if (botDay === task.date) throw new Error("offline");
+    return empty();
+  }), { status: 503 });
+});
+
 test("cold directory read can retry within a single add, never retries a write or a budget denial", async t => {
   const { env } = setup(t);
   let reads = 0;

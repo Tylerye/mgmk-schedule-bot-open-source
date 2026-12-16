@@ -1,6 +1,6 @@
 import { addDays, dateInTimezone } from "../dates.js";
 import { groupKey, displayGroup, isGroupLabel } from "./catalog.js";
-import { directoryView } from "./miniapp-directory.js";
+import { directoryView, reserveDirectoryRead } from "./miniapp-directory.js";
 import { plannedDay } from "./week.js";
 import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 
@@ -23,11 +23,13 @@ export async function teacherWeek(store, input, now) {
   const result = await directoryView(store, userId, input, now, {
     span: { start, end, today },
     charge: async () => {
-      // Preview only: read the existing headroom on a cache miss, without a
-      // reservation/refund pair. Main rate-limits this path before dispatch.
+      // Only Main's approved homework lookup can use the shared browsing
+      // reserve on a cold miss. Cards and background refresh stay read-only.
       const [requests, read, written] = store.budgetLimits("directory");
       const row = await store.first("SELECT requests,rows_read,rows_written FROM budgets WHERE day=?", now.toISOString().slice(0, 10));
-      return !row || (row.requests + 1 < requests && row.rows_read + 1000 < read && row.rows_written < written);
+      if (!row || (row.requests + 1 < requests && row.rows_read + 1000 < read && row.rows_written < written)) return true;
+      return input.homework === true && !groupWeek && !input.botCard
+        && reserveDirectoryRead(store, now, false);
     },
   });
   if (groupWeek) return result;
