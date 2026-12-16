@@ -169,11 +169,10 @@ test("options, subject+group rights and atomic edits including a deadline change
   assert.equal(result.status, 200);
   assert.deepEqual(result.data.item, { ...added.data.item, date: edit.date, text: edit.text });
   assert.deepEqual(result.data.items, [result.data.item]);
-  const student = 3, otherTeacher = 2;
-  const feed = { userId: student, group: "8СА" };
+  const feed = { userId: 3, group: "8СА" };
   assert.deepEqual(await studentAssignments(env.DB, feed), result.data.items);
   assert.deepEqual(await studentAssignments(env.DB, { ...feed, group: "9Са" }), []);
-  assert.deepEqual(await studentAssignments(env.DB, { ...feed, userId: otherTeacher }), []);
+  assert.deepEqual(await studentAssignments(env.DB, { ...feed, userId: 2 }), []);
   const gone = async () => directory("7Са");
   await assert.rejects(teacherHomework(env.DB, 1, edit, gone), { status: 400 });
   assert.equal(env.DB.prepare("SELECT COUNT(*) n FROM teacher_settings WHERE key>=? AND key<?").bind("thwj:", "thwj;").first().n, 1);
@@ -365,9 +364,16 @@ test("curator requests preserve teacher access, require the owner and can be rem
   await decideTeacher(env, tap(no.callback_data));
   assert.equal((await teacherApplication(env.DB, 2)).curator, "8Са");
   assert.equal((await teacherApplication(env.DB, 2)).curatorRequest.status, "rejected");
+  // Wait out the retry window, then remove the role while a change is pending.
+  const retryAt = Date.now() + 3600000;
+  t.mock.method(Date, "now", () => retryAt);
+  assert.equal((await request(2, "2К")).ok, true);
+  const pending = sent.at(-1).reply_markup.inline_keyboard[0][0].callback_data;
+  assert.equal((await teacherApplication(env.DB, 2)).curator, "8Са");
   assert.equal((await remove(2)).ok, true);
-  assert.match((await decideTeacher(env, tap(yes.callback_data))).text, /изменилась/u);
+  assert.match((await decideTeacher(env, tap(pending))).text, /изменилась/u);
   assert.equal((await teacherApplication(env.DB, 2)).curator, null);
+  assert.equal((await teacherApplication(env.DB, 2)).curatorRequest, undefined);
 });
 
 test("local D1 with actual storage triggers: 20 per Minsk day, no race, no refund on removal", async t => {

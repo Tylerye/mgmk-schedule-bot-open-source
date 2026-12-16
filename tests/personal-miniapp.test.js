@@ -475,6 +475,49 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(await db.prepare("SELECT value FROM settings WHERE key='appusers:2026-12-05'").first("value"), "1");
   }));
 
+test("curator removal and chat deletion preserve the student Mini App and card feed", () =>
+  withAccountWorkers(async ({ db, mainDb, app, main, webhook, data, chat, telegram }) => {
+    const other = 300;
+    assert.equal((await app("consent", { version: privacyVersion })).status, 200);
+    const homework = { group: "8Са", id: "uuid", date: "2026-12-14", text: "example" };
+    const seat = { status: "approved", key: "test|aa", label: "Test", curator: "8Са" };
+    await db.prepare("INSERT INTO users(user_id,group_id) VALUES(?,'8СА')").bind(other).run();
+    await db.prepare("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) VALUES(?,?,?)")
+      .bind(other, privacyVersion, now).run();
+    for (const [key, value] of [["apply:100", seat], ["thwt:100:uuid", homework], ["thw:8СА:2026-12-14:uuid", homework],
+      ["thw:8СА:2026-12-14:other", { ...homework, id: "other" }]]) {
+      await mainDb.prepare("INSERT INTO teacher_settings VALUES(?,?)").bind(key, JSON.stringify(value)).run();
+    }
+    const student = async () => {
+      const response = await app("bootstrap?v=1&sync=media", {}, other);
+      assert.equal(response.status, 200, response.headers.get("server-timing") + " " + await response.clone().text());
+      return response.json();
+    };
+    const cardFeed = () => main.fetch("http://local/internal/personal/teacher-homework", {
+      method: "POST", headers: { authorization: "Bearer " + shared }, body: JSON.stringify({ userId: other, group: "8СА" }),
+    }).then(r => r.json());
+    const checkStudent = async ids => {
+      const view = await student(), feed = await cardFeed();
+      assert.equal(view.status, "ready");
+      assert.equal(view.teacher, undefined);
+      assert.deepEqual(view.teacherHomework.map(item => item.id).sort(), ids);
+      assert.deepEqual(feed.items, view.teacherHomework);
+      assert.doesNotMatch(JSON.stringify(feed), /curator/u);
+    };
+    await checkStudent(["other", "uuid"]);
+    assert.equal((await app("teacher", { op: "curator-remove" }).then(r => r.json())).teacher.curator, null);
+    await checkStudent(["other", "uuid"]);
+    const deletion = await webhook({ update_id: 24, message: data(owner, "/delete") }).then(r => r.json());
+    assert.equal(deletion.reply_markup.inline_keyboard[0][0].callback_data, "privacy:delete");
+    const removed = await webhook({ update_id: 25, callback_query: { id: "delete-curator", from: { id: owner },
+      message: { message_id: 7, chat: chat(owner) }, data: "privacy:delete" } }).then(r => r.json());
+    assert.equal(removed.method, "answerCallbackQuery");
+    await checkStudent(["other"]);
+    assert.equal(await mainDb.prepare("SELECT value FROM teacher_settings WHERE key=?").bind("apply:100").first(), null);
+    assert.equal(telegram.at(-1).method, "editMessageText");
+    assert.equal(telegram.at(-1).chat_id, owner);
+  }, "owner,300"));
+
 test("owner gets the first blue web_app button and the rest of the menu is plain", async () => {
   const config = { PERSONAL_MINIAPP: "all", ADMIN_USER_ID: String(owner), MINIAPP_URL: appUrl };
   for (const language of ["ru", "en"]) {

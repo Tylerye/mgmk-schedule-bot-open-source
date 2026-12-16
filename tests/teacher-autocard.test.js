@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { personalFixture } from "./helpers/personal-fixture.js";
+import { personalFixture, sampleSchedule } from "./helpers/personal-fixture.js";
 import { teacherFixture, events, date, at } from "./helpers/teacher-delivery.js";
 import { teacherGroup } from "../src/personal/teacher-card.js";
 import { nextRenderAt } from "../src/personal/view.js";
@@ -124,6 +124,24 @@ test("the 06:30 teacher card uses the teacher's sound preference and pins silent
     assert.equal(pin.body.disable_notification, true);
     assert.equal(pin.body.message_id, 11);
   });
+});
+
+test("the next teacher autocard edits out the removed curator hour on the same message", async t => {
+  const { calls, publish, drain, store } = await setup(t);
+  const schedule = await sampleSchedule("8Са", date);
+  schedule.timeline.push({ type: "curator_hour", start: "14:35", end: "15:20" });
+  await store.run("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES('a',?,1,'{}',1,'ready')", date);
+  await store.run("INSERT INTO snapshots(dataset_id,group_id,hash,payload) VALUES('a','8СА',?,?)", schedule.hash, JSON.stringify(schedule));
+  assert.equal(await publish(at("06:30"), { curator: "8Са" }), "queued");
+  await drain(at("06:30"));
+  assert.match(calls[0].body.text, /Кураторский час/u);
+  const previous = calls.length;
+  assert.equal(await publish(at("06:31"), { curator: null }), "queued");
+  await drain(at("06:31"));
+  const changed = calls.slice(previous).find(call => call.method === "editMessageText");
+  assert.equal(changed?.body.message_id, 11);
+  assert.doesNotMatch(changed.body.text, /Кураторский час/u);
+  assert.equal((await store.user(101)).pin_message_id, 11);
 });
 
 test("teacher changes coalesce, respect preferences and keep an empty day on the same ID", async t => {
