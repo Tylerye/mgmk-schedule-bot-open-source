@@ -278,6 +278,24 @@ test("workerd production entrypoint dispatches due and delivery via loopback, wi
   assert.equal(await db.prepare("SELECT COUNT(*) n FROM locks").first("n"), 0);
 });
 
+test("a guarded tap can reserve one next slot, never bypass a longer cooldown", async t => {
+  const { telegramSlotStatement, telegramOperation } = await import("../src/personal/delivery.js");
+  const { store } = await setup(t);
+  const now = +noon;
+  assert.equal((await store.first(...telegramSlotStatement(now))).slot_at, now);
+  assert.equal(await store.first(...telegramSlotStatement(now, ["0"])), null);
+  assert.equal(await store.first(...telegramSlotStatement(now)), null);
+  const reserved = await store.first(...telegramSlotStatement(now, ["1"]));
+  assert.equal(reserved.slot_at, now + 84);
+  assert.equal(await store.first(...telegramSlotStatement(now, ["1"])), null);
+  await store.run("UPDATE rate_gate SET next_at=? WHERE key='telegram'", now + 2000);
+  assert.equal(await store.first(...telegramSlotStatement(now + 84, ["1"])), null);
+  const client = { call: () => assert.fail("slot superseded by 429") };
+  const result = await telegramOperation(store, client, { user_id: 1, last_api_at: 0 }, "", "editMessageText", {}, now + 84,
+    { queuedEdit: true, inline: true, reservedAt: now, preclaimed: reserved.slot_at, clock: () => now + 84, deferEditStamp() {} });
+  assert.equal(result.retryAt, now + 2000);
+});
+
 test("429 in a due block invalidates its remaining slots, including in another child", async t => {
   const { dueSlots } = await import("../src/personal/group-budget.js");
   const { telegramOperation } = await import("../src/personal/delivery.js");

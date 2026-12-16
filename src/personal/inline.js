@@ -330,8 +330,8 @@ export async function answerInline(store, { userId, query = "", language = "ru",
   let groups = personal ? [group] : matchGroups(catalog, group);
   // Known groups missing from the latest PDFs (21МД, 22МД on 16.12) still match a
   // partial query: the button above the results names them, the cards stay.
-  const missingIds = personal ? [] : [...await knownGroups(store, cache, now.getTime())].filter(id => !catalog.has(id));
-  const absent = personal ? [] : matchGroups(missingIds, group);
+  const missingIds = personal || groups.exact ? [] : [...await knownGroups(store, cache, now.getTime())].filter(id => !catalog.has(id));
+  const absent = !missingIds.length ? [] : matchGroups(missingIds, group);
   if (!groups.length) groups = absent;
   if (!groups.length) return hint(w.unknownTitle);
   // An exact group name shows only that group, so partial misses are not mentioned.

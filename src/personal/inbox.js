@@ -513,7 +513,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       const saved = await readScreenState(store, user, only.editId, cacheScreen);
       unchanged = !saved.timetable && saved.hash === screenHash(richScreen(only.richHtml) ?? only.text, only.keyboard);
       if (!saved.timetable && canInline && !unchanged) {
-        const result = await editInlineScreen(store, inlineClient, user, only, work?.slot ? slotAt : undefined);
+        const result = await editInlineScreen(store, inlineClient, user, only, work?.slotAt, slotAt);
         ({ claimedAt, retryAt } = result);
         textOnly = result.rich === false && Boolean(only.richHtml);
         if (result.done) {

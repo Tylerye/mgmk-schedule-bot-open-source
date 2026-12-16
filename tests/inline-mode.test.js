@@ -189,8 +189,8 @@ test("reads are primary-key lookups, cached per isolate", async t => {
   }
   await ask(f, "22мд");
   // active_versions, manifests, then one batch of two snapshots.
-  // The small catalog is read once an hour per isolate, the rest by key.
-  assert.deepEqual(f.statements, [ACTIVE_SQL, MANIFEST_SQL, CATALOG_SQL, SNAPSHOT_SQL, SNAPSHOT_SQL]);
+  // An exact hit cannot have a partial-match hint. Leave the catalog cold.
+  assert.deepEqual(f.statements, [ACTIVE_SQL, MANIFEST_SQL, SNAPSHOT_SQL, SNAPSHOT_SQL]);
   f.statements.length = 0;
   await ask(f, "22md");
   await ask(f, "22мд завтра");

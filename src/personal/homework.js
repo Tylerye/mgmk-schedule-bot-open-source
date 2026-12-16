@@ -1,3 +1,4 @@
+import bells from "../../config/bells.json" with { type: "json" };
 import { addDays, dateInTimezone, dayKey, timeInTimezone } from "../dates.js";
 import { assignmentText } from "./teacher-notices.js";
 import { escapeHtml } from "../schedule/format.js";
@@ -67,7 +68,11 @@ const lessonStillAhead = (lesson, time, started) => started || !lesson.end ? les
 const earliestDate = item => item.relative?.from ?? item.date;
 function lessonKeys(calendar, date, after, started = false) {
   const days = calendar.lessonKeys ??= new Map();
-  const slot = after ? date + ":" + after + ":" + started : date;
+  // For a full, unpublished day only the subjects matter. Reuse that
+  // weekday's set inside this calendar, never for a PDF or a timed cutoff.
+  const weekly = !after && date >= calendar.plan?.effectiveFrom && !calendar.published.has(date)
+    && !bells.shortDates.includes(date);
+  const slot = after ? date + ":" + after + ":" + started : weekly ? dayKey(date) : date;
   if (!days.has(slot)) {
     const schedule = daySchedule(calendar, date);
     // A lesson with no bell counts on a full date, but cannot be
@@ -91,6 +96,13 @@ export function earliestHomework(items, group, now) {
   }, undefined);
 }
 
+// Many tasks walk the same 28-day range. Keep successors request-local.
+function followingDay(calendar, date) {
+  const next = calendar.nextDates ??= new Map();
+  if (!next.has(date)) next.set(date, addDays(date, 1));
+  return next.get(date);
+}
+
 // A forecast stores the chosen occurrence, counted from when the user saved
 // it. Older dated entries keep their original date as an anchor.
 function resolveHomework(item, timetable) {
@@ -106,7 +118,7 @@ function resolveHomework(item, timetable) {
     return { ...item, preliminary: !published.has(item.date) && item.preliminary };
   const lastDate = addDays(anchor, 28);
   let remaining = item.relative?.number ?? 1;
-  for (let date = item.relative ? anchor : addDays(anchor, 1); date <= lastDate && date <= rangeEnd; date = addDays(date, 1)) {
+  for (let date = item.relative ? anchor : addDays(anchor, 1); date <= lastDate && date <= rangeEnd; date = followingDay(timetable, date)) {
     if (date < today && !published.has(date)) continue;
     const after = date === anchor ? item.relative?.after : null;
     if (lessonKeys(timetable, date, after, item.relative?.started === true).has(key) && --remaining === 0)
@@ -189,12 +201,12 @@ export function homeworkDateIndex(calendar, now, only) {
   const time = timeInTimezone(now, zone), dates = new Map();
   const actual = key => practice && key === genericPractice ? subjectKey(practice) : key;
   const wanted = actual(only);
-  for (let date = today; date <= rangeEnd; date = addDays(date, 1)) {
+  for (let date = today; date <= rangeEnd; date = followingDay(calendar, date)) {
     for (const key of lessonKeys(calendar, date, date === today ? time : null, true)) {
       if (wanted && key !== wanted) continue;
       if (!dates.has(key)) dates.set(key, []);
       const matches = dates.get(key);
-      if (matches.length < homeworkDateChoices) matches.push({ date, preliminary: Boolean(daySchedule(calendar, date).preliminary) });
+      if (matches.length < homeworkDateChoices) matches.push({ date, preliminary: !calendar.published.has(date) || Boolean(calendar.published.get(date)?.preliminary) });
     }
     if (wanted && dates.get(wanted)?.length === homeworkDateChoices) break;
   }

@@ -3,7 +3,7 @@ import { hidePast, saveHidePast, state, words, motionLevel, saveMotion, haptic, 
 import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, confirmAction, showToast } from "../ui.js";
 import { back, push, redraw, invalidateRoot } from "../nav.js";
 import { acceptBootstrap, act, api, eraseAccount, render, requestId, say, tabSet } from "../app.js";
-import { applyScheme, FIXED_TABS, profileOwl, resetTabOrder, saveScene, saveTabOrder, saveTheme, scenePref, snow, snowPref, tabOrder, themePref, winterSeason } from "../preview.js";
+import { loadReleaseData, applyScheme, FIXED_TABS, profileOwl, resetTabOrder, saveScene, saveTabOrder, saveTheme, scenePref, snow, snowPref, tabOrder, themePref, winterSeason } from "../preview.js";
 import { groupPicker } from "./find.js";
 import { AUTHOR_CONTACT, legal, legalWords } from "../legal.js";
 import { reviewsScreen } from "./reviews.js";
@@ -78,7 +78,7 @@ export async function releaseHistory(parent) {
   const names = en ? { added: "Added", changed: "Changed", fixed: "Fixed" }
     : { added: "Добавлено", changed: "Изменено", fixed: "Исправлено" };
   try {
-    const { default: history } = await import(new URL("../release-data.js", import.meta.url).href);
+    const { default: history } = await loadReleaseData();
     for (const [index, item] of history.entries()) {
       const [title, notes] = item[en ? "en" : "ru"];
       const sections = (en && item.enSections) || item.sections;

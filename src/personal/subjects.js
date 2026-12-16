@@ -42,7 +42,10 @@ export function planSubject(name) {
   return entry && !/[іІ]/u.test(entry.label) ? fixed : value;
 }
 
-export const subjectName = name => Array.from(name.replace(/\s+/gu, " ").trim()).slice(0, 150).join("");
+export function subjectName(name) {
+  const clean = name.replace(/\s+/gu, " ").trim();
+  return clean.length <= 150 ? clean : Array.from(clean).slice(0, 150).join("");
+}
 const folded = name => subjectName(name).normalize("NFKC").toLowerCase().replaceAll("ё", "е");
 const token = name => folded(name).replaceAll("і", "и").replace(/[^\p{L}\p{N}]/gu, "");
 const hash = value => createHash("sha256").update(value).digest("hex").slice(0, 16);

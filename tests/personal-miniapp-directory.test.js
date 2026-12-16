@@ -30,7 +30,13 @@ function sample() {
 test("one room spelled in two cases is one list entry whose card keeps every class", async () => {
   const { db, store, now } = sample();
   try {
-    const list = await directoryView(store, 100, { kind: "room" }, now);
+    let queries = 0;
+    const counted = Object.fromEntries(Object.entries(store).map(([name, read]) =>
+      [name, (...args) => { queries++; return read(...args); }]));
+    const list = await directoryView(counted, 100, { kind: "room" }, now);
+    assert.equal(queries, 3);
+    await directoryView(counted, 100, { kind: "teacher" }, now);
+    assert.equal(queries, 4);
     assert.deepEqual(list.items, [{ id: "120А", label: "120А" }]);
     const card = await directoryView(store, 100, { kind: "room", id: list.items[0].id, week: true }, now);
     const groups = card.days.find(day => day.date === date).events.flatMap(event => event.groups);

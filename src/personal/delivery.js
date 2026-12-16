@@ -38,8 +38,13 @@ function confirmedCardTheme(body, text, markup, result) {
 const claimSql = "INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at "
   + "WHERE rate_gate.next_at<=? RETURNING next_at";
 // An inline tap claims its global slot in the same batch as its user lease.
-export const telegramSlotStatement = (claimedAt, [condition, ...args] = ["1"]) => ["INSERT INTO rate_gate(key,next_at) SELECT 'telegram',? WHERE "
-  + condition + " ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at WHERE rate_gate.next_at<=? RETURNING next_at", claimedAt + 84, ...args, claimedAt];
+// Only the guarded inbox batch may reserve the immediately following slot.
+export const telegramSlotStatement = (claimedAt, guard) => {
+  const [condition, ...args] = guard ?? ["1"];
+  return ["INSERT INTO rate_gate(key,next_at) SELECT 'telegram',? WHERE " + condition
+    + " ON CONFLICT(key) DO UPDATE SET next_at=MAX(excluded.next_at,rate_gate.next_at+84)"
+    + " WHERE rate_gate.next_at<=? RETURNING next_at-84 AS slot_at", claimedAt + 84, ...args, claimedAt + (guard ? 84 : 0)];
+};
 // A slot claimed with the lease is used only while it is fresh and no 429
 // cooldown was seen since; otherwise the send claims again through rate_gate.
 // The claim itself went through rate_gate, so it already respects every
@@ -70,7 +75,7 @@ async function claimTelegramSlot(store, user, interval, now, clock, deadline = I
 // Every send has a durable intent. If a process stops between intent and
 // receipt, the attempt remains uncertain and is never resent automatically.
 export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), {
-  queuedEdit = false, checkCardTheme = false, clock, deferEditStamp, preclaimed, inline = false, once = false,
+  queuedEdit = false, checkCardTheme = false, clock, deferEditStamp, preclaimed, reservedAt, inline = false, once = false,
 } = {}) {
   const id = `${user.user_id}:${key}`;
   const sendsMessage = sendMethods.includes(method);
@@ -94,9 +99,18 @@ export async function telegramOperation(store, client, user, key, method, body, 
     ...(command ? [] : [["UPDATE users SET last_api_at=? WHERE user_id=? AND " + claimed, at, user.user_id]]),
   ];
   checkBackgroundHeadroom(store);
+  // A deferred tap must wait for the preceding slot and recheck the durable
+  // gate after waiting. A changed gate may mean a cross-isolate 429 or
+  // another reservation. Prefer a retry to bypassing a possible cooldown.
+  if (inline && preclaimed > (reservedAt ?? now) && clock) {
+    const delay = preclaimed - clock();
+    if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+    const gate = await store.first("SELECT next_at FROM rate_gate WHERE key='telegram'");
+    if (gate?.next_at !== preclaimed + 84 || clock() >= preclaimed + 84) preclaimed = undefined;
+  }
   const sendAt = clock?.() ?? Date.now();
   let slot = Number.isFinite(preclaimed) && (user.last_api_at ?? 0) + interval <= preclaimed
-    && sendAt - preclaimed <= PRECLAIM_FRESH_MS && sendAt >= cooldownUntil ? { claimedAt: preclaimed } : null;
+    && sendAt >= preclaimed && sendAt - preclaimed <= PRECLAIM_FRESH_MS && sendAt >= cooldownUntil ? { claimedAt: preclaimed } : null;
   if (deferEditStamp && !inline && store.dueSlot && clock) {
     const block = await store.dueSlot();
     if (block) {
@@ -176,9 +190,9 @@ export async function telegramOperation(store, client, user, key, method, body, 
   }
 }
 
-export async function editInlineScreen(store, client, user, reply, preclaimed) {
+export async function editInlineScreen(store, client, user, reply, preclaimed, reservedAt) {
   let claimedAt;
-  const options = { queuedEdit: true, inline: true, clock: Date.now, deferEditStamp: at => { claimedAt = at; } };
+  const options = { queuedEdit: true, inline: true, reservedAt, clock: Date.now, deferEditStamp: at => { claimedAt = at; } };
   const target = { chat_id: user.user_id, message_id: reply.editId, reply_markup: reply.keyboard };
   const rich = richScreen(reply.richHtml);
   if (rich) {

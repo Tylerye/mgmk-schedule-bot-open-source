@@ -287,6 +287,8 @@ test("the HTML and all static dependencies use one immutable version, including 
   const html = await readFile(join(out, "app/index.html"), "utf8");
   const prefix = html.match(/static\/[a-f0-9]{20}\//u)?.[0];
   assert.ok(prefix);
+  assert.ok([...html.matchAll(/rel="modulepreload"/gu)].length <= 8);
+  assert.doesNotMatch(html, /pdf-preview|pdf\.min|release-data/u);
   const base = "https://example.invalid/app/";
   const check = async url => {
     assert.ok(url.href.startsWith(base + prefix), url.href);

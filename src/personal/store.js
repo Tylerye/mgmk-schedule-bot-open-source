@@ -264,7 +264,7 @@ export class PersonalStore {
         [sql + (privacy ? " WHERE 1" : "") + ownsLock, ...args, id, token], ...prefetch, ...(slot ? [slot(["EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)", id, token])] : [])]);
       row = locked.results[0];
       // The slot claim is last; it is wasted only when the lease is busy or the screen is unchanged.
-      work = { first: first.results[0], user: decodeUser(user.results[0]), slot: Boolean(slot && rest.at(-1)?.results?.[0]) };
+      work = { first: first.results[0], user: decodeUser(user.results[0]), slotAt: slot && rest.at(-1)?.results?.[0]?.slot_at };
       if (row?.token === token) this.prime(prefetch, rest);
     } else if (deliveryMode === undefined) row = recover.length ? (await claimBatch([]))[0].results[0] : await this.first(...claim);
     else {

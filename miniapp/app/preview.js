@@ -1,5 +1,8 @@
 import { webApp } from "./model.js";
 
+// Resolve beside the app entry in both the source tree and the split build.
+export const loadReleaseData = () => import(new URL("./release-data.js", import.meta.url).href);
+
 let pending;
 export let previewReady = false;
 export let FIXED_TABS, owl, profileOwl, resetTabOrder, saveScene, saveTabOrder, saveTheme, scenePref, snowPref, tabOrder, themePref, sceneArt, OwlEmpty;

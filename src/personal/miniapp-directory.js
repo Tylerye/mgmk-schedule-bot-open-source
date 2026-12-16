@@ -266,6 +266,10 @@ function hash(text) {
 async function sourceVersion(store, from, to) {
   const row = await store.first("SELECT (SELECT group_concat(date||'='||dataset_id||'@'||generation,',') FROM active_versions WHERE date BETWEEN ? AND ?) published,"
     + "(SELECT value FROM settings WHERE key='weekly:manifest') plans", from, to);
+  return versionKey(row);
+}
+
+function versionKey(row) {
   return (row?.published ?? "") + "|" + hash(row?.plans ?? "");
 }
 
@@ -298,13 +302,23 @@ async function sources(store, from, to, needle, planNeedle, options = {}) {
 async function readSources(store, from, to, needle, planNeedle, { allPlans = false, surname } = {}) {
   let size = 0;
   const indexed = new Map();
-  const rows = surname ? await store.all("SELECT a.date,s.payload,json_extract(i.value,?) AS events,i.key AS indexed "
+  const loadPlans = () => surname ? store.all("SELECT m.value AS manifest,p.key,p.value,i.value AS teacherPlan FROM settings m "
+      + "LEFT JOIN settings i ON i.key='teacher-index:plan' AND json_extract(i.value,'$.fingerprint')=json_extract(m.value,'$.fingerprint') "
+      + "LEFT JOIN settings p ON p.key>CASE WHEN i.key IS NULL THEN 'weekly:' ELSE 'weekly;' END "
+      + "AND p.key<'weekly;' AND p.key<>'weekly:manifest' AND instr(p.value,?)>0 WHERE m.key='weekly:manifest'", planNeedle)
+      : store.all("SELECT m.value AS manifest,p.key,p.value FROM settings m LEFT JOIN settings p "
+      + "ON p.key>'weekly:' AND p.key<'weekly;' AND p.key<>'weekly:manifest' AND instr(p.value,?)>0 "
+      + "WHERE m.key='weekly:manifest'", planNeedle);
+  const loadPublished = () => surname ? store.all("SELECT a.date,s.payload,json_extract(i.value,?) AS events,i.key AS indexed "
     + "FROM active_versions a LEFT JOIN settings i ON i.key='teacher-index:'||a.date AND json_extract(i.value,'$.dataset')=a.dataset_id "
     + "LEFT JOIN snapshots s ON s.dataset_id=CASE WHEN i.key IS NULL THEN a.dataset_id END AND instr(s.payload,?)>0 "
     + "WHERE a.date BETWEEN ? AND ? ORDER BY a.date", '$.teachers."' + surname + '"', needle, from, to)
-    : await store.all("SELECT a.date,s.payload FROM active_versions a LEFT JOIN snapshots s "
+    : store.all("SELECT a.date,s.payload FROM active_versions a LEFT JOIN snapshots s "
       + "ON s.dataset_id=a.dataset_id AND instr(s.payload,?)>0 WHERE a.date BETWEEN ? AND ? ORDER BY a.date",
     needle, from, to);
+  // Lists always need both sources. A detail view still skips the weekly
+  // read when all requested dates have a PDF.
+  const [rows, weekly] = await Promise.all([loadPublished(), allPlans ? loadPlans() : null]);
   for (const row of rows) if (row.indexed) {
     indexed.set(row.date, JSON.parse(row.events ?? "[]"));
     size += row.events?.length ?? 0;
@@ -319,13 +333,7 @@ async function readSources(store, from, to, needle, planNeedle, { allPlans = fal
   const missing = dates(from, to).filter(date => !published.has(date));
   const plans = [];
   if (missing.length || allPlans) {
-    const rows = surname ? await store.all("SELECT m.value AS manifest,p.key,p.value,i.value AS teacherPlan FROM settings m "
-      + "LEFT JOIN settings i ON i.key='teacher-index:plan' AND json_extract(i.value,'$.fingerprint')=json_extract(m.value,'$.fingerprint') "
-      + "LEFT JOIN settings p ON p.key>CASE WHEN i.key IS NULL THEN 'weekly:' ELSE 'weekly;' END "
-      + "AND p.key<'weekly;' AND p.key<>'weekly:manifest' AND instr(p.value,?)>0 WHERE m.key='weekly:manifest'", planNeedle)
-      : await store.all("SELECT m.value AS manifest,p.key,p.value FROM settings m LEFT JOIN settings p "
-      + "ON p.key>'weekly:' AND p.key<'weekly;' AND p.key<>'weekly:manifest' AND instr(p.value,?)>0 "
-      + "WHERE m.key='weekly:manifest'", planNeedle);
+    const rows = weekly ?? await loadPlans();
     const manifest = rows[0] ? JSON.parse(rows[0].manifest) : null;
     if (rows[0]?.teacherPlan) {
       const plan = JSON.parse(rows[0].teacherPlan);
@@ -377,9 +385,11 @@ async function groupList(store) {
 }
 
 // The nearest school day with data: today, else the next published date.
-async function basisDay(store, today) {
-  const row = await store.first("SELECT date FROM active_versions WHERE date>=? ORDER BY date LIMIT 1", today);
-  return row?.date ?? today;
+async function basisDay(store, today, context) {
+  const row = await store.first("SELECT (SELECT date||'='||dataset_id||'@'||generation FROM active_versions "
+    + "WHERE date>=? ORDER BY date LIMIT 1) published, (SELECT value FROM settings WHERE key='weekly:manifest') plans", today);
+  context.version = versionKey(row);
+  return row?.published?.slice(0, 10) ?? today;
 }
 
 function freeRooms(entries, time) {
@@ -417,7 +427,7 @@ function freeRooms(entries, time) {
 async function listView(store, kind, now, context) {
   const today = dateInTimezone(now, ZONE);
   if (kind === "group") return { ok: true, status: "ready", kind, items: await groupList(store) };
-  const date = await basisDay(store, today);
+  const date = await basisDay(store, today, context);
   const { byDate, plans } = await sources(store, date, date, "", "", { allPlans: true, context });
   const entries = byDate.get(date) ?? [];
   const variants = [...entries.flatMap(({ schedule }) => searchableLessons(schedule).flatMap(lesson => lesson.variants ?? [])), ...planVariants(plans)];
@@ -454,8 +464,7 @@ async function view(store, userId, query, now, context) {
 
   if (kind === "group") {
     const group = groupKey(id);
-    const lang = await language(store, userId);
-    const data = await store.weekSchedules(group, span.start, span.end);
+    const [lang, data] = await Promise.all([language(store, userId), store.weekSchedules(group, span.start, span.end)]);
     const published = new Set(data.publishedDates);
     const byDate = new Map(data.schedules.map(schedule => [schedule.date, schedule]));
     const label = displayGroup(data.schedules[0]?.displayGroup ?? data.plan?.label ?? id);
