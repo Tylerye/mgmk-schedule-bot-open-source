@@ -121,6 +121,7 @@ img,nav { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none
 .card > .seg { margin:var(--s2) 0 var(--s3) }
 .card-value { padding:var(--s3) 0; font-size:16px; font-weight:600 }
 .card-note { padding:0 0 var(--s3); margin-top:calc(-1 * var(--s1)); color:var(--hint); font-size:13px }
+.idea-start + .card-note { margin-top:var(--s2) }
 .banner,#status { padding:var(--s3) var(--s4); background:var(--tint); border-radius:var(--r-m); white-space:pre-line; font-size:14px }
 .banner .link { display:block; margin-top:var(--s1) }
 [data-policy="1"] #status { display:none }
@@ -709,7 +710,8 @@ button:focus:not(:focus-visible) { outline:none }
 .teacher-card { display:grid; grid-template-columns:56px 1fr; gap:var(--s3); align-items:center; padding:14px var(--s4); border-radius:20px; background:var(--surface) }
 .teacher-card small { color:var(--hint); font-size:13px }
 .teacher-card b { display:block; font-size:18px }
-.teacher-card span { color:var(--hint); font-size:14px }
+.teacher-card span { display:block; color:var(--hint); font-size:14px }
+.curator-action { display:block; font-size:14px }
 .teacher-more { padding:var(--s2) var(--s4); color:var(--hint); font-size:14px }
 .curator { display:grid; gap:var(--s3); margin-top:var(--s4) }
 .curator h3 { font-size:15px; font-weight:700 }
@@ -807,10 +809,10 @@ button:focus:not(:focus-visible) { outline:none }
 .due-title { margin-bottom:7px }
 .due-title h3 { margin:0 }
 .due-legend { gap:6px; font-size:12px; color:var(--hint) }
-.due-legend::before,.due-picker .has-class::after { content:""; width:5px; height:5px; border-radius:50%; background:var(--accent) }
+.due-legend::before,.due-picker .has-class::after { content:""; width:7px; height:7px; border-radius:50%; background:var(--link) }
 .due-week,.due-grid { display:grid; gap:5px; grid-template-columns:repeat(4,minmax(0,1fr)) }
 .due-picker .chip { display:flex; align-items:center; justify-content:center; min-width:0; min-height:44px; padding:2px 2px 6px; border-radius:12px; font-size:13px; font-weight:650; box-shadow:none; line-height:1.12 }
-.due-picker .has-class::after { position:absolute; bottom:4px; left:calc(50% - 2.5px) }
+.due-picker .has-class::after { position:absolute; bottom:3px; left:calc(50% - 3.5px) }
 .due-picker .on.has-class::after { background:currentColor }
 .due-other:not(.on) { color:var(--accent) }
 .due-picker .due-other[aria-expanded=true] { box-shadow:inset 0 0 0 1px var(--accent) }
@@ -823,14 +825,14 @@ button:focus:not(:focus-visible) { outline:none }
 .due-grid .chip { font-size:15px; min-height:40px }
 .due-calendar button:disabled { opacity:.32 }
 @media (max-width:360px) { .due-week .chip { font-size:12px } }
-.given { display:flex; align-items:flex-start; gap:var(--s3); padding:12px 0 }
+.given { display:grid; gap:var(--s2); padding:12px 0 }
 .given + .given { border-top:1px solid var(--line) }
 .given div { flex:1; min-width:0 }
 .given small { color:var(--hint); font-size:13px; font-weight:650 }
 .given p { margin-top:2px }
 .given p,.task-main small.teacher-text { white-space:pre-wrap; overflow-wrap:anywhere }
-.given-remove { display:grid; place-items:center; flex:none; width:36px; height:36px; border-radius:50%; color:var(--hint) }
-.given-remove .icon { width:20px; height:20px }
+.given-actions { display:flex; flex-wrap:wrap; gap:var(--s2) }
+.given-actions button { display:inline-flex; align-items:center; gap:var(--s1); min-height:44px }
 .given-empty { display:flex; align-items:center; justify-content:space-between; gap:var(--s3); padding:14px var(--s4); border-radius:18px; background:var(--surface); color:var(--hint) }
 .group-day { margin-top:var(--s4) }
 .task-by { display:inline-flex; align-items:center; gap:4px; margin-top:4px; color:var(--accent); font-size:13px; font-weight:700 }
@@ -889,7 +891,6 @@ button:focus:not(:focus-visible) { outline:none }
 .hw-whose { color:var(--hint); font-size:12.5px; font-weight:750; letter-spacing:.2px }
 .hw-whose.teacher { color:var(--accent) }
 /* Teacher: a given task opens for editing; the group is named on it. */
-.given-open { display:block; flex:1; min-width:0; text-align:start }
 .given-group { display:inline-block; margin-right:4px; padding:1px 7px; border-radius:999px; background:color-mix(in srgb,var(--accent) 18%,transparent); color:var(--accent); font-weight:800 }
 .assign-fixed { display:flex; align-items:baseline; gap:10px; margin:var(--s2) 0 var(--s3); padding:12px 14px; border-radius:var(--r-m); background:var(--fill) }
 .assign-fixed b { font-size:17px }

@@ -234,13 +234,17 @@ async function change(db, prefix, input, today, getLessons, userId, teacher, now
   // Same-day removal erases the content but keeps a quota marker. Older
   // entries no longer count against today's limit and can be deleted outright.
   const forget = id.startsWith(today + ":") ? "UPDATE teacher_settings SET value='{}'" : "DELETE FROM teacher_settings";
-  const [removed, , list] = await db.batch([
-    db.prepare(forget + " WHERE key=? AND value=?").bind(key, row.value),
-    db.prepare("DELETE FROM teacher_settings WHERE key=? AND value=?")
+  const [removed, , , list] = await db.batch([
+    db.prepare(forget + " WHERE key=? AND value=? AND EXISTS(SELECT 1 FROM teacher_settings WHERE key=? "
+      + "AND json_extract(value,'$.status')='approved' AND json_extract(value,'$.key')=? AND json_extract(value,'$.curator') IS ?)")
+      .bind(key, row.value, "apply:" + userId, teacher.key, teacher.curator ?? null),
+    db.prepare("DELETE FROM teacher_settings WHERE changes()>0 AND key=? AND value=?")
       .bind(groupRow(item), row.value),
+    editStatement(db, userId, canonical(item.group), item, now.getTime(), true),
     teacherList(db, prefix),
   ]);
   if (!removed.meta.changes) throw new InputError(404, "item");
+  onChanged?.(item, canonical(item.group));
   return { ok: true, items: rows(list) };
 }
 

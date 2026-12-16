@@ -127,7 +127,7 @@ test("D1 teacher batch delivery to 30 students with open access", async t => {
   let ambiguous = false;
   let reject;
   t.mock.method(TelegramClient.prototype, "call", async (method, body) => {
-    assert.equal(method, "sendMessage");
+    assert.ok(["sendMessage", "editMessageText"].includes(method));
     if (body.chat_id === 7) {
       copies.push(body);
       if (ambiguous) throw Error("timeout");
@@ -227,7 +227,7 @@ test("D1 teacher batch delivery to 30 students with open access", async t => {
   now += 180000;
   await run();
   report("single reused");
-  assert.equal(totals.written, 12);
+  assert.equal(totals.written, 14);
   sent.length = 0;
   reset();
   const [changed, duplicate] = await Promise.all([add("old"), add("old")]);
@@ -255,20 +255,26 @@ test("D1 teacher batch delivery to 30 students with open access", async t => {
   assert.equal(job.recipients.filter(r => r.status === "skip").length, 1);
   assert.equal(job.done, true);
   assert.equal(job.copies[changed.item.id], "sent");
-  // An edit after delivery notifies the group once, with the latest text.
+  // An edit after delivery changes the same cards to the latest text.
   sent.length = 0;
   const copiesBefore = copies.length;
   await call({ op: "edit", id: changed.item.id, date: item.date, text: "fixed" });
   await call({ op: "edit", id: changed.item.id, date: item.date, text: "fixed twice" });
   for (let tick = 0; tick < 4; tick++) { now += 61000; await run(); }
   assert.deepEqual(sent.map(s => s.chat_id), ids.filter(id => id !== 111));
-  assert.ok(sent.every(s => /<b>ДЗ изменено: Математика<\/b>/u.test(s.text) && s.text.includes("fixed twice")));
+  assert.ok(sent.every(s => s.message_id === 41 && /<b>ДЗ изменено: Математика<\/b>/u.test(s.text) && s.text.includes("fixed twice")));
   assert.equal(sent[0].reply_markup.inline_keyboard[0][0].web_app.url, config.MINIAPP_URL);
   assert.equal(copies.length, copiesBefore);
   sent.length = 0;
   await call({ op: "edit", id: changed.item.id, date: item.date, text: "fixed twice" });
   now += 61000; await run();
   assert.equal(sent.length, 0, "an unchanged save sends nothing");
+  env.TEACHER_HOMEWORK_CHANGE_NOTICES = "true";
+  await call({ op: "remove", id: changed.item.id });
+  for (let tick = 0; tick < 4; tick++) { now += 61000; await run(); }
+  assert.equal(sent.filter(s => s.message_id === 41).length, 29);
+  assert.equal(sent.filter(s => !s.message_id).length, 29);
+  assert.ok(sent.every(s => s.text.includes("удалено") && !s.text.includes("fixed twice")));
   ambiguous = true;
   const before = copies.length;
   await add("uncertain");
@@ -304,6 +310,7 @@ for (const editing of [false, true]) test("latest correction during " + (editing
       await run();
     }
     if (body.chat_id === 100 && !body.text.includes("latest")) throw Error("timeout");
+    return { message_id: body.chat_id };
   });
   save("initial");
   if (editing) {
@@ -315,6 +322,10 @@ for (const editing of [false, true]) test("latest correction during " + (editing
   for (let i = 0; i < 4; i++) { await run(); now += 61000; }
   for (const { user_id } of users) {
     const messages = calls.filter(b => b.chat_id === user_id);
+    if (editing && user_id === 100) {
+      assert.equal(messages.length, 0, "a timed-out initial send has no editable message ID");
+      continue;
+    }
     assert.equal(messages.length, user_id === 101 ? 2 : 1);
     if (user_id !== 100) assert.match(messages.at(-1).text, /latest/u);
     assert.match(messages[0].text, editing ? /ДЗ изменено/u : /Новое ДЗ/u);

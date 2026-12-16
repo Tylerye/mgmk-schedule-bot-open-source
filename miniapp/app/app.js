@@ -240,7 +240,7 @@ function actBackground(body, done, { undo, ...options }) {
   render();
   return exclusive(async () => {
     try {
-      accept(await api("action", { ...body, requestId: requestId() }));
+      accept(readyView(await api("action", { ...body, requestId: requestId() })));
       await done?.();
     } catch (error) { undo?.(); fail(error, options); }
     finally { syncing--; render(); }

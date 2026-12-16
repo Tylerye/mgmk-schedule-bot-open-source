@@ -323,8 +323,19 @@ test("teacher without group: cold add, cached options, edit, language and bot st
     await clock(teacherNow);
     const teacherApp = (path, body) => main.fetch("http://local/app/api/" + path, { method: "POST",
       headers: { authorization: signed(owner, teacherNow) }, body: JSON.stringify(body) });
+    await db.prepare("INSERT INTO users(user_id,sound,paused) VALUES(?,0,1) "
+      + "ON CONFLICT(user_id) DO UPDATE SET sound=0,paused=1").bind(owner).run();
+    const beforeApproval = await teacherApp("bootstrap?v=1", {}).then(r => r.json());
+    assert.equal(beforeApproval.teacherSettings, undefined);
+    assert.equal(beforeApproval.subscription, undefined);
     await mainDb.prepare("INSERT INTO teacher_settings VALUES('apply:100',?)")
       .bind(JSON.stringify({ status: "approved", key: "иванов|аа", label: "Иванов А. А." })).run();
+    const approved = await teacherApp("bootstrap?v=1", {}).then(r => r.json());
+    assert.deepEqual(approved.teacherSettings, { sound: false, paused: true });
+    const change = async key => teacherApp("action", { action: "toggle:" + key, requestId: "teacher_pref_" + key })
+      .then(async r => { assert.equal(r.status, 200); return (await r.json()).teacherSettings; });
+    assert.deepEqual(await change("sound"), { sound: true, paused: true });
+    assert.deepEqual(await change("paused"), { sound: true, paused: false });
     const lesson = await sampleSchedule("8Са", "2026-12-14");
     await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES(?,?,1,'{}',1,'ready')").bind(lesson.date, lesson.date).run();
     await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,?,1)").bind(lesson.date, lesson.date).run();

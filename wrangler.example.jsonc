@@ -25,6 +25,7 @@
     "PERSONAL_IDEAS": "off",
     "MINIAPP_PREVIEW": "off",
     "TEACHER_AUTOCARDS": "false",
+    "TEACHER_HOMEWORK_CHANGE_NOTICES": "false",
     "PERSONAL_ENABLED": "false",
     "INLINE_ENABLED": "false",
     "INLINE_BOT_USERNAME": "your_bot",

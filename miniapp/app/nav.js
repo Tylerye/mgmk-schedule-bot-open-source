@@ -109,6 +109,7 @@ export function redraw({ all = false, sheet = false, clock = false } = {}) {
   if (state.data && !drag?.moved) paint(top(), clock);
   if (sheet && modal) modal.paint();
 }
+export function redrawSheet() { modal?.paint(); }
 function selectButton(name) {
   buttons.forEach(el => {
     const label = el.querySelector("span"), text = tabLabels[el.dataset.tab] ?? words()[el.dataset.tab];

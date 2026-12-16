@@ -45,6 +45,7 @@ globalThis.localStorage = { getItem: key => values.get(key), setItem: (key, valu
 const bundle = await build({
   stdin: { contents: `
     export {loadPreview} from "./miniapp/app/preview.js";
+    export {scenePref, snowPref} from "./miniapp/app/winter.js";
     export {assignmentDate} from "./miniapp/app/assignment-date.js";
     export {assignSheet, TeacherWelcome, teacherWeek} from "./miniapp/app/screens/teacher.js";
     export {today} from "./miniapp/app/model.js";
@@ -61,12 +62,12 @@ const bundle = await build({
     builder.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: args.path === "./study.js"
       ? "export function openTask() {} export function openTeacherTask() {} export function teacherTasks() { return []; }"
       : args.path === "./find.js" ? "export function groupPicker() {} export function chooseFirstGroup(groups) { globalThis.testGroups = groups; }"
-      : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {} export async function api(route, body) { return globalThis.wallApi?.(body) ?? { ok: true, ideas: [] }; } export function say() {} export function accept() {} export function acceptBootstrap() {} export function render() {} export function tabSet() { return []; } export function requestId() { return \"r\"; }"
-      : "export const lowMotion=()=>true; export function closeSheet() {} export function invalidateRoot() {} export function Sheet(_, draw) { globalThis.testSheet.paint = draw; draw(globalThis.testSheet); } export function dirty() {} export function back() {} export function push() {} export function switchTab() {} export function redraw(opts) { const sheet = globalThis.testSheet; if (opts?.sheet && sheet?.paint) { sheet.replaceChildren(); sheet.paint(sheet); } }",
+      : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {} export async function api(route, body) { return globalThis.wallApi?.(body) ?? { ok: true, ideas: [] }; } export function say(text) { globalThis.testNotice = text; } export function accept() {} export function acceptBootstrap() {} export function render() {} export function tabSet() { return []; } export function requestId() { return \"r\"; }"
+      : "export const lowMotion=()=>true; export function closeSheet() {} export function hasOverlay() { return false; } export function currentTab() { return 'schedule'; } export function redrawSheet() { redraw({ sheet: true }); } export function invalidateRoot() {} export function Sheet(_, draw) { globalThis.testSheet.paint = draw; draw(globalThis.testSheet); } export function dirty() {} export function back() {} export function push() {} export function switchTab() {} export function redraw(opts) { const sheet = globalThis.testSheet; if (opts?.sheet && sheet?.paint) { sheet.replaceChildren(); sheet.paint(sheet); } }",
     }));
   } }],
 });
-const { loadPreview, assignmentDate, assignSheet, TeacherWelcome, teacherWeek, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const { loadPreview, scenePref, snowPref, assignmentDate, assignSheet, TeacherWelcome, teacherWeek, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const byClass = (node, name) => node.findAll(element => element.className?.split(" ").includes(name));
 const lesson = (number, start, end, subject = "Физика") => ({ type: "lesson", number, start, end, subject, variants: [] });
 const day = (date, events = [], extra = {}) => ({ date, source: "pdf", events, ...extra });
@@ -388,10 +389,10 @@ test("curator assignment keeps its textarea and last primary button and explains
   t.after(() => { state.data = prior; delete globalThis.wallApi; delete globalThis.testSheet; });
   teacherWeek();
   await new Promise(resolve => setImmediate(resolve));
-  assignSheet();
+  const opening = assignSheet();
   const sheet = globalThis.testSheet;
-  assert.match(sheet.text, /Загружаем/u);
-  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(sheet.text, "");
+  await opening;
   assert.match(sheet.text, /Производственное обучение/u);
   assert.doesNotMatch(sheet.text, /Студенты группы увидят/u);
   const field = sheet.findAll(el => el.tagName === "textarea")[0];
@@ -437,23 +438,43 @@ test("each assignment opens with fresh options, no week or curator fallback on H
   assert.equal(teacherWeek().days[0].events[0].subject, "ПРОИЗВ.ОБУЧ");
   const open = async () => {
     const sheet = globalThis.testSheet = new Element("div");
-    assignSheet({ group: "8Са" });
-    assert.match(sheet.text, /Загружаем/u);
-    await tick();
+    const opening = assignSheet({ group: "8Са" });
+    assert.equal(sheet.text, "");
+    await opening;
     return sheet;
   };
   const failed = await open();
-  assert.match(failed.text, /код 503/u);
+  assert.equal(failed.text, "");
+  assert.match(globalThis.testNotice, /расписание долго/u);
+  delete globalThis.testNotice;
   assert.doesNotMatch(failed.text, /ПРОИЗВ|Выдать группе/u);
-  byClass(failed, "secondary")[0].click();
-  await tick();
-  assert.match(failed.text, /нет предметов/u);
-  assert.doesNotMatch(failed.text, /ПРОИЗВ|Выдать группе/u);
+  const empty = await open();
+  assert.match(empty.text, /нет предметов/u);
+  assert.doesNotMatch(empty.text, /ПРОИЗВ|Выдать группе/u);
   const sheet = await open();
   assert.match(sheet.text, /9Са.*Физика/u);
   assert.doesNotMatch(sheet.text, /8Са|ПРОИЗВ/u);
   await open();
   assert.equal(calls, 4);
+});
+
+test("teachers start with medium snow and a changing scene and keep earlier choices", async t => {
+  const before = state.data;
+  t.after(() => {
+    state.data = before;
+    localStorage.removeItem("mgmk.snow");
+    localStorage.removeItem("mgmk.sceneChoice");
+  });
+  await loadPreview();
+  state.data = { teacher: { status: "approved" } };
+  assert.equal(snowPref(), 2);
+  assert.equal(scenePref(), "auto");
+  state.data.teacher.status = "pending";
+  localStorage.setItem("mgmk.snow", "0");
+  localStorage.setItem("mgmk.sceneChoice", "house");
+  state.data.teacher.status = "approved";
+  assert.equal(snowPref(), 0);
+  assert.equal(scenePref(), "house");
 });
 
 test("winter profile counts taps in lite mode without animation and leaves teachers alone", async t => {

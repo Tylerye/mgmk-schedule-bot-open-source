@@ -33,12 +33,59 @@ export async function teacherApplication(db, id) {
 
 // What the Mini App needs: status and the chosen teacher.
 export const applicationView = item => item && { status: item.status, key: item.key, label: item.label, curator: item.curator ?? null,
+  ...(item.curatorRequest && { curatorRequest: { group: item.curatorRequest.group, status: item.curatorRequest.status } }),
   ...(item.status === "rejected" && { retryVersion: applicationVersion(item), retryAfter: (item.owner?.notifiedAt ?? 0) + 600000 }) };
 
 function client(env) {
   return new TelegramClient({ token: env.BOT_TOKEN, timeoutMs: 8000, abortSignal: AbortSignal.timeout(20000) });
 }
 const appUrl = (env, id) => miniAppMenuUrl({ ...env, MINIAPP_URL: env.WORKER_PUBLIC_ORIGIN?.replace(/\/$/u, "") + "/app/" }, id);
+
+function curatorMessage(env, item, decision) {
+  const request = item.curatorRequest;
+  const branded = env.TEACHER_BRANDED_MENU === "true";
+  const suffix = item.userId + ":" + request.version;
+  const text = themeIcon("group", branded) + " <b>Заявка на кураторство</b>\n"
+    + escapeHtml(item.label) + " · " + escapeHtml(request.group)
+    + (decision ? "\n\n" + decision : "");
+  return { chat_id: Number(env.ADMIN_USER_ID), text, parse_mode: "HTML",
+    reply_markup: { inline_keyboard: decision ? [] : [[
+      themedButton("Подтвердить", { callback_data: "tapply:curator-ok:" + suffix }, "completed", { branded, plain: true }),
+      themedButton("Отказать", { callback_data: "tapply:curator-reject:" + suffix }, "paused", { branded, plain: true }),
+    ]] } };
+}
+
+export async function changeCurator(env, id, input, directory, generation) {
+  const removing = input.op === "curator-remove";
+  const wanted = removing ? null : text(input.curator, 20);
+  if (!removing && !wanted) return { ok: false, status: 400 };
+  const row = await env.DB.prepare("SELECT value FROM teacher_settings WHERE key=?").bind(rowKey(id)).first();
+  const item = row && JSON.parse(row.value);
+  if (item?.status !== "approved" || (item.userId != null && item.userId !== id)) return { ok: false, status: 403 };
+  const previous = item.curatorRequest;
+  if (!removing && previous?.status === "pending") return { ok: false, status: 409 };
+  if (!removing && canonical(item.curator ?? "") === canonical(wanted)) return { ok: true };
+  if (removing && !item.curator && !previous) return { ok: true };
+  if (!removing && previous?.at > Date.now() - 600000) return { ok: false, status: 429 };
+  if (removing) {
+    item.curator = null;
+    delete item.curatorRequest;
+  } else {
+    let groups;
+    try { groups = await directory("group"); } catch { return { ok: false, status: 503 }; }
+    const group = Array.isArray(groups) && groups.find(g => typeof g?.label === "string" && canonical(g.label) === canonical(wanted));
+    if (!group) return { ok: false, status: 400 };
+    item.userId ??= id;
+    item.curatorRequest = { group: group.label, status: "pending", at: Date.now(),
+      version: crypto.randomUUID().slice(0, 8) };
+  }
+  const saved = await env.DB.prepare("UPDATE teacher_settings SET value=? WHERE key=? AND value IS ? "
+    + "AND (SELECT value FROM teacher_settings WHERE key='application-generation') IS ?")
+    .bind(JSON.stringify(item), rowKey(id), row.value, generation).run();
+  if (!saved.meta.changes) return { ok: false, status: 409 };
+  if (!removing) await notifyTelegram(client(env), "sendMessage", curatorMessage(env, item));
+  return { ok: true };
+}
 
 function ownerText(item, decided) {
   const name = escapeHtml(item.first || "профиль");
@@ -154,11 +201,13 @@ function recordResult(db, id, item, field, result) {
 // Include old hidden requests. Opening a page or a card never decides it.
 async function pendingPage(env, after = "") {
   const { results } = await env.DB.prepare("SELECT key,value FROM teacher_settings WHERE key>? AND key<'apply;' "
-    + "AND json_extract(value,'$.status')='pending' ORDER BY key LIMIT 9").bind(rowKey(after)).all();
+    + "AND (json_extract(value,'$.status')='pending' OR (json_extract(value,'$.status')='approved' "
+    + "AND json_extract(value,'$.curatorRequest.status')='pending')) ORDER BY key LIMIT 9").bind(rowKey(after)).all();
   const style = { branded: env.TEACHER_BRANDED_MENU === "true", plain: true };
   const rows = results.slice(0, 8).map(({ key, value }) => {
     const item = JSON.parse(value);
-    return [themedButton(item.label, { callback_data: "tapply:view:" + key.slice(6) }, "group", style)];
+    const label = item.curatorRequest?.status === "pending" ? item.label + " · кураторство" : item.label;
+    return [themedButton(label, { callback_data: "tapply:view:" + key.slice(6) }, "group", style)];
   });
   if (results.length > 8) rows.push([themedButton("Дальше", { callback_data: "tapply:list:" + results[7].key.slice(6) }, "next", style)]);
   return { chat_id: Number(env.ADMIN_USER_ID), text: rows.length ? "Заявки преподавателей · выберите заявку" : "Нет заявок на проверке",
@@ -174,7 +223,7 @@ export async function pendingTeachers(env, message) {
 
 // The owner's tap in the bot. Only the owner, only in the private chat.
 export async function decideTeacher(env, tap) {
-  const match = /^tapply:(ok|no|reject|view|list):(\d{1,15})(?::([0-9a-z]{1,8}))?$/u.exec(tap?.data ?? "");
+  const match = /^tapply:(ok|no|reject|view|list|curator-ok|curator-reject):(\d{1,15})(?::([0-9a-z]{1,8}))?$/u.exec(tap?.data ?? "");
   if (!match || !Number.isSafeInteger(tap.from?.id) || tap.from.is_bot || String(tap.from.id) !== String(env.ADMIN_USER_ID)
     || tap.message?.chat?.id !== tap.from.id || (tap.message.chat.type && tap.message.chat.type !== "private")) return null;
   const id = Number(match[2]);
@@ -188,6 +237,20 @@ export async function decideTeacher(env, tap) {
   try { item = row ? JSON.parse(row.value) : null; } catch { /* A broken row is treated as missing. */ }
   if (!item || item.userId !== id) return answer("Заявка не найдена");
   const stale = () => answer("Заявка изменилась. Проверьте ее еще раз");
+  const curator = item.status === "approved" && item.curatorRequest?.status === "pending";
+  if (match[1] === "view" && curator) return show(curatorMessage(env, item));
+  if (match[1].startsWith("curator-")) {
+    if (!curator || match[3] !== item.curatorRequest.version) return stale();
+    const approved = match[1] === "curator-ok";
+    if (approved) {
+      item.curator = item.curatorRequest.group;
+    } else item.curatorRequest.status = "rejected";
+    const body = curatorMessage(env, item, approved ? "Подтверждено" : "В заявке отказано");
+    if (approved) delete item.curatorRequest;
+    const saved = await env.DB.prepare("UPDATE teacher_settings SET value=? WHERE key=? AND value IS ?")
+      .bind(JSON.stringify(item), rowKey(id), row.value).run();
+    return saved.meta.changes ? show(body) : stale();
+  }
   if (match[1] === "view") return item.status === "pending" ? show(ownerMessage(env, item)) : stale();
   if (match[3] !== applicationVersion(item)) {
     // A throttled edit may have no newer message. A stale approval may

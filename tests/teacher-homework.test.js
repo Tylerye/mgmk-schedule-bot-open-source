@@ -8,7 +8,7 @@ import main from "../cloudflare/worker.js";
 import personal from "../personal/worker.js";
 import { personalFixture, sampleSchedule, installSchedules } from "./helpers/personal-fixture.js";
 import { clearDirectoryCache } from "../src/personal/miniapp-directory.js";
-import { applicationView, pendingTeachers, applicationVersion, applyTeacher, decideTeacher, teacherApplication } from "../cloudflare/teacher-apply.js";
+import { applicationView, pendingTeachers, applicationVersion, applyTeacher, changeCurator, decideTeacher, teacherApplication } from "../cloudflare/teacher-apply.js";
 import { clearLessonCache, eraseTeacherData, teacherHomework, studentAssignments } from "../cloudflare/teacher-homework.js";
 import { TelegramClient } from "../src/telegram.js";
 import { addDays, dateInTimezone } from "../src/dates.js";
@@ -335,6 +335,39 @@ test("the owner approves only the request shown and one account per teacher", as
   const second = messages.filter(m => m.chat_id === owner).at(-1).reply_markup.inline_keyboard[0][0].callback_data;
   assert.match((await decideTeacher(env, tap(second))).text, /уже есть подтвержденный аккаунт/u);
   assert.equal((await teacherApplication(env.DB, 6)).status, "pending");
+});
+
+test("curator requests preserve teacher access, require the owner and can be removed", async t => {
+  const { env } = setup(t);
+  const sent = [];
+  t.mock.method(TelegramClient.prototype, "call", async (method, body) => { if (method === "sendMessage") sent.push(body); });
+  const directory = async () => [{ label: "8Са" }, { label: "2К" }];
+  const request = (id, curator) => changeCurator(env, id, { op: "curator-request", curator }, directory, null);
+  const tap = (data, id = 1) => ({ id: "q", data, from: { id }, message: { chat: { id, type: "private" }, message_id: 9 } });
+  const remove = id => changeCurator(env, id, { op: "curator-remove" }, directory, null);
+  assert.equal((await request(5, "8Са")).status, 403);
+  assert.equal((await request(2, "3К")).status, 400);
+  const results = await Promise.all([request(2, "8Са"), request(2, "8Са")]);
+  assert.equal(results.filter(r => r.ok).length, 1);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(applicationView(await teacherApplication(env.DB, 2)), {
+    status: "approved", key: teacher.key, label: teacher.label, curator: null,
+    curatorRequest: { group: "8Са", status: "pending" },
+  });
+  const list = await pendingTeachers(env, { from: { id: 1 }, chat: { id: 1, type: "private" }, text: "/applications" });
+  assert.match(list.reply_markup.inline_keyboard[0][0].text, /кураторство/u);
+  const [yes] = sent[0].reply_markup.inline_keyboard[0];
+  assert.equal(await decideTeacher(env, tap(yes.callback_data, 2)), null);
+  await decideTeacher(env, tap(yes.callback_data));
+  assert.equal((await teacherApplication(env.DB, 2)).curator, "8Са");
+  assert.equal((await request(2, "2К")).ok, true);
+  const [, no] = sent[1].reply_markup.inline_keyboard[0];
+  await decideTeacher(env, tap(no.callback_data));
+  assert.equal((await teacherApplication(env.DB, 2)).curator, "8Са");
+  assert.equal((await teacherApplication(env.DB, 2)).curatorRequest.status, "rejected");
+  assert.equal((await remove(2)).ok, true);
+  assert.match((await decideTeacher(env, tap(yes.callback_data))).text, /изменилась/u);
+  assert.equal((await teacherApplication(env.DB, 2)).curator, null);
 });
 
 test("local D1 with actual storage triggers: 20 per Minsk day, no race, no refund on removal", async t => {

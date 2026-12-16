@@ -140,8 +140,8 @@ export function settingsScreen(parent) {
     if (!saveHidePast(value)) { redraw(); say(w.failed); return; }
     invalidateRoot("schedule");
   }));
-  if (settings) schedule.append(settingRow("bell", w.notifications, notificationSettings),
-    settingRow("task", w.afterLesson, homeworkSettings));
+  if (settings || state.data.teacherSettings) schedule.append(settingRow("bell", w.notifications, notificationSettings));
+  if (settings) schedule.append(settingRow("task", w.afterLesson, homeworkSettings));
   parent.append(SectionHeader(w.schedule), schedule);
   const app = Card(settingRow("sun", en ? "Appearance" : "Оформление", view => {
     view.append(...(state.data.preview ? lookCards() : [MotionCard()]));
@@ -158,6 +158,16 @@ export function settingsScreen(parent) {
 function notificationSettings(parent) {
   const w = words(), settings = state.data.settings;
   const switches = Card();
+  if (!settings && teacherMode() && state.data.teacherSettings) {
+    const { sound, paused } = state.data.teacherSettings;
+    switches.append(
+      locked(toggle("sound", w.sound, sound, () => void act({ action: "toggle:sound" }, null, { background: true }))),
+      locked(toggle("send", state.lang === "en" ? "Auto-updates" : "Автообновления", !paused,
+        () => void act({ action: "toggle:paused" }, null, { background: true }))),
+    );
+    parent.append(switches);
+    return;
+  }
   const options = [["paused","paused","send"],["sound","sound","sound"],["changes","changes","bell"],["autoPin","auto_pin","tack"]];
   if (typeof settings.remind === "boolean") options.push(["remind","remind","clock"]);
   for (const [name, key, mark] of options) {

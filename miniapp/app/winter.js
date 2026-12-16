@@ -1,4 +1,4 @@
-import { haptic, modestDevice, today, webApp } from "./model.js";
+import { haptic, modestDevice, state, today, webApp } from "./model.js";
 // Same rule as nav.js lowMotion, kept here so this module has no screen imports.
 const lowMotion = () => document.body.classList.contains("lite") || matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -222,7 +222,11 @@ export function applyScheme() {
 }
 
 // Snow: 0 off, 1 a little, 2 medium, 3 a lot.
-export const snowPref = () => { const base = modestDevice ? 1 : 2, v = Number(store.get("mgmk.snow") ?? base); return [0, 1, 2, 3].includes(v) ? v : base; };
+export function snowPref() {
+  const saved = store.get("mgmk.snow");
+  if (["0", "1", "2", "3"].includes(saved)) return Number(saved);
+  return modestDevice && state.data?.teacher?.status !== "approved" ? 1 : 2;
+}
 const SNOW = [null, { n: 16, a: .42, r: .75, v: .75 }, { n: 34, a: .65, r: 1, v: 1 }, { n: 72, a: .8, r: 1.2, v: 1.15 }];
 let canvas, ctx, flakes = [], level = 0, frame = 0, dark = true, held = false, skip = false;
 // While a day is being swiped the snow moves at half rate, so the swipe gets the frames.

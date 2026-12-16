@@ -105,6 +105,7 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false,
     const groups = onboarding && !user?.blocked ? (await store.groups()).filter(g => g.id)
       .map(g => ({ id: g.id, label: displayGroup(g.displayName || g.label || g.id) })) : null;
     return JSON.stringify({ ok: true, status: !user ? "no-user" : user.blocked ? "blocked" : "no-group", lang,
+      ...(v1 && !user?.blocked && { subscription: { sound: user ? Boolean(user.sound) : true, paused: Boolean(user?.paused) } }),
       ...(groups && { onboardGroups: groups }) });
   }
 

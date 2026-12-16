@@ -111,13 +111,16 @@ function hideTeacher(item) {
   flipTeacher(teacherHiddenKey, item.raw, true);
   showToast(en() ? "Hidden on this device" : "Скрыто на этом устройстве", words().undo, () => flipTeacher(teacherHiddenKey, item.raw, false));
 }
-export function openTeacherTask(item) {
+export function openTeacherTask({ raw }) {
   push(parent => {
     const w = words(), backButton = button(null, "back", back);
     backButton.append(icon("back"), make("span", w.back));
+    parent.append(backButton);
+    const item = teacherTasks().find(task => task.raw === raw);
+    if (!item) { parent.append(EmptyState(w.emptyHomework)); return; }
     const by = make("p", null, "task-teacher");
     by.append(icon("cap"), make("span", (en() ? "From " : "Задал(а) ") + item.teacher));
-    parent.append(backButton, LargeTitle(item.subject, null, item.date ? dateLabel(item.date) : w.noDeadline), by, Card(make("p", item.text, "task-text")));
+    parent.append(LargeTitle(item.subject, null, item.date ? dateLabel(item.date) : w.noDeadline), by, Card(make("p", item.text, "task-text")));
   });
 }
 function PreviewTaskRow(item) {

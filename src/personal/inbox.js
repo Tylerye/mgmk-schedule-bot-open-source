@@ -107,10 +107,12 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       delivery = Boolean(results.at(-1)?.results?.[0]?.delivery);
     }
     const reject = (status = "rejected") => finish([], status);
-    const teacherLanguage = app && update.teacherLanguage === true && privacy && /^lang:(ru|en)$/u.test(update.action);
+    const teacherPreferences = app && privacy && (update.teacherPreferences === true
+      ? /^(?:lang:(?:ru|en)|toggle:(?:sound|paused))$/u.test(update.action)
+      : update.teacherLanguage === true && /^lang:(ru|en)$/u.test(update.action));
     const joining = app && update.action.startsWith("group:") && privacy && miniAppUrl
       && record?.privacy_version === privacyVersion && (!user?.group_id || update.onboarding === true);
-    if (app && (user?.blocked || (!user?.group_id && !teacherLanguage && !joining))) { await reject(); return; }
+    if (app && (user?.blocked || (!user?.group_id && !teacherPreferences && !joining))) { await reject(); return; }
     if (!user?.group_id && privacy && record?.privacy_version !== privacyVersion
       && /^(group:|start:)/u.test(update.action)) { await reject(); return; }
     const welcomeReply = joining && update.action.slice(6) !== user?.group_id;
@@ -345,7 +347,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         if (!user.paused && user.group_id && user.auto_pin && user.pin_message_id) user.next_due = now.getTime();
         if (!user.paused && user.group_id) for (const s of await subscriptionCards(user.group_id)) jobs.push(job(user, "card", s.date, { priority: 0, payload: { manual: true } }));
       }
-      await settings();
+      if (!teacherPreferences) await settings();
     } else if (action === "settings") await settings();
     else if (action === "help") reply(titled("help", t(user).helpText), backToMenu(user, brandedMenu));
     else if (action === "feedback" || action === "privacy") reply(titled(action, informationText(user, action)), informationKeyboard(user, brandedMenu));

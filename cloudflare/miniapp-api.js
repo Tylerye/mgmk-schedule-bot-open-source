@@ -8,7 +8,7 @@ import { attachmentFingerprint, attachmentIndexValid, makeFileLink, verifyFileLi
 import { accountRequest } from "./account-privacy.js";
 import { authorCopy, dispatchTeacherBatch } from "./teacher-batch.js";
 import { groupHomework, teacherHomework } from "./teacher-homework.js";
-import { applicationGeneration, applicationView, applyTeacher, teacherApplication } from "./teacher-apply.js";
+import { applicationGeneration, applicationView, applyTeacher, changeCurator, teacherApplication } from "./teacher-apply.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 import { reviewRequest } from "../src/personal/reviews.js";
 import { ideaRequest, ideasAllowed } from "../src/personal/ideas.js";
@@ -234,9 +234,14 @@ async function handle(request, env, route, mark = () => {}, context) {
     // student group at all, so "no-group" carries the request too.
     const shown = preview && (data.status === "ready" || data.status === "no-group");
     const teacher = shown ? applicationView(application) : null;
+    const subscription = data.subscription ?? data.settings;
+    delete data.subscription;
+    const teacherSettings = teacher?.status === "approved" && subscription
+      ? { sound: subscription.sound, paused: subscription.paused } : null;
     const assignments = shown && data.status === "ready" && teacher?.status !== "approved"
       ? await groupHomework(env.DB, data.group?.id) : null;
     return Response.json({ ...data, privacy: true, ...(teacher && { teacher }),
+      ...(teacherSettings && { teacherSettings }),
       ...(assignments && { teacherHomework: assignments }), ...(ideas && data.status === "ready" && { ideas: true }), ...(shown && { preview: true }) }, { headers: jsonHeaders });
   };
   if (route === "consent") {
@@ -280,7 +285,10 @@ async function handle(request, env, route, mark = () => {}, context) {
     try { user = JSON.parse(fields.get("user")); } catch { /* Verified above; names are optional. */ }
     // Names, keys and groups are taken from the same directory the client lists.
     const directory = async kind => (await (await personal("miniapp/directory", { kind, application: true })).json()).items;
-    const outcome = await applyTeacher(env, id, user, await readJson(request, 1024), directory, generation);
+    const input = await readJson(request, 1024);
+    const outcome = input.op === "curator-request" || input.op === "curator-remove"
+      ? await changeCurator(env, id, input, directory, generation)
+      : await applyTeacher(env, id, user, input, directory, generation);
     if (!outcome.ok) return fail(outcome.status);
     return bootstrap(1);
   }
@@ -400,10 +408,10 @@ async function handle(request, env, route, mark = () => {}, context) {
   }
   const action = appAction(input), update_id = await appUpdateId(id, input.requestId);
   if (!action || !update_id) return fail(400);
-  const teacherLanguage = preview && /^lang:(ru|en)$/u.test(action.action)
+  const teacherPreferences = preview && /^(?:lang:(?:ru|en)|toggle:(?:sound|paused))$/u.test(action.action)
     && (await teacherApplication(env.DB, id))?.status === "approved";
   await personal("inbox", { ...action, update_id, source: "miniapp", requirePrivacy: true,
-    ...(teacherLanguage && { teacherLanguage: true }),
+    ...(teacherPreferences && { teacherPreferences: true }),
     ...(preview && action.action.startsWith("group:") && input.onboarding === true && { onboarding: true }) });
   return bootstrap(1);
 }
