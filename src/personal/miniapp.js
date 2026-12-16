@@ -98,11 +98,15 @@ function boundedJson(result, today, neighborStart) {
   return encode();
 }
 
-export async function miniAppView(store, id, now, v1 = false, countOpen = false, reminders = false) {
+export async function miniAppView(store, id, now, v1 = false, countOpen = false, reminders = false, onboarding = false) {
   const user = v1 ? await store.user(id) : await store.first("SELECT group_id,language,blocked FROM users WHERE user_id=?", id);
   const lang = user?.language === "en" ? "en" : "ru";
-  if (!user || user.blocked || !user.group_id)
-    return JSON.stringify({ ok: true, status: !user ? "no-user" : user.blocked ? "blocked" : "no-group", lang });
+  if (!user || user.blocked || !user.group_id) {
+    const groups = onboarding && !user?.blocked ? (await store.groups()).filter(g => g.id)
+      .map(g => ({ id: g.id, label: displayGroup(g.displayName || g.label || g.id) })) : null;
+    return JSON.stringify({ ok: true, status: !user ? "no-user" : user.blocked ? "blocked" : "no-group", lang,
+      ...(groups && { onboardGroups: groups }) });
+  }
 
   const range = weekRange(now), { today } = range;
   const state = await readHomework(store, id);

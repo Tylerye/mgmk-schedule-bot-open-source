@@ -219,7 +219,7 @@ async function handle(request, env, route, mark = () => {}, context) {
   // Recovering an interrupted album is not a new Mini App open.
   const opening = route === "bootstrap" && url.searchParams.get("sync") !== "media";
   const bootstrap = async v => {
-    const response = personal("miniapp/bootstrap", { v, checkEntry: route === "bootstrap", lang: url.searchParams.get("lang"), countOpen: opening, ...(preview && opening && username && { previewUsername: username }) });
+    const response = personal("miniapp/bootstrap", { v, ...(preview && { onboarding: true }), checkEntry: route === "bootstrap", lang: url.searchParams.get("lang"), countOpen: opening, ...(preview && opening && username && { previewUsername: username }) });
     const [result, application] = await Promise.all([response, preview ? teacherApplication(env.DB, id) : null]);
     const data = await result.json();
     if (route === "bootstrap") {
@@ -403,6 +403,7 @@ async function handle(request, env, route, mark = () => {}, context) {
   const teacherLanguage = preview && /^lang:(ru|en)$/u.test(action.action)
     && (await teacherApplication(env.DB, id))?.status === "approved";
   await personal("inbox", { ...action, update_id, source: "miniapp", requirePrivacy: true,
-    ...(teacherLanguage && { teacherLanguage: true }) });
+    ...(teacherLanguage && { teacherLanguage: true }),
+    ...(preview && action.action.startsWith("group:") && input.onboarding === true && { onboarding: true }) });
   return bootstrap(1);
 }

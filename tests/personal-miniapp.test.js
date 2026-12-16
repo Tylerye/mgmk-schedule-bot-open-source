@@ -78,7 +78,7 @@ test("Telegram initData authenticates the signed identity and enforces length an
 async function withAccountWorkers(check, preview = "owner") {
   const [mainScript, personalScript] = await Promise.all([instrumented("cloudflare/worker.js"), instrumented("personal/worker.js")]);
   const base = { modules: true, compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] };
-  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook", MINIAPP_PREVIEW: preview, TEACHER_BRANDED_MENU: "true",
+  const bindings = { ADMIN_USER_ID: String(owner), PERSONAL_ENABLED: "true", PERSONAL_SHARED_SECRET: shared, BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "privacy-test-hook", MINIAPP_URL: appUrl, MINIAPP_PREVIEW: preview, TEACHER_BRANDED_MENU: "true",
     WORKER_PUBLIC_ORIGIN: "https://example.invalid", DRIVE_FOLDER_ID: "fixture_schedule_folder" };
   const telegram = [];
   const outboundService = async request => {
@@ -108,6 +108,63 @@ async function withAccountWorkers(check, preview = "owner") {
     await check({ main, personal, db, mainDb, app, webhook, chat, data, telegram });
   } finally { await mf.dispose(); }
 }
+
+test("first student launch uses the catalog and consent, then saves through the shared group inbox", () =>
+  withAccountWorkers(async ({ db, app, main, personal }) => {
+    const id = 222;
+    const call = (path, body) => app(path, body, id);
+    const action = { action: "group:8СА", onboarding: true, requestId: "pick-group-1" };
+    await db.prepare("INSERT INTO catalog(id,payload) VALUES(?,?)").bind("8СА",
+      JSON.stringify({ id: "8СА", displayName: "8-Сба", dates: ["2026-12-01"] })).run();
+    await main.fetch("http://local/test/read-limit");
+    const denied = await (await call("bootstrap?v=1")).json();
+    assert.equal(denied.status, "consent");
+    assert.equal(denied.onboardGroups, undefined);
+    assert.equal((await call("action", action)).status, 403);
+    const start = await (await call("consent", { version: privacyVersion })).json();
+    assert.deepEqual(start.onboardGroups, [{ id: "8СА", label: "8Са" }]);
+    assert.deepEqual((await (await call("bootstrap?v=1")).json()).onboardGroups, start.onboardGroups);
+    assert.equal((await call("action", { ...action, requestId: "fake-group", action: "group:99ТС" })).status, 422);
+    assert.equal(await db.prepare("SELECT 1 FROM users WHERE user_id=?").bind(id).first(), null);
+    const result = await (await call("action", action)).json();
+    assert.equal(result.status, "ready");
+    assert.equal(result.group.id, "8СА");
+    assert.equal(result.onboardGroups, undefined);
+    assert.equal((await call("action", action)).status, 200);
+    assert.equal(await db.prepare("SELECT count(*) n FROM inbox WHERE user_id=? AND status='done'").bind(id).first("n"), 1);
+    assert.equal((await main.fetch("http://local/test/meters").then(r => r.json())).browse, 2);
+
+    const lesson = await sampleSchedule("8Са", "2026-12-05");
+    await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES(?,?,1,'{}',1,'ready')").bind(lesson.date, lesson.date).run();
+    await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,?,1)").bind(lesson.date, lesson.date).run();
+    await db.prepare("INSERT INTO snapshots(dataset_id,group_id,hash,payload) VALUES(?,?,?,?)")
+      .bind(lesson.date, "8СА", lesson.hash, JSON.stringify(lesson)).run();
+    const meter = () => personal.fetch("http://local/test/meters").then(r => r.json());
+    const costs = [];
+    for (const student of [223, 224]) {
+      await db.prepare("INSERT INTO users(user_id,language,screen) VALUES(?,'en','groups:7')").bind(student).run();
+      await db.prepare("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) VALUES(?,2,?)").bind(student, now).run();
+      const before = await meter();
+      if (student === 223) {
+        const response = await personal.fetch("http://local/inbox", { method: "POST", headers: { authorization: "Bearer " + shared },
+          body: JSON.stringify({ userId: student, update_id: 501, action: action.action, preview: true,
+            messageId: 7, acknowledged: true, requirePrivacy: true }) });
+        assert.equal(response.status, 200);
+      } else {
+        const open = await (await app("bootstrap?v=1", {}, student)).json();
+        assert.equal(open.lang, "en");
+        assert.ok(open.onboardGroups.length);
+        const saved = await (await app("action", action, student)).json();
+        assert.equal(saved.lang, "en");
+        assert.equal(saved.status, "ready");
+      }
+      const after = await meter();
+      costs.push({ reads: after.reads - before.reads, writes: after.writes - before.writes });
+      assert.equal(await db.prepare("SELECT count(*) n FROM jobs WHERE user_id=? AND kind='card'").bind(student).first("n"), 1);
+    }
+    console.log("New student Personal D1 through enqueue, chat vs app including bootstrap:", JSON.stringify(costs));
+    assert.ok(costs[1].writes <= costs[0].writes + 1);
+  }, "all"));
 
 test("reviews require consent, keep a daily marker, hide identities and cascade on account deletion", () =>
   withAccountWorkers(async ({ db, app, telegram, personal }) => {

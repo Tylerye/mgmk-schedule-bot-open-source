@@ -26,6 +26,7 @@ class Element {
     const [, number] = selector.match(/^\[data-lesson="(\d+)"\]$/);
     return this.findAll(child => String(child.dataset.lesson) === number)[0];
   }
+  get firstChild() { return this.children[0]; }
   get lastChild() { return this.children.at(-1); }
   get text() { return (this.textContent ?? "") + this.children.map(child => child.text ?? child).join(""); }
   findAll(predicate) {
@@ -45,7 +46,7 @@ const bundle = await build({
   stdin: { contents: `
     export {loadPreview} from "./miniapp/app/preview.js";
     export {assignmentDate} from "./miniapp/app/assignment-date.js";
-    export {assignSheet, teacherWeek} from "./miniapp/app/screens/teacher.js";
+    export {assignSheet, TeacherWelcome, teacherWeek} from "./miniapp/app/screens/teacher.js";
     export {today} from "./miniapp/app/model.js";
     export {schedule} from "./miniapp/app/screens/schedule.js";
     export {DayPager} from "./miniapp/app/screens/day.js";
@@ -59,13 +60,13 @@ const bundle = await build({
     builder.onResolve({ filter: /^(\.\.\/(nav|app)|\.\/(study|find))\.js$/ }, args => ({ path: args.path, namespace: "stub" }));
     builder.onLoad({ filter: /.*/, namespace: "stub" }, args => ({ contents: args.path === "./study.js"
       ? "export function openTask() {} export function openTeacherTask() {} export function teacherTasks() { return []; }"
-      : args.path === "./find.js" ? "export function groupPicker() {}"
+      : args.path === "./find.js" ? "export function groupPicker() {} export function chooseFirstGroup(groups) { globalThis.testGroups = groups; }"
       : args.path === "../app.js" ? "export function act() {} export function eraseAccount() {} export async function api(route, body) { return globalThis.wallApi?.(body) ?? { ok: true, ideas: [] }; } export function say() {} export function accept() {} export function acceptBootstrap() {} export function render() {} export function tabSet() { return []; } export function requestId() { return \"r\"; }"
       : "export const lowMotion=()=>true; export function closeSheet() {} export function invalidateRoot() {} export function Sheet(_, draw) { globalThis.testSheet.paint = draw; draw(globalThis.testSheet); } export function dirty() {} export function back() {} export function push() {} export function switchTab() {} export function redraw(opts) { const sheet = globalThis.testSheet; if (opts?.sheet && sheet?.paint) { sheet.replaceChildren(); sheet.paint(sheet); } }",
     }));
   } }],
 });
-const { loadPreview, assignmentDate, assignSheet, teacherWeek, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const { loadPreview, assignmentDate, assignSheet, TeacherWelcome, teacherWeek, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const byClass = (node, name) => node.findAll(element => element.className?.split(" ").includes(name));
 const lesson = (number, start, end, subject = "Физика") => ({ type: "lesson", number, start, end, subject, variants: [] });
 const day = (date, events = [], extra = {}) => ({ date, source: "pdf", events, ...extra });
@@ -481,4 +482,14 @@ test("winter profile counts taps in lite mode without animation and leaves teach
   profile(teacher);
   assert.equal(byClass(teacher, "owl-tap").length, 0);
   assert.equal(byClass(teacher, "row-icon").length, 8);
+});
+
+test("the student role opens the enrollment catalog supplied by the signed bootstrap", () => {
+  const parent = new Element("section"), groups = [{ id: "8СА", label: "8Са" }];
+  TeacherWelcome(parent, null, groups);
+  const roles = byClass(parent, "role-card");
+  assert.equal(roles.length, 2);
+  roles[0].click();
+  assert.equal(globalThis.testGroups, groups);
+  delete globalThis.testGroups;
 });

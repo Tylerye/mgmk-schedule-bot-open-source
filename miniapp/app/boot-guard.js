@@ -85,7 +85,11 @@
 // the signature and the module consumes the response for an exact match.
 (function () {
   try {
-    if (!location.hash || new URLSearchParams(location.search).get("policy") === "1") return;
+    if (new URLSearchParams(location.search).get("policy") === "1") {
+      document.documentElement.setAttribute("data-policy", "1");
+      return;
+    }
+    if (!location.hash) return;
     var signed = new URLSearchParams(location.hash.slice(1)).get("tgWebAppData");
     if (!signed || signed.length > 16384) return;
     var fields = new URLSearchParams(signed);

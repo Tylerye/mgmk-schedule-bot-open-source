@@ -288,15 +288,19 @@ test("the early signed request overlaps SDK loading and can be consumed only onc
   function launch(data, search="") {
     const calls = [];
     const window = { addEventListener() {} };
-    runInNewContext(bootSource, { window, document: { getElementById(){} }, setTimeout(){}, clearTimeout(){},
+    const flags = {};
+    runInNewContext(bootSource, { window, document: { getElementById(){}, documentElement: { setAttribute(k,v) { flags[k]=v; } } }, setTimeout(){}, clearTimeout(){},
       location:{ hash:"#tgWebAppData="+encodeURIComponent(data), search }, URLSearchParams, performance, AbortController,
       async fetch(url,options) {
         calls.push([url,options.headers.authorization]);
         return Response.json({status:"ready"});
       } });
-    return {window,calls};
+    return {window,calls,flags};
   }
-  assert.equal(launch(fresh,"?policy=1").calls.length,0);
+  const policy = launch(fresh,"?policy=1&lang=ru");
+  assert.equal(policy.calls.length,0);
+  assert.equal(policy.flags["data-policy"],"1");
+  assert.equal(launch(fresh).flags["data-policy"],undefined);
   assert.equal(launch("auth_date=1").calls.length,0);
   const {window,calls} = launch(fresh);
   assert.deepEqual(calls,[["./api/bootstrap?v=1&lang=en","tma "+fresh]]);

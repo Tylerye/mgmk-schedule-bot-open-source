@@ -561,7 +561,10 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         const progress = payload.texts && partIndex + 1 < payload.texts.length
           ? ["UPDATE jobs SET payload=? WHERE id=? AND revision=?", JSON.stringify({ ...payload, partIndex: partIndex + 1 }), job.id, job.revision]
           : finishJobStatement(job);
-        await complete([...(standalone && !unchanged ? [store.settingStatement(screenKey, screenHash)] : []), progress]);
+        const sentPicker = payload.picker && !editId && result.result?.message_id;
+        await complete([...(standalone && !unchanged ? [store.settingStatement(screenKey, screenHash)] : []),
+          ...(sentPicker ? [["UPDATE users SET screen=? WHERE user_id=? AND group_id IS NULL",
+            "groups:" + sentPicker, id]] : []), progress]);
       }
     } else if (job.kind === "unpin") {
       if (await store.first("SELECT 1 FROM operations WHERE id=? AND status IN ('started','uncertain')",

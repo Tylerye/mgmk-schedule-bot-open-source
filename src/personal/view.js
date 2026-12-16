@@ -136,17 +136,18 @@ export function settingsKeyboard(user, branded, afterLesson) {
     ...backToMenu(user, branded).inline_keyboard,
   ] };
 }
-export function groupsKeyboard(groups, user, page = 0, branded, teacherApp = null) {
+export function groupsKeyboard(groups, user, page = 0, branded, miniAppUrl = null) {
   const pages = Math.max(1, Math.ceil(groups.length / 10));
   page = Math.max(0, Math.min(pages - 1, page));
   const items = groups.slice(page * 10, (page + 1) * 10);
   const rows = [];
   for (let i = 0; i < items.length; i += 2) rows.push(items.slice(i, i + 2).map(g => button(displayGroup(g.displayName), `group:${g.id}`, { branded, style: g.id === user.group_id ? "success" : undefined })));
-  rows.push([...(page ? [button(t(user).back, `groups:${page - 1}`, { branded, icon: "back" })] : []), button(`${page + 1}/${pages}`, `groups:${page}`, { branded, icon: "table" }),
+  rows.push([...(page ? [button(t(user).back, `groups:${page - 1}`, { branded, icon: "back", style: "primary" })] : []), button(`${page + 1}/${pages}`, `groups:${page}`, { branded, icon: "table" }),
     ...(page + 1 < pages ? [button(t(user).more, `groups:${page + 1}`, { branded, icon: "next", style: "primary" })] : [])]);
-  if (!user.group_id && teacherApp) rows.unshift([themedButton(user.language === "en" ? "I'm a teacher" : "Я преподаватель",
-    { web_app: { url: teacherApp + "?teacher=1" } }, "group", { branded, plain: true, style: "primary" })]);
-  rows.push(...backToMenu(user, branded).inline_keyboard);
+  if (!user.group_id && miniAppUrl) {
+    rows.unshift([themedButton(user.language === "en" ? "Open the app" : "Открыть приложение",
+      { web_app: { url: miniAppUrl } }, "app", { branded, style: "primary" })]);
+  } else rows.push(...backToMenu(user, branded).inline_keyboard);
   return { inline_keyboard: rows };
 }
 

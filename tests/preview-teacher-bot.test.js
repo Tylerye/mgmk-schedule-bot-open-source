@@ -4,7 +4,9 @@ import main from "../cloudflare/worker.js";
 import personal from "../personal/worker.js";
 import { previewTeacherCard, teacherDayReply } from "../cloudflare/teacher-day.js";
 import { relayPersonalUpdate } from "../cloudflare/personal-relay.js";
-import { processPersonalInbox } from "../src/personal/inbox.js";
+import { enqueuePersonalUpdate, processPersonalInbox } from "../src/personal/inbox.js";
+import { deliverUser } from "../src/personal/delivery.js";
+import { groupsKeyboard } from "../src/personal/view.js";
 import { clearDirectoryCache } from "../src/personal/miniapp-directory.js";
 import { TelegramClient } from "../src/telegram.js";
 import { personalFixture, sampleSchedule, installSchedules } from "./helpers/personal-fixture.js";
@@ -61,17 +63,19 @@ test("group picker and first welcome with open access, without storing a usernam
   }
   await screen("start");
   const [picker] = await screen("lang:ru");
-  assert.match(picker.text, /В какой ты группе/u);
-  const entry = buttons(picker.keyboard).find(b => b.text === "Я преподаватель");
-  assert.equal(entry.web_app.url, url + "?teacher=1");
+  assert.match(picker.text, /выбери, кто ты/u);
+  assert.doesNotMatch(JSON.stringify(picker), /personal:menu|personal:tomorrow|personal:next/u);
+  const entry = buttons(picker.keyboard).find(b => b.text === "Открыть приложение");
+  assert.equal(entry.web_app.url, url);
   assert.equal(entry.style, "primary");
   assert.ok(entry.icon_custom_emoji_id);
-  assert.match(JSON.stringify(await screen("groups:0")), /teacher=1/u);
+  assert.equal((await screen("groups:0"))[0].keyboard.inline_keyboard[0][0].web_app.url, url);
+  assert.match(JSON.stringify(await screen("menu")), /Открыть приложение/u);
   const welcome = await screen("group:8СА");
   assert.ok(welcome.length);
   assert.doesNotMatch(JSON.stringify(welcome), /personal:support|Поддержать автора|все функции бесплатно/iu);
   assert.match(JSON.stringify(await screen("menu")), /personal:support/u);
-  assert.doesNotMatch(JSON.stringify(await screen("groups:0")), /teacher=1/u);
+  assert.doesNotMatch(JSON.stringify(await screen("groups:0")), /web_app/u);
 });
 
 test("ordinary first group selection keeps support and no teacher button", async t => {
@@ -234,4 +238,93 @@ test("foreign callback, wrong bot, stale controls and non-preview never edit a m
   sqlite.exec("UPDATE privacy_accounts SET deleting=1");
   assert.match((await teacherDayReply(env, { callback_query: tap }, now)).text, /start/u);
   assert.equal(edit.mock.callCount(), 0);
+});
+
+test("chat and app selections use admission order, one set of cards and one pin", async t => {
+  const { store, sqlite } = await setup(t);
+  await installSchedules(store, [await sampleSchedule("8Са", "2026-12-14"), await sampleSchedule("9Са", "2026-12-14")],
+    { id: "b".repeat(64), generation: 2 });
+  await installSchedules(store, [await sampleSchedule("8Са", "2026-12-15"), await sampleSchedule("9Са", "2026-12-15")],
+    { id: "c".repeat(64), generation: 3 });
+  const put = async (id, seq, group) => {
+    const update = { userId: id, update_id: seq, requirePrivacy: true, action: "group:" + group,
+      ...(seq < 0 ? { source: "miniapp", onboarding: true } : { acknowledged: true, preview: true, messageId: 22 }) };
+    await enqueuePersonalUpdate(store, update, +now);
+    return store.first("SELECT * FROM inbox WHERE update_id=?", seq);
+  };
+  const run = row => processPersonalInbox(store, row, now, { miniAppUrl: url });
+  const costs = [];
+  let clock = +now;
+  for (const [id, first, last, expected] of [[11, 101, -11, "8СА"], [12, -12, 102, "9СА"], [13, -13, -33, "9СА"],
+    [14, 104, -14, "9СА"], [15, -15, -35, "8СА"]]) {
+    await store.run("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) VALUES(?,2,?)", id, +now);
+    await store.run("INSERT INTO users(user_id,screen,language) VALUES(?,'groups:22','en')", id);
+    const a = await put(id, first, "8СА"), b = await put(id, last, expected);
+    assert.deepEqual(await run(b), { earlier: first });
+    await Promise.all([run(a), run(b)]);
+    if ((await store.first("SELECT status FROM inbox WHERE update_id=?", last)).status === "pending") await run(b);
+    const u = await store.user(id);
+    assert.deepEqual([u.group_id, u.epoch, u.language], [expected, expected === "8СА" ? 2 : 3, "en"]);
+    const sent = [], pins = [];
+    const client = { async call(method, body) {
+      if (method === "sendMessage") { sent.push(body.text); return { message_id: 50 + sent.length }; }
+      if (method === "pinChatMessage") pins.push(body.message_id);
+      return true;
+    } };
+    for (let i = 1; i <= 12; i++) await deliverUser(store, client, id, { now: new Date(clock += 5000) });
+    assert.equal(sent.filter(text => text.includes("МАТЕМАТИКА")).length, 2);
+    assert.equal(pins.length, 1);
+    assert.equal((await store.user(id)).pin_message_id, pins[0]);
+    assert.deepEqual((await store.all("SELECT group_id FROM cards WHERE user_id=?", id)).map(r => r.group_id), [expected, expected]);
+  }
+  for (const [id, seq] of [[21, 201], [22, -202]]) {
+    await store.run("INSERT INTO privacy_accounts(user_id,consent_version,last_active_at) VALUES(?,2,?)", id, +now);
+    await store.run("INSERT INTO users(user_id,screen) VALUES(?,'groups:22')", id);
+    const changes = () => sqlite.prepare("SELECT total_changes() n").get().n;
+    const before = changes();
+    await run(await put(id, seq, "8СА"));
+    costs.push(changes() - before);
+    const jobs = (await store.all("SELECT payload FROM jobs WHERE user_id=? AND kind='reply' AND status='pending'", id)).map(j => JSON.parse(j.payload));
+    assert.ok(jobs.some(j => j.editId === 22 && j.text.includes("Сейчас пришлю")));
+    assert.ok(jobs.some(j => j.after && j.text.includes("Привет")));
+  }
+  assert.ok(costs[1] <= costs[0] + 1);
+  console.log("First selection SQLite changes, chat/app:", costs);
+});
+
+test("picker pages keep both arrows blue and work without a Mini App URL", () => {
+  const groups = Array.from({ length: 22 }, (_, i) => ({ id: i + "ТС", displayName: i + "ТС" }));
+  const user = { language: "ru" };
+  const page = buttons(groupsKeyboard(groups, user, 1, true, url));
+  for (const action of ["groups:0", "groups:2"]) {
+    const arrow = page.find(b => b.callback_data === "personal:" + action);
+    assert.ok(arrow.icon_custom_emoji_id);
+    assert.equal(arrow.style, "primary");
+  }
+  const fallback = buttons(groupsKeyboard(groups, user, 1, true));
+  assert.ok(fallback.some(b => b.callback_data === "personal:group:10ТС"));
+  assert.ok(fallback.some(b => b.callback_data === "personal:menu"));
+  assert.ok(!fallback.some(b => b.web_app));
+});
+
+test("a newly sent picker is replaced by its own receipt after a Mini App selection", async t => {
+  const { store } = await setup(t);
+  const calls = [];
+  const client = { async call(method, body) {
+    calls.push({ method, body });
+    return method === "sendMessage" ? { message_id: 57 } : true;
+  } };
+  const tap = async update => {
+    await enqueuePersonalUpdate(store, { userId: 7, requirePrivacy: true, ...update }, +now);
+    await processPersonalInbox(store, await store.first("SELECT * FROM inbox WHERE update_id=?", update.update_id), now, { miniAppUrl: url });
+  };
+  await tap({ update_id: 91, action: "lang:ru", preview: true });
+  await deliverUser(store, client, 7, { now });
+  assert.equal((await store.user(7)).screen, "groups:57");
+  await tap({ update_id: -92, action: "group:8СА", source: "miniapp", onboarding: true, messageId: 999 });
+  await tap({ update_id: -93, action: "group:8СА", source: "miniapp", onboarding: true });
+  await deliverUser(store, client, 7, { now: new Date(+now + 5000) });
+  assert.equal(calls[1].method, "editMessageText");
+  assert.equal(calls[1].body.message_id, 57);
+  assert.match(calls[1].body.text, /Сейчас пришлю расписание/u);
 });

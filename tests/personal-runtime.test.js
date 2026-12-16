@@ -337,3 +337,19 @@ test("rejection receipts retain only code and classification", async t => {
     assert.deepEqual(JSON.parse(row.result), { code, class: ["not_found","rights","bad_request","other"][i], replaceable: false });
   }
 });
+
+test("no upcoming dates after a published weekend do not imply a missing group", async t => {
+  const { store, close } = await personalFixture();
+  t.after(close);
+  await installSchedules(store, [await sampleSchedule("8ТС", "2026-11-11")]);
+  for (const [id, lang] of [[100, "ru"], [101, "en"]]) {
+    await store.run("INSERT INTO users(user_id,language) VALUES(?,?)", id, lang);
+    await enqueuePersonalUpdate(store, collectPersonalUpdate(callback(id, "group:8ТС", id)), +now);
+    await processPersonalInbox(store, await store.first("SELECT * FROM inbox WHERE update_id=?", id), now);
+    const jobs = await store.all("SELECT kind,payload FROM jobs WHERE user_id=?", id);
+    assert.ok(!jobs.some(j => ["card", "pin"].includes(j.kind)));
+    const replies = jobs.filter(j => j.kind === "reply").map(j => JSON.parse(j.payload).text).join(" ");
+    assert.match(replies, lang === "ru" ? /на ближайшие дни еще не вышло/u : /next timetable isn’t out yet/u);
+    assert.doesNotMatch(replies, /нет в последних|isn’t in the latest/u);
+  }
+});

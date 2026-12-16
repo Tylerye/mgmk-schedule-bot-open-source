@@ -8,7 +8,7 @@ import { hasLessonSummary, lessonDetailsChanges } from "./lesson-summary.js";
 import { discardHomeworkDraft, homeworkOnCard, homeworkScreen, readCardHomework, readHomework } from "./homework.js";
 import { groupSearch } from "./update.js";
 import { PRIVATE_COMMAND_LANGUAGES, privateCommandsVersion } from "../bot-commands.js";
-import { privacyActivityStatement } from "./privacy.js";
+import { privacyActivityStatement, privacyVersion } from "./privacy.js";
 import { themedButton } from "../chat-theme.js";
 import { editInlineScreen, telegramSlotStatement } from "./delivery.js";
 
@@ -37,7 +37,12 @@ export function enqueueStatement(update, now = Date.now()) {
   const activeDraft = awaitingText ? " AND EXISTS(SELECT 1 FROM settings s JOIN users u ON u.user_id=? "
     + "WHERE s.key=? AND json_extract(s.value,'$.draft.group')=u.group_id "
     + "AND json_extract(s.value,?)>? AND json_extract(s.value,'$.draft.text') IS NULL)" : "";
-  return ["INSERT OR IGNORE INTO inbox(update_id,user_id,payload,received_at) SELECT ?,?,?,? "
+  // Telegram IDs and random negative app IDs are separate namespaces. Order
+  // selections by admission, including two inserts in the same millisecond.
+  const choosing = update.action.startsWith("group:");
+  const received = choosing
+    ? "MAX(?,COALESCE((SELECT MAX(received_at)+1 FROM inbox WHERE user_id=? AND status='pending'),0))" : "?";
+  return ["INSERT OR IGNORE INTO inbox(update_id,user_id,payload,received_at) SELECT ?,?,?," + received + " "
     + "WHERE NOT EXISTS(SELECT 1 FROM inbox WHERE update_id=?) "
     + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE status='pending' LIMIT 1 OFFSET 499) "
     + "AND NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=? AND status='pending' LIMIT 1 OFFSET 4) "
@@ -45,7 +50,7 @@ export function enqueueStatement(update, now = Date.now()) {
     + (update.deferPrivacy ? " AND COALESCE((SELECT deleting=0 FROM privacy_accounts WHERE user_id=?),"
       + "EXISTS(SELECT 1 FROM users WHERE user_id=?))"
       : update.requirePrivacy ? " AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0)" : ""),
-  update.update_id, update.userId, JSON.stringify(update), now, update.update_id, update.userId,
+  update.update_id, update.userId, JSON.stringify(update), now, ...(choosing ? [update.userId] : []), update.update_id, update.userId,
   ...(awaitingText ? [update.userId, `homework:${update.userId}`, expiry, now] : []),
   ...(update.deferPrivacy ? [update.userId, update.userId] : update.requirePrivacy ? [update.userId] : [])];
 }
@@ -75,12 +80,12 @@ export async function processPersonalInbox(store, row, now = new Date(), {
   const homeworkRead = /^(?:settings|hw(?::.*)?)$/u.test(update.action) || isScheduleTap(update);
   const prefetch = inline ? [screenStateStatement(row.user_id, update.messageId, cacheScreen),
     ...(homeworkRead ? [["SELECT value FROM settings WHERE key=?", "homework:" + row.user_id]] : []),
-    ...(/^groups:/u.test(update.action) ? [["SELECT payload FROM catalog"]] : [])] : [];
+    ...(/^groups:/u.test(update.action) ? [["SELECT payload FROM catalog WHERE id>=''"]] : [])] : [];
   const slotAt = Date.now();
   let earlier = null, delivery = false, acquired;
   try {
   acquired = await store.lock(row.user_id, now.getTime(), async (_token, work, complete) => {
-    const first = work ? work.first : await store.first("SELECT update_id FROM inbox WHERE user_id=? AND status='pending' AND update_id<=? ORDER BY update_id LIMIT 1",row.user_id,row.update_id);
+    const first = work ? work.first : await store.first("SELECT update_id FROM inbox WHERE user_id=? AND status='pending' ORDER BY received_at,update_id LIMIT 1",row.user_id);
     if (!first) return;
     if (first.update_id !== row.update_id) { earlier = first.update_id; return; }
     const readUser = () => store.user(row.user_id, { commandKeys, privacy });
@@ -103,7 +108,15 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     }
     const reject = (status = "rejected") => finish([], status);
     const teacherLanguage = app && update.teacherLanguage === true && privacy && /^lang:(ru|en)$/u.test(update.action);
-    if (app && (user?.blocked || (!user?.group_id && !teacherLanguage))) { await reject(); return; }
+    const joining = app && update.action.startsWith("group:") && privacy && miniAppUrl
+      && record?.privacy_version === privacyVersion && (!user?.group_id || update.onboarding === true);
+    if (app && (user?.blocked || (!user?.group_id && !teacherLanguage && !joining))) { await reject(); return; }
+    if (!user?.group_id && privacy && record?.privacy_version !== privacyVersion
+      && /^(group:|start:)/u.test(update.action)) { await reject(); return; }
+    const welcomeReply = joining && update.action.slice(6) !== user?.group_id;
+    const findGroup = action => store.first("SELECT id FROM catalog WHERE id=?", action.slice(6));
+    const firstGroup = joining && !user ? await findGroup(update.action) : null;
+    if (joining && !user && !firstGroup) { await reject(); return; }
     if (!user) {
       await store.run("INSERT OR IGNORE INTO users(user_id) VALUES(?)", row.user_id);
       user = await readUser();
@@ -140,12 +153,23 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       Number.parseInt(a.id, 10) - Number.parseInt(b.id, 10) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const jobs = [], replies = [];
     const commandJobs = [];
-    const preview = !app && update.preview === true;
+    const preview = joining || (!app && update.preview === true);
+    const onboarding = !user.group_id && preview && miniAppUrl;
+    // The target comes only from the last successful chat picker, never from the browser.
+    if (welcomeReply) {
+      update.messageId = Number(/^groups:(\d+)$/u.exec(user.screen)?.[1]) || null;
+      if (user.group_id) {
+        const previous = await store.first("SELECT json_extract(payload,'$.editId') AS target FROM jobs "
+          + "WHERE id=? AND status='pending' AND json_extract(payload,'$.welcome')=1", user.user_id + ":reply:screen");
+        update.messageId = previous?.target ?? null;
+      }
+    }
     const mainMenu = (hideSupport = false) => menu(user, widgetEnabled, brandedMenu, miniAppUrl, hideSupport);
     const groupPicker = (items, page = 0) => groupsKeyboard(items, user, page, brandedMenu, preview ? miniAppUrl : null);
     // `after` replies wait for the timetable cards and the first pin.
     const reply = (text, keyboard = mainMenu(), editId = update.messageId ?? null, after = false) => {
-      if (!app) replies.push({ text, keyboard, editId, ...(after && { after: true }) });
+      if (!app || welcomeReply) replies.push({ text, keyboard, editId, ...(after && { after: true }),
+        ...(editId && action.startsWith("group:") && user.group_id && { welcome: true }) });
     };
     const titled = (icon, text) => screenText(icon, text, brandedMenu);
     const settings = async () => {
@@ -153,7 +177,14 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu, state?.afterLesson));
     };
     const menuText = () => titled("menu", t(user).menu);
-    const groupText = () => titled("group", t(user).choose);
+    const groupText = () => titled("group", onboarding ? (user.language === "en"
+      ? "<b>Choose your role in the app</b>\n\nYou can also pick a group below or type its name here"
+      : "<b>Открой приложение и выбери, кто ты</b>\n\nМожно выбрать группу здесь или написать ее название в чат")
+      : t(user).choose);
+    const showGroups = (items, page) => {
+      reply(groupText(), groupPicker(items, page));
+      if (onboarding && !app) replies.at(-1).picker = true;
+    };
     const missingText = () => titled("view", t(user).missing);
     let initialCards = [];
     let homework;
@@ -196,8 +227,9 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     const supersedeNavigation = ["UPDATE jobs SET status='superseded',completed_at=COALESCE(completed_at,?),"
       + "payload=CASE WHEN json_extract(payload,'$.homework')=1 THEN '{}' ELSE payload END "
       + "WHERE user_id=? AND status='pending' AND kind IN ('reply','callback')", now.getTime(), user.user_id];
-    if (!app && !action.startsWith("hw:showmedia:")) jobs.push(supersedeNavigation);
-    if (action === "start" || (action === "app" && !miniAppUrl)) action = user.group_id ? "menu" : user.screen === "groups" ? "groups:0" : "language";
+    if ((!app || welcomeReply) && !action.startsWith("hw:showmedia:")) jobs.push(supersedeNavigation);
+    if (action === "start" || (action === "app" && !miniAppUrl)) action = user.group_id ? "menu" : /^groups(?::\d+)?$/u.test(user.screen) ? "groups:0" : "language";
+    if (onboarding && action === "menu") action = "groups:0";
     if ((action === "menu" || update.action === "start") && user.has_homework) jobs.push(discardHomeworkDraft(user.user_id));
     if (app && (action === "remind:on" || action === "remind:off")) {
       const state = await readHomework(store, user.user_id);
@@ -237,19 +269,22 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       user.language = action.split(":")[1];
       if (user.language !== original.language) user.epoch++;
       user.screen = user.group_id ? "menu" : "groups";
-      if (!app) reply(user.group_id ? menuText() : groupText(), user.group_id ? mainMenu() : groupPicker(await groups()));
+      if (!app) {
+        if (user.group_id) reply(menuText());
+        else showGroups(await groups());
+      }
       if (user.group_id) initialCards = await initial(user.group_id);
       repeatedSelection = user.language === original.language;
     } else if (action.startsWith("groups:") || action.startsWith("search:")) {
       // A typed group search alone is not an explicit language choice.
-      if (user.group_id || user.screen === "groups") user.screen = "groups";
+      if (user.group_id || /^groups(?::\d+)?$/u.test(user.screen)) user.screen = "groups";
       const catalog = await groups();
       const matches = action.startsWith("search:") ? findGroups(catalog, action.slice(7)) : catalog;
-      reply(groupText(), groupPicker(matches, action.startsWith("groups:") ? Number(action.split(":")[1]) : 0));
+      showGroups(matches, action.startsWith("groups:") ? Number(action.split(":")[1]) : 0);
     } else if (action.startsWith("group:")) {
-      const group = await store.first("SELECT id FROM catalog WHERE id=?", action.slice(6));
+      const group = firstGroup ?? await findGroup(action);
       if (app && !group) { await reject(); return; }
-      if (!group) reply(groupText(), groupPicker(await groups()));
+      if (!group) showGroups(await groups());
       else {
         if (user.group_id !== group.id) {
           user.group_id = group.id;
@@ -273,14 +308,19 @@ export async function processPersonalInbox(store, row, now = new Date(), {
           reply(titled("group", user.language === "en" ? "<b>Group " + label + "</b>\n\nSending your timetable"
             : "<b>Группа " + label + "</b>\n\nСейчас пришлю расписание"), { inline_keyboard: [] });
         }
-        reply(menuText(), mainMenu(previewWelcome), fresh ? null : undefined, fresh);
+        if (initialCards.length) reply(menuText(), mainMenu(previewWelcome), fresh ? null : undefined, fresh);
         if (!user.support_seen) {
           if (!previewWelcome) reply(titled("support", t(user).supportText), supportKeyboard(user, brandedMenu), fresh ? null : undefined, fresh);
           user.support_seen = 1;
         }
         if (!initialCards.length) {
           const label = escapeHtml(displayGroup(group.id));
-          const text = user.language === "en"
+          const latest = await store.first("SELECT s.group_id FROM active_versions a LEFT JOIN snapshots s "
+            + "ON s.dataset_id=a.dataset_id AND s.group_id=? WHERE a.date>='' ORDER BY a.date DESC LIMIT 1", group.id);
+          const text = !latest || latest.group_id ? (user.language === "en"
+            ? "<b>The next timetable isn’t out yet</b>\n\nI’ll send the card here as soon as it’s published"
+            : "<b>Расписание на ближайшие дни еще не вышло</b>\n\nКогда оно появится, карточка придет сюда автоматически")
+            : user.language === "en"
             ? "<b>Group " + label + " isn’t in the latest timetables</b>\n\nI’ll send the card here when your group appears"
             : "<b>Группы " + label + " нет в последних расписаниях</b>\n\nКак только группа появится в расписании, сюда придет карточка";
           reply(titled("view", text), mainMenu(previewWelcome));
@@ -347,14 +387,14 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         jobs.push(job(user, "card", date, { priority: 0, payload: { manual: true, history: true } }));
       }
     } else if (action === "week" || action.startsWith("week:")) {
-      if (!user.group_id) reply(groupText(), groupPicker(await groups()));
+      if (!user.group_id) showGroups(await groups());
       else {
         const range = weekRange(now);
         const week = await store.weekSchedules(user.group_id, range.start, range.end);
         replies.push({ ...weekPage(week, user, range, brandedMenu, action.split(":")[1]), editId: update.messageId ?? null });
       }
     } else if (["today", "tomorrow", "next", "schedule"].includes(action) || action.startsWith("preview:") || action.startsWith("widget-text:")) {
-      if (!user.group_id) reply(groupText(), groupPicker(await groups()));
+      if (!user.group_id) showGroups(await groups());
       else {
         const fromWidget = action.startsWith("widget-text:");
         if (fromWidget) action = `preview:${action.slice("widget-text:".length)}:full`;
@@ -405,7 +445,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       }
     } else reply(menuText());
     // Returning from a block re-enables delivery, but pause remains a choice.
-    if (app) { user.screen = original.screen; user.support_seen = original.support_seen; }
+    if (app && !welcomeReply) { user.screen = original.screen; user.support_seen = original.support_seen; }
     else user.blocked = 0;
     if (syncMenu) {
       const markers = JSON.parse(user.command_markers);
@@ -451,6 +491,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         jobs.push(job(user, "card", s.date, { priority: 0, payload: starting ? { manual: true, verifyMessageId } : { manual: true } }));
       }
     }
+    const picker = replies.find(item => item.picker);
+    if (picker?.editId) user.screen = "groups:" + picker.editId;
     const keys = ["language", "group_id", "epoch", "screen", "sound", "changes", "pin", "paused", "blocked", "support_seen", "pin_message_id", "pin_date", "next_due"];
     const changed = keys.filter(key => user[key] !== original[key]);
     // Only skip a proven standalone screen, using its durable successful receipt.
@@ -504,7 +546,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     await finish([...(changed.length ? [[`UPDATE users SET ${changed.map(k => `${k}=?`).join(",")} WHERE user_id=?`, ...changed.map(k => user[k]), user.user_id]] : []),
       ...jobs, ...commandJobs, ...receipts]);
   }, { onInbox: inline && onInbox ? id => { if (id !== row.update_id) onInbox(id); } : undefined,
-    inboxWork: { updateId: row.update_id, commandKeys, privacy, prefetch,
+    inboxWork: { commandKeys, privacy, prefetch,
       slot: inline && update.messageId ? guard => telegramSlotStatement(slotAt, guard) : undefined },
     admit: navigation == null ? undefined : ["NOT " + earlierScreenReply("?", "?", "?", "?", "?"),
     row.user_id, now.getTime() - screenHandoffMs, now.getTime(), row.update_id, update.messageId] });

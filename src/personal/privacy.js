@@ -14,7 +14,7 @@ export function privacyActivityStatement(id, lastActive, now) {
 }
 
 export const privacyAccountStatement = id => ["SELECT * FROM privacy_accounts WHERE user_id=?", id];
-export async function accountPrivacy(store, id, { now, channel, entry = false, accept, legacy = false }) {
+export async function accountPrivacy(store, id, { now, channel, entry = false, accept, legacy = false, onboarding = false }) {
   const row = await store.first(...privacyAccountStatement(id));
   if (row?.deleting) return { allowed: false, deleting: true };
   if (accept === privacyVersion) {
@@ -26,6 +26,7 @@ export async function accountPrivacy(store, id, { now, channel, entry = false, a
     const current = await store.first("SELECT consent_version,deleting FROM privacy_accounts WHERE user_id=?", id);
     return { allowed: current?.consent_version === privacyVersion && !current.deleting };
   }
+  if (onboarding && row?.consent_version !== privacyVersion) return { allowed: false, prompt: entry };
   if (!row && !legacy) return { allowed: false, prompt: entry };
   const activity = privacyActivityStatement(id, row?.last_active_at, now);
   if (activity) await store.run(...activity);

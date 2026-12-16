@@ -21,7 +21,7 @@ const decodeCard = row => row && { ...row, parts: JSON.parse(row.parts), schedul
 const decodeUser = row => row && { ...row, auto_pin: row.auto_pin === null ? true : JSON.parse(row.auto_pin) };
 const selectUser = (id, commandKeys = [], privacy = false) => ["SELECT u.*, p.value AS auto_pin, EXISTS(SELECT 1 FROM settings WHERE key=?) AS has_homework"
   + (commandKeys.length ? ",(SELECT json_group_object(key,json(value)) FROM settings WHERE key IN (?,?,?)) AS command_markers " : " ")
-  + (privacy ? ",a.user_id AS privacy_id,a.deleting AS privacy_deleting,a.last_active_at AS privacy_active "
+  + (privacy ? ",a.user_id AS privacy_id,a.consent_version AS privacy_version,a.deleting AS privacy_deleting,a.last_active_at AS privacy_active "
     + "FROM (SELECT ? AS id) request LEFT JOIN users u ON u.user_id=request.id LEFT JOIN privacy_accounts a ON a.user_id=request.id "
     : "FROM users u ")
   + "LEFT JOIN settings p ON p.key=?" + (privacy ? "" : " WHERE u.user_id=?"),
@@ -30,8 +30,9 @@ const ownsLock = ' AND EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)';
 const ownsProfile = " AND EXISTS(SELECT 1 FROM users WHERE user_id=? AND lease_token=?)";
 const readyJob = " FROM jobs WHERE user_id=? AND status='pending' AND due<=?";
 const deliveryFilter = mode => mode === "normal" ? commandsWhenIdle("jobs") : manualJobsOnly(mode);
-const noWaitingInbox = user => `NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=${user} AND status='pending' AND update_id>0 `
-  + "AND (json_extract(payload,'$.acknowledged')=1 OR json_type(payload,'$.callbackId')='text'))";
+const noWaitingInbox = user => `NOT EXISTS(SELECT 1 FROM inbox WHERE user_id=${user} AND status='pending' `
+  + "AND ((update_id>0 AND (json_extract(payload,'$.acknowledged')=1 OR json_type(payload,'$.callbackId')='text')) "
+  + "OR (update_id<0 AND json_extract(payload,'$.action') GLOB 'group:*')))";
 // A queued screen or callback can be the fallback of an earlier tap.
 export const deliveryInboxPriority = alias => ` AND (${alias}.kind IN ('reply','callback','rating-response') OR ${noWaitingInbox(alias + ".user_id")})`;
 const inboxBeforeTail = deliveryInboxPriority("jobs");
@@ -136,7 +137,7 @@ export class PersonalStore {
   async pendingJob(id, due, mode) {
     return this.first(...selectJob(id, due, mode));
   }
-  async groups() { return (await this.all("SELECT payload FROM catalog")).map(r => JSON.parse(r.payload)); }
+  async groups() { return (await this.all("SELECT payload FROM catalog WHERE id>=''")).map(r => JSON.parse(r.payload)); }
   async schedules(group) {
     return (await this.all("SELECT s.payload FROM snapshots s JOIN active_versions a ON a.dataset_id=s.dataset_id WHERE s.group_id=? ORDER BY a.date", group)).map(r => JSON.parse(r.payload));
   }
@@ -255,11 +256,11 @@ export class PersonalStore {
     const claimBatch = async statements => (await this.batch([...recover, claim, ...statements])).slice(recover.length);
     let row, work;
     if (inboxWork) {
-      const { updateId, commandKeys, privacy, prefetch = [], slot } = inboxWork;
+      const { commandKeys, privacy, prefetch = [], slot } = inboxWork;
       const [sql, ...args] = selectUser(id, commandKeys, privacy);
       const [locked, first, user, ...rest] = await claimBatch([
-        ["SELECT update_id FROM inbox WHERE user_id=? AND status='pending' AND update_id<=?" + ownsLock
-          + " ORDER BY update_id LIMIT 1", id, updateId, id, token],
+        ["SELECT update_id FROM inbox WHERE user_id=? AND status='pending'" + ownsLock
+          + " ORDER BY received_at,update_id LIMIT 1", id, id, token],
         [sql + (privacy ? " WHERE 1" : "") + ownsLock, ...args, id, token], ...prefetch, ...(slot ? [slot(["EXISTS(SELECT 1 FROM locks WHERE user_id=? AND token=?)", id, token])] : [])]);
       row = locked.results[0];
       // The slot claim is last; it is wasted only when the lease is busy or the screen is unchanged.
@@ -285,11 +286,11 @@ export class PersonalStore {
       if (editAt != null) args.unshift(editAt);
       return [sql.replace("UPDATE users SET ", "UPDATE users SET " + fields)
         + " AND lease_token=? RETURNING user_id" + (onInbox
-          ? ",(SELECT update_id FROM inbox WHERE user_id=? AND status='pending' ORDER BY update_id LIMIT 1) AS pending" : ""),
+          ? ",(SELECT update_id FROM inbox WHERE user_id=? AND status='pending' ORDER BY received_at,update_id LIMIT 1) AS pending" : ""),
         ...args, token, ...(onInbox ? [id] : [])];
     };
     const unlock = () => profile ? releaseProfile() : ["UPDATE locks SET expires_at=0" + (onInbox ? ",token=?" : "") + " WHERE user_id=? AND token=?"
-      + (onInbox ? " RETURNING (SELECT update_id FROM inbox WHERE user_id=? AND status='pending' ORDER BY update_id LIMIT 1) AS pending" : ""),
+      + (onInbox ? " RETURNING (SELECT update_id FROM inbox WHERE user_id=? AND status='pending' ORDER BY received_at,update_id LIMIT 1) AS pending" : ""),
     ...(onInbox ? [token.slice("delivery:".length)] : []), id, token, ...(onInbox ? [id] : [])];
     const wakeInbox = result => {
       const pending = result?.results?.[0]?.pending;

@@ -426,10 +426,11 @@ export default {
           return json({ ...result, deleted: result.deleted || Boolean(result.missing) }, result.deleted || result.missing ? 200 : 202);
         }
         // The account read is reused by accountPrivacy: one D1 round trip.
-        await store.prefetch([privacyAccountStatement(userId)].concat([["SELECT language,sound FROM users WHERE user_id=?", userId]]));
-        const user = await store.first("SELECT language,sound FROM users WHERE user_id=?", userId);
+        await store.prefetch([privacyAccountStatement(userId)].concat([["SELECT language,sound,group_id FROM users WHERE user_id=?", userId]]));
+        const user = await store.first("SELECT language,sound,group_id FROM users WHERE user_id=?", userId);
         const lang = user?.language ?? (requestedLang === "en" ? "en" : "ru");
-        const result = await accountPrivacy(store, userId, { now: now.getTime(), channel, entry, accept, legacy: legacy || Boolean(user) });
+        const result = await accountPrivacy(store, userId, { now: now.getTime(), channel, entry, accept, legacy: legacy || Boolean(user),
+          onboarding: entry && !user?.group_id && Boolean(miniAppMenuUrl(env, userId)) && previewAllowed(env.MINIAPP_PREVIEW, userId, null, env.ADMIN_USER_ID) });
         return json({ ...result, lang, sound: user?.sound !== 0 });
       }
       if (path === "/tick/homework") {
@@ -624,13 +625,15 @@ export default {
         if (input.checkEntry) {
           const user = await store.appEntry(userId, privacyAccountStatement(userId), input.v === 1);
           const consent = await accountPrivacy(store, userId, { now: now.getTime(), channel: "app",
-            entry: input.countOpen === true, legacy: Boolean(user) });
+            entry: input.countOpen === true, legacy: Boolean(user),
+            onboarding: input.onboarding && !user?.group_id && Boolean(miniAppMenuUrl(env, userId)) });
           if (consent.prompt || !consent.allowed) return json({ ok: true, status: consent.deleting ? "deleting" : "consent",
             lang: user?.language ?? (input.lang === "en" ? "en" : "ru"), version: privacyVersion, existing: consent.allowed });
         }
         if (input.previewUsername) await rememberPreview(store, env, userId, input.previewUsername);
         return new Response(await miniAppView(store, userId, now, input.v === 1,
-          input.countOpen === true && String(userId) !== String(env.ADMIN_USER_ID), reminderAllowed(env, userId)),
+          input.countOpen === true && String(userId) !== String(env.ADMIN_USER_ID), reminderAllowed(env, userId),
+          input.onboarding === true && Boolean(miniAppMenuUrl(env, userId))),
           { headers: { "x-app-entry": input.checkEntry ? "1" : "0", "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
       }
       const update = path === "/inbox" ? await readJson(request, 8192) : null;
@@ -766,7 +769,11 @@ export default {
           const status = () => store.first("SELECT update_id,user_id,payload,status FROM inbox WHERE update_id=? AND user_id=?", update.update_id, update.userId);
           let row = await status();
           if (row?.status === "pending") {
-            const result = await processInboxRow(store, env, row, now);
+            let result = await processInboxRow(store, env, row, now);
+            if (result.earlier != null && update.action.startsWith("group:")) {
+              const earlier = await internal(env, `/inbox/${result.earlier}`);
+              if (!earlier.busy && !earlier.stopped) result = await processInboxRow(store, env, row, now);
+            }
             if (result.delivery) context.waitUntil(deliverInteractive(env, update.userId).catch(() => {}));
             row = await status();
           }
@@ -869,6 +876,9 @@ export default {
           const row = await fresh("update_id,user_id", busy);
           if (!row) { empty = true; break; }
           result = await internal(env, `/inbox/${row.update_id}`);
+          // The global pump finds an arbitrary ID. A mixed chat/app queue
+          // can have an earlier admission with a numerically larger ID.
+          if (result.earlier != null) result = await internal(env, `/inbox/${result.earlier}`);
           if (!result?.busy) break;
           busy.push(row.user_id); found.push(row.user_id); result = null;
         }

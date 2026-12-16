@@ -123,6 +123,7 @@ img,nav { user-select:none; -webkit-user-select:none; -webkit-touch-callout:none
 .card-note { padding:0 0 var(--s3); margin-top:calc(-1 * var(--s1)); color:var(--hint); font-size:13px }
 .banner,#status { padding:var(--s3) var(--s4); background:var(--tint); border-radius:var(--r-m); white-space:pre-line; font-size:14px }
 .banner .link { display:block; margin-top:var(--s1) }
+[data-policy="1"] #status { display:none }
 #status { z-index:2; margin:var(--s1) var(--s4) 0 }
 #status .retry-update { color:var(--link); margin-inline-start:var(--s2); min-height:36px; font-weight:650 }
 .retry-panel { display:grid; justify-items:center; gap:var(--s3); margin:auto; padding:var(--s5); max-width:380px; height:100%; overflow:auto; align-content:safe center; text-align:center }
@@ -766,6 +767,22 @@ button:focus:not(:focus-visible) { outline:none }
 .role-icon .icon { width:26px; height:26px }
 .role-card.main { box-shadow:inset 0 0 0 2px var(--accent),var(--shadow) }
 .role-card.main .role-icon { background:var(--amber); color:var(--on-accent) }
+.enroll { display:flex; flex-direction:column; gap:var(--s3); height:calc(82vh - var(--top) - var(--bottom)); min-height:180px }
+.enroll-list { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-width:none; padding:2px }
+.enroll .section-title { color:var(--ink); font-size:16px; text-transform:none; letter-spacing:-.01em }
+.enroll .section-title:first-child { margin-top:0 }
+.enroll .primary { width:100%; min-height:50px }
+.enroll .primary:disabled { background:var(--fill); color:var(--hint); opacity:1 }
+.enroll-note { font-size:14px; color:var(--hint); text-align:center }
+.screen.welcome.roles { padding-top:max(calc(var(--top) + 16px),10vh); gap:16px }
+.roles .role-card { margin-top:0; padding:20px 12px; gap:10px }
+.roles .role-card span:not(.role-icon) { min-width:0; gap:5px }
+.roles .role-card b { font-size:17px }
+.roles .role-card small { line-height:1.35 }
+.roles .role-icon { width:44px; height:44px; color:var(--link) }
+.roles .role-card.main { background:linear-gradient(110deg,var(--tint),transparent),var(--surface) }
+.roles .welcome-lead { max-width:265px; font-size:15px; line-height:1.4 }
+@media (max-height:560px) { .roles > .owl { display:none } }
 .welcome-card { display:flex; align-items:center; gap:var(--s3); padding:14px 16px; border-radius:18px; background:var(--surface); text-align:left }
 .welcome-card .icon { width:26px; height:26px; color:var(--accent); flex:none }
 .welcome-card div { display:grid; gap:2px }

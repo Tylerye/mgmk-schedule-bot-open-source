@@ -1,7 +1,7 @@
 import { state, words, webApp, fold, person, roomName, today } from "../model.js";
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented } from "../ui.js";
 import { back, closeSheet, invalidateRoot, push, Sheet } from "../nav.js";
-import { act, api } from "../app.js";
+import { acceptBootstrap, act, api, requestId } from "../app.js";
 import { DayPager } from "./day.js";
 import { specialtyCode, specialtyLabel } from "../specialties.js";
 
@@ -309,6 +309,65 @@ export function find(parent) {
   }
   parent.append(LargeTitle(words().find),input,filters,results); void fill();
 }
+// The signed bootstrap includes the enrollment catalog even when browsing
+// the timetable directory is unavailable. Searching here stays on the device.
+export function chooseFirstGroup(groups) {
+  const w = words(), en = state.lang === "en";
+  const key = text => fold(text).replace(/[\s._-]/gu, "").replace(/c/gu, "с").replace(/a/gu, "а").replace(/^8сба$/u, "8са");
+  Sheet(w.choose, parent => {
+    const form = make("div", null, "enroll"), list = make("div", null, "enroll-list");
+    const hint = en ? "Your timetable will also appear in the bot chat" : "Расписание придет и в чат с ботом";
+    const note = make("p", hint, "enroll-note");
+    note.setAttribute("role", "status");
+    let selected, query = "", id;
+    const search = searchBox("", value => {
+      query = key(value);
+      if (selected && !matches(selected)) selected = null;
+      list.scrollTop = 0;
+      paint();
+    });
+    const field = search.querySelector("input");
+    field.placeholder = en ? "Group name or number" : "Название или номер группы";
+    const matches = item => key(item.label).includes(query) || key(item.id).includes(query);
+    const save = button(null, "primary", async () => {
+      if (!selected || state.pending) return;
+      state.pending = { action: true };
+      field.disabled = true;
+      paint();
+      try {
+        const result = await api("action", { action: "group:" + selected.id, onboarding: true, requestId: id });
+        if (result.status !== "ready") throw new Error("group");
+        state.pending = null;
+        await closeSheet(true);
+        acceptBootstrap(result);
+      } catch (error) {
+        state.pending = null;
+        field.disabled = false;
+        note.textContent = error?.status === 429 ? w.busy : error?.status === 409 ? w.retry : w.failed;
+        paint();
+      }
+    });
+    function paint() {
+      const shown = groups.filter(matches);
+      const choose = item => {
+        if (state.pending) return;
+        field.blur();
+        if (selected !== item) id = requestId();
+        note.textContent = hint;
+        selected = item;
+        paint();
+      };
+      list.replaceChildren(shown.length ? GroupGrid(shown, choose, { selected: selected?.id, compact: true }) : EmptyState(w.nothingFound));
+      save.disabled = !selected || Boolean(state.pending);
+      save.textContent = state.pending ? (en ? "Saving…" : "Сохраняем…")
+        : selected ? (en ? "Choose " : "Выбрать ") + selected.label : w.choose;
+    }
+    form.append(search, list, note, save);
+    parent.append(form);
+    paint();
+  });
+}
+
 export function groupPicker() {
   let q = "";
   Sheet(words().choose,parent => {

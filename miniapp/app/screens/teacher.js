@@ -4,6 +4,7 @@ import { dateLabel, haptic, nowTime, state, today, webApp, words } from "../mode
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, make, SectionHeader, showToast } from "../ui.js";
 import { closeSheet, dirty, redraw, Sheet } from "../nav.js";
 import { acceptBootstrap, api, say } from "../app.js";
+import { chooseFirstGroup } from "./find.js";
 import { DayPager } from "./day.js";
 import { applyScheme, owl, saveTheme } from "../winter.js";
 import { AUTHOR_CONTACT } from "../legal.js";
@@ -60,7 +61,7 @@ function rejection(item, compact = false) {
 
 // A newcomer without a student group: pick the role. A teacher who already
 // sent a request sees its status here.
-export function TeacherWelcome(parent, teacher) {
+export function TeacherWelcome(parent, teacher, groups) {
   parent.classList.add("welcome");
   const close = () => webApp?.close?.();
   if (teacher?.status === "rejected") {
@@ -77,8 +78,9 @@ export function TeacherWelcome(parent, teacher) {
     parent.append(card, button(en() ? "Change the request" : "Изменить заявку", "secondary", openTeacherApply), button(en() ? "Close" : "Закрыть", "link welcome-close", close));
     return;
   }
-  parent.append(owl(112), make("h1", en() ? "Hi! Who are you?" : "Привет! Кто вы?"),
-    make("p", en() ? "MGMK timetable: classes, rooms and changes in one place" : "Расписание МГМК: пары, кабинеты и замены в одном месте", "welcome-lead"));
+  parent.classList.add("roles");
+  parent.append(owl(108), make("h1", en() ? "Who are you?" : "Кто ты?"),
+    make("p", en() ? "Choose how to set up your timetable" : "Настроим твое расписание", "welcome-lead"));
   const role = (title, hint, iconName, action, main) => {
     const el = button(null, "role-card" + (main ? " main" : ""), action);
     const text = make("span");
@@ -87,8 +89,11 @@ export function TeacherWelcome(parent, teacher) {
     el.firstChild.append(icon(iconName));
     return el;
   };
-  parent.append(role(en() ? "I am a teacher" : "Я преподаватель", en() ? "Find yourself in the college timetable" : "Найдите себя в расписании колледжа", "cap", openTeacherApply, true),
-    role(en() ? "I am a student" : "Я студент", en() ? "Choose the group in the bot chat" : "Группа выбирается в чате с ботом", "tab-study", close, false));
+  parent.append(role(en() ? "Student" : "Студент", groups?.length
+    ? (en() ? "Pick your group and see your classes" : "Выбери свою группу")
+    : (en() ? "Choose a group in the bot chat" : "Выбери группу в чате с ботом"),
+    "tab-study", groups?.length ? () => chooseFirstGroup(groups) : close, true),
+    role(en() ? "Teacher" : "Преподаватель", en() ? "Request access to your classes" : "Подай заявку на доступ", "cap", openTeacherApply, false));
 }
 
 export function TeacherEntry() {
