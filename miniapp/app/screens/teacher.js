@@ -325,10 +325,10 @@ export function teacherWeek() {
 }
 const lessonsOf = data => (data?.days ?? []).flatMap(day => day.events.filter(e => e.type === "lesson" && e.groups?.length).map(e => ({ ...e, date: day.date })));
 // Group navigation can show a curator group even when it has no lessons.
-function taughtGroups(data) {
-  const item = teacherOf(), names = [...new Set(lessonsOf(data).flatMap(e => e.groups))].sort((a, b) => collator.compare(a, b));
-  if (item?.curator) { const at = names.indexOf(item.curator); if (at >= 0) names.splice(at, 1); names.unshift(item.curator); }
-  return names;
+function taughtGroups(data, curator, showCurator) {
+  const groups = new Set(lessonsOf(data).flatMap(e => e.groups));
+  if (curator) groups.add(curator);
+  return [...groups].sort((a, b) => (showCurator ? Number(b === curator) - Number(a === curator) : 0) || collator.compare(a, b));
 }
 function TeacherTools() {
   const box = make("div", null, "head-tools");
@@ -521,7 +521,7 @@ function assignError(error) {
   return status ? (en() ? "Could not finish (code " : "Не получилось (код ") + status + ")"
     : (en() ? "No response from the server" : "Нет ответа от сервера");
 }
-// Groups: the groups from the teacher's own classes, the curator group first.
+// Groups from the teacher's own classes, plus the curator's group.
 // A group shows the homework given to it and its own day, as students see it.
 let groupPick = null;
 const groupCursor = {};
@@ -530,8 +530,11 @@ export function teacherGroups(parent) {
   const item = teacherOf();
   if (!item) return;
   const data = teacherWeek();
-  const names = taughtGroups(data);
-  const give = button(null, "pill-button", () => assignSheet({ group: groupPick }));
+  loadHomework();
+  const hasHomework = Boolean(hw.items?.length);
+  const emptyForAll = hw.items?.length === 0 && !hw.failed;
+  const names = taughtGroups(data, item.curator, hasHomework);
+  const give = button(null, "pill-button", () => assignSheet({ group: hasHomework ? groupPick : null }));
   give.append(icon("plus"), make("span", en() ? "Homework" : "ДЗ"));
   parent.append(LargeTitle(en() ? "Groups" : "Группы", names.length ? give : null, en() ? "From your classes" : "По вашим парам"));
   if (!names.length) { parent.append(EmptyState(data ? (en() ? "No groups in this week’s classes" : "На этой неделе групп в парах нет") : words()[loadFailed ? "offline" : "loading"])); return; }
@@ -539,25 +542,28 @@ export function teacherGroups(parent) {
   const row = make("div", null, "group-switch");
   for (const name of names) {
     const chip = Chip(name, name === groupPick, () => { groupPick = name; groupCursor.date = undefined; redraw(); });
-    if (name === item.curator) chip.classList.add("mine");
+    if (hasHomework && name === item.curator) chip.classList.add("mine");
     row.append(chip);
   }
   parent.append(row);
-  if (groupPick === item.curator) {
+  if (hasHomework && groupPick === item.curator) {
     const hours = make("div", null, "curator-hours");
     hours.append(owl(44), make("div"));
     hours.lastChild.append(make("b", en() ? "You are the curator" : "Вы куратор этой группы"),
       make("span", en() ? "Curator hour Mon 14:35–15:20 · information hour Thu 11:00–11:20" : "Кураторский час пн 14:35–15:20 · информационный чт 11:00–11:20"));
     parent.append(hours);
   }
-  loadHomework();
   const given = (hw.items ?? []).filter(i => i.group === groupPick).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
   parent.append(SectionHeader(en() ? "Homework given" : "Выданные задания"));
   if (given.length) parent.append(Card(...given.map(HomeworkCard)));
   else {
     const empty = make("div", null, "given-empty");
-    const add = button(en() ? "Give homework" : "Выдать ДЗ", "link", () => assignSheet({ group: groupPick }));
-    empty.append(make("span", hw.items ? (en() ? "Nothing given to " + groupPick + " yet" : "Группе " + groupPick + " пока ничего не задано") : words().loading), add);
+    const add = button(en() ? "Give homework" : "Выдать ДЗ", "link", () => assignSheet({ group: hasHomework ? groupPick : null }));
+    const message = hw.failed ? words().offline : emptyForAll
+      ? (en() ? "No homework has been given yet" : "Группам пока ничего не задано")
+      : hasHomework ? (en() ? "Nothing given to " + groupPick + " yet" : "Группе " + groupPick + " пока ничего не задано")
+      : words().loading;
+    empty.append(make("span", message), add);
     parent.append(empty);
   }
   const host = make("div", null, "group-day");
