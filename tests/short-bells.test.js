@@ -12,7 +12,7 @@ import { compactSchedule, validSchedule } from "../src/personal/ingest.js";
 import { previewTeacherCard } from "../src/personal/teacher-card.js";
 import { parseAllGroupSchedules } from "../src/personal/parse.js";
 import { buildScheduleWidget } from "../src/personal/widget.js";
-import { nextRenderAt, subjectChanges } from "../src/personal/view.js";
+import { renderPersonal, nextRenderAt, subjectChanges } from "../src/personal/view.js";
 import { plannedDay } from "../src/personal/week.js";
 import { renderInlineSchedule } from "../src/personal/inline.js";
 import { homeworkCalendar, homeworkDates, projectHomework, lessonOver, orderedHomework } from "../src/personal/homework.js";
@@ -31,10 +31,10 @@ for (const date of ["2026-12-24", "2026-12-31", "2027-01-06"]) test("short bells
   const local = time => new Date(date + "T" + time + ":00+03:00");
   const main = applyBellSchedule({ date, lessons: lessons.map(([number]) => ({ number, subject: "Физика" })) }, { bells });
   assert.deepEqual(times(main.timeline), periods);
-  assert.match(formatScheduleMessage(main), /Организационный момент · 08:10–08:15/u);
-  assert.match(formatDaySummary(main), /Начало: в 08:10/u);
+  assert.doesNotMatch(formatScheduleMessage(main), /Организационный момент|08:10/u);
+  assert.match(formatDaySummary(main), /Начало: с 1 урока в 08:15/u);
   assert.match(formatDaySummary(main), /Всего 8 уроков/u);
-  assert.equal(selectNextEvent(main, local("08:10")).pause.type, "assembly");
+  assert.equal(main.timeline[0].start, "08:15");
   assert.equal(selectNextEvent(main, local("08:15")).event.number, 1);
   assert.equal(selectNextEvent(main, local("08:55")).minutes, 5);
   assert.equal(selectNextEvent(main, local("11:15")).minutes, 20);
@@ -50,7 +50,7 @@ for (const date of ["2026-12-24", "2026-12-31", "2027-01-06"]) test("short bells
   assert.equal(parsed.publishable, true);
   const pdf = parsed.schedules[0];
   const now = local("11:20");
-  assert.match(buildScheduleWidget(pdf, { language: "ru" }).caption, /08:10 Организационный момент/u);
+  assert.doesNotMatch(buildScheduleWidget(pdf, { language: "ru" }).caption, /08:10|Организационный момент/u);
   // A chat refresh keeps its existing three-minute window. Times in the
   // actual lesson, live timer and next-event response stay exact.
   assert.equal(nextRenderAt(pdf, now), +local("11:36"));
@@ -58,7 +58,7 @@ for (const date of ["2026-12-24", "2026-12-31", "2027-01-06"]) test("short bells
   for (const schedule of [pdf, plannedDay(plan, date)]) {
     assert.deepEqual(times(schedule.timeline), periods);
     const text = renderInlineSchedule({ ...schedule, displayGroup: "2К" }, { today: date, now }).text;
-    assert.match(text, /Организационный момент/u);
+    assert.doesNotMatch(text, /Организационный момент|08:10/u);
     assert.deepEqual(text.match(/Обед · [\d:–]+/gu), ["Обед · 11:15–11:35", "Обед · 12:15–12:45"]);
     assert.doesNotMatch(text, /Информационный час/u);
   }
@@ -72,7 +72,7 @@ for (const date of ["2026-12-24", "2026-12-31", "2027-01-06"]) test("short bells
       if (data.publishedDates.length && !data.schedules.length) assert.deepEqual(day.events, []);
       else {
         assert.deepEqual(times(day.events), periods);
-        assert.equal(day.events[0].subject, "Организационный момент");
+        assert.equal(day.events[0].type, "lesson");
         assert.equal(day.events.filter(e => e.type === "lunch").length, 2);
       }
     }
@@ -120,6 +120,36 @@ for (const date of ["2026-12-24", "2026-12-31", "2027-01-06"]) test("short bells
     assert.match(result.days[0].notes[0], /9-й урок.*Физика/u);
     if (kind === "teacher") assert.match(previewTeacherCard({ label: id }, result.days,
       { action: "full", date }, now, false).text, /9-й урок/u);
+  }
+});
+
+test("first lesson starts at 08:15 even with an older saved timeline", async () => {
+  for (const date of ["2026-12-23", "2026-12-24", "2026-12-25", "2026-12-30", "2026-12-31",
+    "2027-01-01", "2027-01-05", "2027-01-06", "2027-01-07"]) {
+    const at = time => new Date(date + "T" + time + ":00+03:00");
+    const day = plannedDay({ ...plan, days: { [dayKey(date)]: { hours: [], lessons: lessons.slice(0, 3) } } }, date);
+    assert.equal(day.timeline[0].start, "08:15");
+    const saved = { ...day, canonicalGroup: "8СА", displayGroup: "8Са",
+      timeline: [{ type: "assembly", start: "08:10", end: "08:15" }, ...day.timeline] };
+    for (const [time, minutes] of [["08:09", 6], ["08:10", 5], ["08:12", 3], ["08:14", 1]]) {
+      const next = selectNextEvent(saved, at(time));
+      assert.deepEqual([next.status, next.event.number, next.pause, next.minutes], ["next", 1, undefined, minutes]);
+    }
+    const end = bells.shortDates.includes(date) ? "08:55" : "09:00";
+    for (const time of ["08:15", "08:16"]) {
+      const current = selectNextEvent(saved, at(time));
+      assert.deepEqual([current.status, current.event.number, current.event.end], ["current", 1, end]);
+    }
+    assert.equal(nextRenderAt(saved, at("08:12")), +at("08:15"));
+    const card = time => renderPersonal(saved, { language: "ru" }, { now: at(time) }).parts.join("");
+    assert.match(card("08:12"), /Дальше · 08:15/u);
+    assert.match(card("08:15"), /Сейчас · до 0[89]:/u);
+    assert.doesNotMatch(card("08:12") + formatScheduleMessage(saved), /Организационный момент|08:10/u);
+    const store = { first: async () => ({ group_id: "8СА" }), setting: async (_, fallback) => fallback,
+      weekSchedules: async () => ({ plan: null, publishedDates: [date], schedules: [saved] }) };
+    const screen = JSON.parse(await miniAppView(store, 1, at("08:12"))).week.days.find(d => d.date === date);
+    const group = await directoryView(store, 1, { kind: "group", id: "8СА" }, at("08:12"));
+    for (const d of [screen, group.days[0]]) assert.equal(d.events[0].start, "08:15");
   }
 });
 

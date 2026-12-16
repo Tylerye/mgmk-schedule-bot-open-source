@@ -239,6 +239,8 @@ test("the webhook answers inline queries directly, with no Main D1 and no admiss
 });
 
 test("the inline flag is off by default; a limited or failed answer still explains itself", async t => {
+  // Only the second fixture day is still available to the live-clock webhook.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(tomorrow + "T10:00:00+03:00") });
   const f = await fixture(t);
   const off = mainEnv(f, { INLINE_ENABLED: undefined });
   assert.deepEqual(await webhook(off, inlineUpdate("22мд")), { ok: true, ignored: true });

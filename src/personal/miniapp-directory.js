@@ -13,7 +13,7 @@ const LATIN = { A: "А", B: "В", C: "С", E: "Е", H: "Н", K: "К", M: "М", O
   a: "а", c: "с", e: "е", o: "о", p: "р", x: "х", y: "у", k: "к" };
 const short = (value, limit = 180) => typeof value === "string" ? value.slice(0, limit) : "";
 const clean = value => String(value ?? "").normalize("NFKC").replace(/\s+/gu, " ").trim();
-const plain = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break", assembly: "assembly",
+const plain = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break",
   information_hour: "information_hour", curator_hour: "curator_hour" };
 
 // Case, ё/е and Latin look-alikes never split one person or one room.
@@ -111,8 +111,7 @@ function groupEvents(schedule, lang) {
     if (!type) return [];
     if (type !== "lesson") {
       const subject = type === "information_hour" ? (lang === "en" ? "Information period" : "Информационный час")
-        : type === "curator_hour" ? (lang === "en" ? "Tutor period" : "Кураторский час")
-        : type === "assembly" ? (lang === "en" ? "Morning assembly" : "Организационный момент") : null;
+        : type === "curator_hour" ? (lang === "en" ? "Tutor period" : "Кураторский час") : null;
       return [{ type: subject ? "break" : type, start: event.start, end: event.end, ...(subject && { subject }) }];
     }
     const variants = (event.variants ?? []).slice(0, 12).map(variant => ({

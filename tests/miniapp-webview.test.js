@@ -10,6 +10,15 @@ import { transform } from "esbuild";
 const app = new URL("../miniapp/app/", import.meta.url);
 const bootSource = await readFile(new URL("boot-guard.js", app), "utf8");
 
+test("offline startup removes the old morning interval but keeps the lesson and its break", async () => {
+  const source = await readFile(new URL("app.js", app), "utf8");
+  const restore = runInNewContext(source.slice(source.indexOf("function restoreSchedule"), source.indexOf("async function loadCache")) + "restoreSchedule");
+  const events = [{ type: "break", start: "08:10", end: "08:15" },
+    { type: "lesson", start: "08:15", end: "08:55" }, { type: "break", start: "08:55", end: "09:00" }];
+  const data = restore({ week: { days: [{ events }] }, previousStudyDay: { events } });
+  for (const day of [...data.week.days, data.previousStudyDay]) assert.deepEqual(day.events, events.slice(1));
+});
+
 test("search rate limit is local to the failed block and successful calls remove the warning", async () => {
   const main = await readFile(new URL("app.js", app), "utf8");
   const find = await readFile(new URL("screens/find.js", app), "utf8");

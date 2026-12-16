@@ -1,7 +1,6 @@
 {
   "shortDates": ["2026-12-24", "2026-12-31", "2027-01-06"],
   "shortDay": [
-    { "type": "assembly", "start": "08:10", "end": "08:15" },
     { "type": "lesson", "number": 1, "start": "08:15", "end": "08:55" },
     { "type": "break", "start": "08:55", "end": "09:00" },
     { "type": "lesson", "number": 2, "start": "09:00", "end": "09:40" },

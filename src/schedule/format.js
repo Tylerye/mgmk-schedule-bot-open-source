@@ -60,7 +60,6 @@ function formatEvent(event, completed, branded) {
     const label = `Перемена · ${eventDuration(event)} минут · ${event.start}–${event.end}`;
     block = branded ? `${themeIcon("break", true)} <u><i>${label}</i></u>` : `<u>☕ ${label}</u>`;
   }
-  else if (event.type === "assembly") block = `<u>Организационный момент · ${event.start}–${event.end}</u>`;
   else if (event.type === "large_break") block = `<u>${branded ? themeIcon("large_break", true) : "🌿"} Большая перемена · ${eventDuration(event)} минут · ${event.start}–${event.end}</u>`;
   else if (event.type === "lunch") {
     const lunch = `${branded ? themeIcon("lunch", true) : "🍽"} ОБЕД · ${eventDuration(event)} минут · ${event.start}–${event.end}`;

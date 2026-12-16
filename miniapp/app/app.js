@@ -313,6 +313,15 @@ async function deviceKey() {
 const soon = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(resolve, ms, null))]);
 let cacheKey = !policyOnly && initData && /^\d+$/u.test(viewer) && validAge() ? deviceKey().catch(() => null) : null;
 
+// Older offline snapshots encoded the withdrawn interval as a named break.
+function restoreSchedule(value) {
+  for (const day of [...(value.week?.days ?? []), value.previousStudyDay]) {
+    if (day?.events) day.events = day.events.filter(event => !(event.type === "break"
+      && event.start === "08:10" && event.end === "08:15"));
+  }
+  return value;
+}
+
 async function loadCache() {
   if (!cacheKey) return null;
   try {
@@ -322,7 +331,7 @@ async function loadCache() {
     if (!key || !item || item.payload.length > 120000) return null;
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decode64(item.iv), ...bound() }, key, decode64(item.payload));
     const { at, value } = JSON.parse(new TextDecoder().decode(plain));
-    return value?.status === "ready" && Date.now() - at < cacheDays * 86400000 ? value : null;
+    return value?.status === "ready" && Date.now() - at < cacheDays * 86400000 ? restoreSchedule(value) : null;
   } catch { return null; }
 }
 

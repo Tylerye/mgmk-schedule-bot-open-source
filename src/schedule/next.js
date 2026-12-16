@@ -3,7 +3,7 @@ import { escapeHtml } from "./format.js";
 import { scheduleViewTimeline } from "./view-timeline.js";
 
 const CLASSES = new Set(["lesson", "information_hour", "curator_hour"]);
-const BREAKS = { assembly: "Организационный момент", break: "☕ Перемена", large_break: "🌿 Большая перемена", lunch: "🍽 Обед" };
+const BREAKS = { break: "☕ Перемена", large_break: "🌿 Большая перемена", lunch: "🍽 Обед" };
 const validTime = (value) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value ?? "");
 
 export function selectNextEvent(schedule, now, timezone = "Europe/Minsk") {

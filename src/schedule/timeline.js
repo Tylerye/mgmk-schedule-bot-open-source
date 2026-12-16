@@ -41,7 +41,6 @@ export function buildScheduleTimeline(lessons, dayEvents = []) {
   });
 
   for (const event of dayEvents) {
-    if (event.type === "assembly" && lessons.some(lesson => lesson.number === 1)) coreEvents.push({ ...event });
     if (event.type === "curator_hour" || event.type === "information_hour") coreEvents.push({ ...event });
   }
   coreEvents.sort((left, right) => {

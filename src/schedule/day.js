@@ -3,7 +3,7 @@ import { scheduleViewTimeline } from "./view-timeline.js";
 
 const validTime = (value) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value ?? "");
 const validInterval = (event) => validTime(event.start) && validTime(event.end) && event.start < event.end;
-const extras = { assembly: "организационный момент", information_hour: "информационный час", curator_hour: "кураторский час" };
+const extras = { information_hour: "информационный час", curator_hour: "кураторский час" };
 
 export function formatDaySummary(schedule, { date } = {}) {
   if (!schedule || (date && schedule.date !== date)) return "Расписание на завтра ещё не опубликовано";
