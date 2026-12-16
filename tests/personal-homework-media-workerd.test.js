@@ -181,7 +181,9 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
           && await (await personal.fetch("http://local/test-active")).json() === 0) return;
         await new Promise(resolve => setTimeout(resolve, 45));
       }
-      assert.fail(`${label}: calls ${calls.length}/${count}, pending ${await pending()}`);
+      const inbox = await db.prepare("SELECT count(*) AS n FROM inbox WHERE status='pending'").first("n");
+      const jobs = await db.prepare("SELECT kind,due-? AS delay FROM jobs WHERE status='pending' LIMIT 5").bind(Date.now()).all();
+      assert.fail(`${label}: calls ${calls.length}/${count}, inbox ${inbox}, jobs ${JSON.stringify(jobs.results)}`);
     };
     const request = async body => {
       const response = await main.fetch("http://local/telegram/webhook", { method: "POST",
@@ -237,6 +239,9 @@ test("Main and Personal preserve attachments, account D1 usage and deliver album
       else if (photos) await inputAlbum("p", photos, "photoSet", "Album caption");
       if (photos || isText) await settled(opening + 1, name + " first confirmation");
       if (files) {
+        // Start the second album with the same simulated chat cooldown as
+        // the first. The fixture has no minute Cron to resume deferred jobs.
+        if (photos) await gate();
         await inputAlbum("d", files, "docSet");
         await settled(opening + (photos ? 2 : 1), name + " file confirmation");
       }
