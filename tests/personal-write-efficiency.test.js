@@ -81,6 +81,24 @@ async function fixture(t, { cards=true, branded=false }={}) {
   const calls=[],client={async call(method,body){calls.push({method,body});return method==='sendMessage'?{message_id:1000+calls.length}:true;}};
   return {...f,s,tomorrow,user,calls,client};
 }
+test("a delayed tick reads from the missed midnight plus the old pin receipt, not the archive", async t => {
+  const { store, s } = await fixture(t);
+  for (const date of ["2026-10-01", "2026-10-02", "2026-11-11"]) {
+    await store.run("INSERT INTO cards(user_id,group_id,date,parts) VALUES(100,?,?,?)",
+      s.canonicalGroup, date, JSON.stringify([{ id: 77 }]));
+  }
+  await store.run("UPDATE users SET pin_date='2026-10-01',pin_message_id=77,next_due=? WHERE user_id=100", +local("00:00"));
+  const all = store.all.bind(store);
+  let loaded;
+  store.all = async (sql, ...args) => {
+    const rows = await all(sql, ...args);
+    if (sql.includes("active_payload")) loaded = rows.map(row => row.date);
+    return rows;
+  };
+  await enqueueDue(store, +local("09:00", "2026-11-14"), 100);
+  assert.deepEqual(loaded, ["2026-10-01", "2026-11-11", "2026-11-12", "2026-11-13"]);
+});
+
 async function drain(f, now, mode = "normal") {
   let ms=now.getTime();
   for(let i=0;i<30;i++) {

@@ -292,9 +292,17 @@ async function loadCards(store, user, excludeDate = "", now = new Date()) {
     const cards = rows.map(c => ({ ...c, parts: JSON.parse(c.parts), schedule: JSON.parse(c.schedule_payload) }));
     return { cards, schedules: cards.map(c => c.schedule).filter(Boolean) };
   }
+  // Midnight can still change yesterday's card. A delayed tick must also
+  // catch up from its original deadline. Older pins only need a receipt.
+  const due = !excludeDate && user.next_due != null ? Math.min(+now, user.next_due) : +now;
+  const since = addDays(dateInTimezone(new Date(due), "Europe/Minsk"), -1);
+  const oldPin = user.pin_message_id && user.pin_date && user.pin_date < since && user.pin_date !== excludeDate;
   const rows = await store.all("SELECT c.*,s.payload AS active_payload FROM cards c LEFT JOIN active_versions a ON a.date=c.date "
     + "LEFT JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=c.group_id "
-    + "WHERE c.user_id=? AND c.group_id=? AND c.date<>? ORDER BY c.date", user.user_id, user.group_id, excludeDate);
+    + "WHERE c.user_id=? AND c.group_id=? AND c.date>=? AND c.date<>? "
+    + (oldPin ? "UNION ALL SELECT c.*,NULL FROM cards c WHERE c.user_id=? AND c.group_id=? AND c.date=? " : "")
+    + "ORDER BY c.date", user.user_id, user.group_id, since, excludeDate,
+    ...(oldPin ? [user.user_id, user.group_id, user.pin_date] : []));
   const schedules = [];
   const cards = rows.map(({ active_payload, ...card }) => {
     if (active_payload) schedules.push(JSON.parse(active_payload));
