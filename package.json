@@ -22,7 +22,7 @@
     "pdfjs-dist": "5.4.149"
   },
   "devDependencies": {
-    "wrangler": "4.146.0"
+    "wrangler": "4.173.1"
   },
   "overrides": {
     "sharp": "0.35.5",
