@@ -63,7 +63,7 @@ export async function enqueuePersonalUpdate(store, update, now = Date.now()) {
 }
 
 export async function processPersonalInbox(store, row, now = new Date(), {
-  ownerId, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, syncCommands = false, inlineClient, onInbox, teacherItems,
+  ownerId, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, syncCommands = false, inlineClient, onInbox, teacherItems, reminders = false,
 } = {}) {
   const update = JSON.parse(row.payload);
   const navigation = isScheduleTap(update) ? row.update_id : null;
@@ -174,9 +174,10 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         ...(editId && action.startsWith("group:") && user.group_id && { welcome: true }) });
     };
     const titled = (icon, text) => screenText(icon, text, brandedMenu);
-    const settings = async () => {
-      const state = user.has_homework ? await readHomework(store, user.user_id) : null;
-      reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu, state?.afterLesson));
+    const settings = async afterLesson => {
+      const state = user.has_homework || (reminders && user.group_id) ? await readHomework(store, user.user_id) : null;
+      const remind = reminders && user.group_id ? state?.remind !== false : undefined;
+      reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu, afterLesson ?? state?.afterLesson, remind));
     };
     const menuText = () => titled("menu", t(user).menu);
     const groupText = () => titled("group", onboarding ? (user.language === "en"
@@ -233,9 +234,13 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     if (action === "start" || (action === "app" && !miniAppUrl)) action = user.group_id ? "menu" : /^groups(?::\d+)?$/u.test(user.screen) ? "groups:0" : "language";
     if (onboarding && action === "menu") action = "groups:0";
     if ((action === "menu" || update.action === "start") && user.has_homework) jobs.push(discardHomeworkDraft(user.user_id));
-    if (app && (action === "remind:on" || action === "remind:off")) {
+    if (action === "remind:on" || action === "remind:off") {
+      if (!user.group_id || (!app && !reminders)) { await reject(); return; }
       const state = await readHomework(store, user.user_id);
-      jobs.push(store.settingStatement("homework:" + user.user_id, { ...state, remind: action === "remind:on" }));
+      const remind = action === "remind:on";
+      if ((state.remind !== false) !== remind)
+        jobs.push(store.settingStatement("homework:" + user.user_id, { ...state, remind }));
+      if (!app) reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu, state.afterLesson, remind));
     } else if (action === "hw" || action.startsWith("hw:")) {
       const refreshDates = new Set();
       const view = await homeworkScreen(store, user, update, now, brandedMenu, jobs, homeworkState, refreshDates,
@@ -243,8 +248,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       if (app && view.invalid) { await reject(); return; }
       if (app && view.conflict) { await reject("conflict"); return; }
       if (refreshDates.size) await refreshExistingCards([...refreshDates]);
-      if (action === "hw:after:settings")
-        reply(titled("settings", t(user).settingsText), settingsKeyboard(user, brandedMenu, view.afterLesson));
+      if (action === "hw:after:settings") await settings(view.afterLesson);
       else if (view.mediaItem !== undefined) {
         const jobId = `${user.user_id}:hwmedia:${view.mediaItem}`;
         jobs.push(["INSERT INTO jobs (id,user_id,epoch,kind,date,priority,due,payload,revision) "

@@ -289,6 +289,7 @@ async function processInboxRow(store, env, row, now, context) {
     ownerId: env.ADMIN_USER_ID,
     widgetEnabled: env.PERSONAL_WIDGET_ENABLED === "true",
     miniAppUrl: miniAppMenuUrl(env, row.user_id),
+    reminders: reminderAllowed(env, row.user_id),
     teacherItems: user => readTeacherItems(env, user),
     syncCommands: true,
     brandedMenu: env.PERSONAL_BRANDED_MENU === "true",
@@ -434,11 +435,21 @@ export default {
         return json({ ...result, lang, sound: user?.sound !== 0 });
       }
       if (path === "/tick/homework") {
+        const date = now.toISOString().slice(0, 10);
+        const measure = env.PERSONAL_HOMEWORK_REMINDER_METER_DATE === date && reminderTime(env, now);
+        let reads = 0, writes = 0, failed = 0;
         const ids = await reminderCandidates(store, env, now);
         const retry = [];
         const attempt = async id => {
-          try { return (await internal(env, "/tick/homework/" + id)).retry; }
-          catch { console.warn(JSON.stringify({ event: "personal_homework_recipient_error" })); }
+          try {
+            const result = await internal(env, "/tick/homework/" + id);
+            reads += result.reads ?? 0;
+            writes += result.writes ?? 0;
+            return result.retry;
+          } catch {
+            failed++;
+            console.warn(JSON.stringify({ event: "personal_homework_recipient_error" }));
+          }
         };
         for (const id of ids) {
           if (!reminderTime(env, new Date())) break;
@@ -450,13 +461,25 @@ export default {
           await wait(1500);
           for (const id of retry) await attempt(id);
         }
+        if (measure) {
+          // One aggregate per minute, without recipient identifiers. A later
+          // invocation of the same minute adds its own measured work.
+          const sample = JSON.stringify({ reads: reads + store.read, writes: writes + store.written, failed, passes: 1 });
+          await store.run("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=json_object("
+            + "'reads',json_extract(value,'$.reads')+json_extract(excluded.value,'$.reads'),"
+            + "'writes',json_extract(value,'$.writes')+json_extract(excluded.value,'$.writes'),"
+            + "'failed',json_extract(value,'$.failed')+json_extract(excluded.value,'$.failed'),"
+            + "'passes',json_extract(value,'$.passes')+1)",
+          "homework-window:" + date + ":" + String(now.getUTCMinutes()).padStart(2, "0"), sample);
+        }
         return json({ ok: true });
       }
       if (/^\/tick\/homework\/\d+$/u.test(path)) {
         const id = Number(path.split("/").at(-1));
         const retry = pilotAllowed(id) && await sendReminder(store,
           new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 }), env, id, now, Date.now);
-        return json({ ok: true, retry });
+        return json({ ok: true, retry, ...(env.PERSONAL_HOMEWORK_REMINDER_METER_DATE === now.toISOString().slice(0, 10)
+          && { reads: store.read, writes: store.written }) });
       }
       if (path === "/tick/privacy") {
         const pending = await store.first("SELECT user_id FROM privacy_accounts WHERE deleting=1 ORDER BY user_id LIMIT 1");

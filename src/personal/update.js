@@ -26,7 +26,8 @@ export function collectPersonalUpdate(update, botId) {
     || message?.chat?.type !== "private" || message.chat.id !== from.id) return null;
   const data = callback?.data;
   const callbackFields = () => ({ callbackId: String(callback.id).slice(0, 256), messageId: message.message_id });
-  if (typeof data === "string" && data.startsWith("personal:") && homeworkAction.test(data.slice(9))) {
+  if (typeof data === "string" && data.startsWith("personal:")
+    && (homeworkAction.test(data.slice(9)) || /^personal:remind:(?:on|off)$/u.test(data))) {
     return { update_id: update.update_id, userId: from.id, action: data.slice(9), ...callbackFields() };
   }
   const command = String(message.text ?? "").trim().split(/\s/u)[0].split("@")[0].toLowerCase();

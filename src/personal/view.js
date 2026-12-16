@@ -122,7 +122,7 @@ function homeworkAfterLessonButton(user, branded, mode) {
     { branded, style: styles[selected], icon: "homework" });
 }
 
-export function settingsKeyboard(user, branded, afterLesson) {
+export function settingsKeyboard(user, branded, afterLesson, remind) {
   const w = t(user);
   const toggle = (label, key, enabled) => button(
     label + ": " + (enabled ? "🟢 " + w.on : "🔴 " + w.off),
@@ -133,6 +133,10 @@ export function settingsKeyboard(user, branded, afterLesson) {
     ...["auto_pin", "sound", "changes"].map(key => [toggle(w[key], key, user[key])]),
     [toggle(w.pause, "paused", !user.paused)],
     [homeworkAfterLessonButton(user, branded, afterLesson)],
+    ...(typeof remind === "boolean" ? [[button(
+      (user.language === "en" ? "Homework reminders" : "Напоминать о ДЗ") + " · " + (remind ? w.on : w.off),
+      "remind:" + (remind ? "off" : "on"), { branded, style: remind ? "success" : "danger", icon: "homework" },
+    )]] : []),
     ...backToMenu(user, branded).inline_keyboard,
   ] };
 }

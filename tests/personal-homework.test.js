@@ -512,7 +512,8 @@ test("every personal keyboard callback crosses the Main collector and Personal v
       verify(keyboard);
     }
     [groupsKeyboard(catalog, user, 0, true), groupsKeyboard(catalog, user, 1, true),
-      ...["keep", "done", "delete"].map(mode => settingsKeyboard(user, true, mode))].forEach(verify);
+      ...["keep", "done", "delete"].map(mode => settingsKeyboard(user, true, mode)),
+      settingsKeyboard(user, true, "keep", true), settingsKeyboard(user, true, "keep", false)].forEach(verify);
     const many = Array.from({ length: 8 }, (_, i) => ({ ...item, id: i + 1, text: "x".repeat(900) }));
     for (const [action, items, currentDraft] of [
       ["hw", [], null], ["hw:list:1", many, draft], ["hw:after:list", [item], draft],

@@ -3,11 +3,22 @@ import worker from "../personal/worker.js";
 import assert from "node:assert/strict";
 import { personalFixture } from "./helpers/personal-fixture.js";
 import * as reminders from "../src/personal/homework-reminder.js";
+import { settingsKeyboard } from "../src/personal/view.js";
 
 const now = new Date("2026-12-14T16:00:09Z");
 const env = { PERSONAL_BRANDED_MENU: "true", PERSONAL_HOMEWORK_REMINDERS: "owner", ADMIN_USER_ID: "100", PERSONAL_MINIAPP: "all",
   MINIAPP_URL: "https://example.invalid/app/" };
 const task = { id: 1, date: "2026-12-15", group: "1A", subject: "Физика", text: "§ 2" };
+
+test("the chat setting appears for a non-owner when reminders are open to everyone", () => {
+  const user = { user_id: 200, group_id: "1A", language: "ru" };
+  const render = config => settingsKeyboard(user, true, "keep",
+    reminders.reminderAllowed(config, user.user_id) ? true : undefined).inline_keyboard.flat();
+  assert.ok(!render(env).some(b => b.callback_data.startsWith("personal:remind:")));
+  const button = render({ ...env, PERSONAL_HOMEWORK_REMINDERS: "all" }).find(b => b.callback_data === "personal:remind:off");
+  assert.match(button.text, /Напоминать о ДЗ/u);
+  assert.ok(button.icon_custom_emoji_id);
+});
 
 test("each Cron from 19:00 through 19:29 Minsk starts a homework pass", async () => {
   for (const [minute, expected] of [[-1,0],[0,1],[1,1],[5,1],[29,1],[30,0],[59,0],[60,0]]) {
