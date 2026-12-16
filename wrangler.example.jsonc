@@ -52,6 +52,7 @@
   ],
   "ratelimits": [
     { "name": "MINIAPP_READ", "namespace_id": "8111", "simple": { "limit": 36, "period": 60 } },
+    { "name": "MINIAPP_DOWNLOAD", "namespace_id": "8112", "simple": { "limit": 24, "period": 60 } },
     { "name": "MINIAPP_USER", "namespace_id": "8105", "simple": { "limit": 20, "period": 60 } },
     { "name": "MINIAPP_UPLOAD", "namespace_id": "8106", "simple": { "limit": 30, "period": 60 } },
     { "name": "INLINE_USER", "namespace_id": "8110", "simple": { "limit": 30, "period": 10 } },

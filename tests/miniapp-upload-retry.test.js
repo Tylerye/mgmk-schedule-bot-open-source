@@ -267,7 +267,7 @@ test("photos 8 and 10 over 1 MiB stay in one batch without requesting files agai
   assert.deepEqual(requests, [[0, "thumbs"]]);
 });
 
-test("a rate limited album retries as one request and never fans out", async () => {
+test("a rate limited album retries as one batch when reopened after cooldown", async () => {
   const item = { id: 11, media: Array.from({ length: 10 }, (_, index) => ({ index, type: "photo", key: "key" + index })) };
   let first = true;
   const { photoUrl, requests, advance } = photos(async () => {
@@ -276,9 +276,12 @@ test("a rate limited album retries as one request and never fans out", async () 
     for (let i = 0; i < 10; i++) data[i*4+3] = 4;
     return new Blob([data]);
   });
-  const result = Promise.all(item.media.map(file => photoUrl(item, file.index)));
+  const open = () => Promise.all(item.media.map(file => photoUrl(item, file.index)));
+  await assert.rejects(open(), { status: 429 });
+  await assert.rejects(open(), { status: 429 });
+  assert.deepEqual(requests, [[0, "thumbs"]]);
   await advance(60000);
-  assert.ok((await result).every(Boolean));
+  assert.ok((await open()).every(Boolean));
   assert.deepEqual(requests, [[0, "thumbs"], [60000, "thumbs"]]);
 });
 
@@ -311,18 +314,20 @@ test("keyless files use the legacy queue with viewer priority", async () => {
   assert.ok(requests.filter(([at]) => at < 60000).length <= 9);
 });
 
-test("the 429 preview retries in order after the cooldown", async () => {
+test("a limited preview holds the remaining queue until the next open", async () => {
   let first = true;
   const { photoUrl, requests, advance } = photos(async body => {
     if (first) { first = false; throw Object.assign(new Error("rate limit"), { status: 429 }); }
     return "photo-" + body.index;
   });
   const item = { id: 1, media: [{ index: 0, key: "a" }, { index: 1, key: "b" }] };
-  const previews = Promise.all([photoUrl(item, 0), photoUrl(item, 1)]);
+  const open = () => Promise.all([photoUrl(item, 0), photoUrl(item, 1)]);
+  await assert.rejects(open(), { status: 429 });
   await advance(59999);
+  await assert.rejects(open(), { status: 429 });
   assert.deepEqual(requests, [[0, 0]]);
   await advance(1);
-  assert.deepEqual(await previews, ["blob:photo-0", "blob:photo-1"]);
+  assert.deepEqual(await open(), ["blob:photo-0", "blob:photo-1"]);
   assert.deepEqual(requests, [[0, 0], [60000, 0], [60000, 1]]);
 });
 

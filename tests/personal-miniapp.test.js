@@ -1060,12 +1060,14 @@ async function instrumented(entry) {
       if (path === "/test/mode") { mode = new URL(request.url).searchParams.get("mode"); return new Response(); }
       if (path === "/test/ideas-mode") { ideasMode = new URL(request.url).searchParams.get("mode"); return new Response(); }
       if (path === "/test/read-limit") { count.browse = 0; count.actions = 0; return new Response(); }
+      if (path === "/test/download-limit") { count.browse = 0; count.download = 0; return new Response(); }
       if (path === "/test/limit") { limited = true; return new Response(); }
       // Measure through durable job creation. Delivery has its own workerd suite.
       const self = { fetch: (url, options) => new URL(url).pathname.startsWith("/delivery/")
         ? Response.json({ pending: false }) : env.SELF.fetch(url, options) };
       return worker.fetch(request, { ...env, PERSONAL_DELIVERY_ENABLED: delivery, SELF: self, DB: wrap(env.DB), PERSONAL_MINIAPP: mode, PERSONAL_IDEAS: ideasMode ?? env.PERSONAL_IDEAS,
-        MINIAPP_READ: count.browse == null ? undefined : { limit: async () => ({ success: ++count.browse <= 36 }) },
+        MINIAPP_READ: count.browse == null ? undefined : { limit: async () => ({ success: !limited && ++count.browse <= 36 }) },
+        MINIAPP_DOWNLOAD: count.download == null ? undefined : { limit: async () => ({ success: !limited && ++count.download <= 24 }) },
         MINIAPP_USER: { limit: async ({key}) => ({ success: !limited && Boolean(key) && (count.actions == null || ++count.actions <= 20) }) } }, ctx);
     } };
   `;
@@ -1094,6 +1096,7 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
       return Response.json({ ok: true, result: { file_path: id === "private_thumb" ? "photos/tiny.jpg" : "photos/test.jpg" } });
     }
     if (method === "large.jpg") return new Response(new Uint8Array(1048577));
+    if (uploadMode.value === "download-limited") return new Response("", { status: 429, headers: { "retry-after": "75" } });
     if (method === "tiny.jpg") return new Response(uploadMode.value === "huge"
       ? new Uint8Array(50000) : new Uint8Array([255,216,255,217]));
     if (method === "test.jpg") return new Response("mock bytes");
@@ -1231,6 +1234,45 @@ test("workerd Mini App isolates accounts and writes daily usage only on the firs
     assert.equal(projected.homework[0].preliminary, true);
     assert.equal(JSON.parse(await db.prepare("SELECT value FROM settings WHERE key='homework:100'").first("value")).items[0].date, date);
     await exerciseActions({ db, main, personal, group, date, item, storeHomework, meters, traffic, uploadMode });
+    const api = (path, body) => main.fetch("http://local/app/api/" + path, { method: "POST",
+      headers: { authorization: signed() }, body: JSON.stringify(body) });
+    await storeHomework({ items: [{ ...item, id: 11, media: Array.from({ length: 10 }, (_, index) => ({
+      t: "p", id: "album_" + index, u: "album_key_" + index, s: "private_thumb",
+    })) }] });
+    await main.fetch("http://local/test/download-limit");
+    const task = (await (await call(owner, true)).json()).homework.find(task => task.id === 11);
+    for (let i = 0; i < 35; i++) assert.equal((await api("directory", { kind: "invalid" })).status, 400);
+    assert.equal((await call(owner, true)).status, 429);
+    const files = task.media.map(({ index, key }) => ({ index, key }));
+    const batch = () => api("thumbs", { itemId: 11, files, album: true, large: true });
+    const photo = ref => api("file", { itemId: 11, ...ref });
+    const beforeAlbum = await meters(personal);
+    for (let visit = 0; visit < 2; visit++) {
+      assert.equal((await (await batch()).arrayBuffer()).byteLength, 80);
+      for (const ref of files) assert.equal(await (await photo(ref)).text(), "mock bytes");
+    }
+    const afterAlbum = await meters(personal);
+    assert.equal(afterAlbum.writes, beforeAlbum.writes);
+    assert.equal(afterAlbum.reads - beforeAlbum.reads, 110);
+    assert.equal((await photo(files[0])).status, 200);
+    assert.equal((await api("file-link", { itemId: 11, ...files[0] })).status, 200);
+    const stopped = await batch();
+    assert.equal(stopped.status, 429);
+    assert.equal(stopped.headers.get("retry-after"), "60");
+
+    await main.fetch("http://local/test/time?at=" + (now + 51 * 60000));
+    await main.fetch("http://local/test/download-limit");
+    traffic.length = 0;
+    assert.equal((await (await batch()).arrayBuffer()).byteLength, 80);
+    assert.equal(await (await photo(files[0])).text(), "mock bytes");
+    assert.ok(traffic.includes("getFile"));
+    uploadMode.value = "download-limited";
+    for (const response of [await batch(), await photo(files[0])]) {
+      assert.equal(response.status, 429);
+      assert.equal(response.headers.get("retry-after"), "75");
+    }
+    await main.fetch("http://local/test/time?at=" + now);
+    uploadMode.value = "success";
     const afterActions = await meters(personal);
     await personal.fetch("http://local/test/mode?mode=off");
     assert.equal((await call()).status, 404);

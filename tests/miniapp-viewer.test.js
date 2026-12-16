@@ -103,7 +103,7 @@ test("file preview requests binary content and uses the same controls after deco
     media.indexOf("// Keep the long side")) + "\npreviewFile", {
     make: (tag, text, name) => tag === "img" ? image : name === "file-preview" ? stage : element,
     button: () => element, words: () => ({}), overlay(handler) { close = handler; }, modalLayer: () => () => {},
-    api: async (route, body, options) => route === "file" && options.blob ? blob : null,
+    download: async (route, body, options) => route === "file" && options.blob ? blob : null,
     URL: { createObjectURL: value => value === blob ? "blob:test" : null, revokeObjectURL(url) { revoked = url; } },
     imageControls(layer, target, photo) { controls = [target, photo]; return { dispose() {} }; },
   });

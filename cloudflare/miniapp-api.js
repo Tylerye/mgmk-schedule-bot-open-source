@@ -15,6 +15,10 @@ import { ideaRequest, ideasAllowed } from "../src/personal/ideas.js";
 
 const jsonHeaders = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const fail = status => new Response('{"ok":false}', { status, headers: jsonHeaders });
+const retrySeconds = value => /^[1-9]\d{0,8}$/u.test(String(value)) ? Number(value) : 60;
+const downloadLimited = seconds => new Response('{"ok":false}', {
+  status: 429, headers: { ...jsonHeaders, "retry-after": String(retrySeconds(seconds)) },
+});
 const extensions = new Map([
   ["image/jpeg", ["jpg","jpeg"]], ["image/png", ["png"]], ["image/webp", ["webp"]], ["image/heic", ["heic"]],
   ["application/pdf", ["pdf"]], ["text/plain", ["txt"]],
@@ -119,11 +123,13 @@ async function thumbnailBatch(token, ids, originals, large) {
   // One slow file must not consume the whole album deadline. Retry only
   // failed reads, with the original authorization and no extra D1 lookups.
   let retries = 4;
+  let limitedFor = 0;
   async function part(id, limit, timeout) {
     for (let attempt = 0; !deadline.aborted; attempt++) {
       try {
         return await thumbnail(token, id, limit, AbortSignal.any([deadline, AbortSignal.timeout(timeout)]));
       } catch (error) {
+        if (error.status === 429) limitedFor = Math.max(limitedFor, retrySeconds(error.retryAfter));
         if (!originals || attempt || !retries || deadline.aborted) return null;
         const delay = error.status === 429 ? (Number(error.retryAfter) || 30) * 1000 : 150;
         if (delay > 2000) return null;
@@ -148,6 +154,7 @@ async function thumbnailBatch(token, ids, originals, large) {
     }
   }
   await Promise.all(Array.from({ length: Math.min(5, ids.length) }, download));
+  if (limitedFor && parts.every(blob => !blob.size)) return downloadLimited(limitedFor);
   return new Response(new Blob([lengths.buffer, ...parts]), {
     headers: { ...jsonHeaders, "content-type": "application/octet-stream" },
   });
@@ -163,7 +170,8 @@ export async function miniAppApi(request, env, route, context) {
     start = now;
   }
   const response = await handle(request, env, route, mark, context)
-    .catch(error => fail(error instanceof InputError ? error.status : 503));
+    .catch(error => error?.status === 429 && (route === "file" || route === "thumbs")
+      ? downloadLimited(error.retryAfter) : fail(error instanceof InputError ? error.status : 503));
   mark("response");
   response.headers.set("Server-Timing", stages.join(", "));
   return response;
@@ -180,9 +188,11 @@ async function handle(request, env, route, mark = () => {}, context) {
   const id = linked ? (proof ? Number(proof.user) : null) : await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
   if (!Number.isSafeInteger(id) || id <= 0) return fail(403);
   if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
-  const reading = ["bootstrap", "directory", "thumbs", "file", "file-link"].includes(route);
-  const limiter = (route === "media" ? env.MINIAPP_UPLOAD : reading ? env.MINIAPP_READ : null) ?? env.MINIAPP_USER;
-  if (!(await limiter.limit({ key: String(id) })).success) return fail(429);
+  const download = route === "thumbs" || route === "file" || route === "file-link";
+  const reading = route === "bootstrap" || route === "directory";
+  const limiter = (route === "media" ? env.MINIAPP_UPLOAD
+    : download ? env.MINIAPP_DOWNLOAD ?? env.MINIAPP_READ : reading ? env.MINIAPP_READ : null) ?? env.MINIAPP_USER;
+  if (!(await limiter.limit({ key: String(id) })).success) return download ? downloadLimited() : fail(429);
   mark("auth");
   mark("main");
   const ideas = ideasAllowed(env.PERSONAL_IDEAS, id, env.ADMIN_USER_ID);

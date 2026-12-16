@@ -55,6 +55,7 @@ export async function api(route, body, { form, blob, compact, mediaSync, timeout
       });
     if (!response.ok) {
       const error = Object.assign(new Error("api"), { status: response.status });
+      if (response.status === 429) error.retryAfter = Number(response.headers.get("retry-after")) || 60;
       if ((route.startsWith("media") && [409, 502].includes(response.status)) || (route === "teacher-hw" && response.status === 400))
         error.reason = (await response.json().catch(() => null))?.reason;
       throw error;

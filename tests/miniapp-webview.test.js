@@ -54,6 +54,28 @@ test("bootstrap distinguishes fetch, deadline, HTTP and response errors", async 
   assert.equal(bootstrapNotice(new TypeError("view")), "updateFailed");
 });
 
+test("a download cooldown respects Retry-After and reopening does not start another request", async () => {
+  const start = (await readFile(new URL("start.js", app), "utf8")).replace(/^import .*$/gmu, "").replaceAll("export ", "");
+  const media = await readFile(new URL("media.js", app), "utf8");
+  let now = 1000;
+  const calls = [];
+  const download = runInNewContext(start + "\nlet quietUntil = 0;\n"
+    + media.slice(media.indexOf("async function download("), media.indexOf("const memoryPhotoKey")) + "download", {
+    URLSearchParams, initData: "", state: { lang: "ru" }, AbortSignal, performance, Date: { now: () => now },
+    fetch: async url => {
+      calls.push(url);
+      return calls.length === 1 ? new Response("", { status: 429, headers: { "retry-after": "70" } })
+        : new Response("photo");
+    },
+  });
+  await assert.rejects(download("thumbs", {}, { blob: true }), { status: 429, retryAfter: 70 });
+  now += 69999;
+  await assert.rejects(download("file", {}, { blob: true }), { status: 429 });
+  now++;
+  assert.equal(await (await download("file", {}, { blob: true })).text(), "photo");
+  assert.deepEqual(calls, ["./api/thumbs", "./api/file"]);
+});
+
 test("returning to an unchanged view ignores only server time and local study history", async () => {
   const source = await readFile(new URL("app.js", app), "utf8");
   const same = runInNewContext(source.slice(source.indexOf("const teacherOnly ="), source.indexOf("let teacherCover =")) + "\nsameView");

@@ -24,10 +24,19 @@ async function previewSlot(isQueued, maxStarts = previewsPerMinute) {
   while (isQueued()) {
     if (typeof state !== "undefined" && state.upload?.total) { await new Promise(resolve => setTimeout(resolve, 250)); continue; }
     const now = Date.now();
+    if (now < quietUntil) return;
     while (previewStarts.length && now - previewStarts[0] >= 60000) previewStarts.shift();
-    const wait = Math.max(quietUntil - now, previewStarts.length >= maxStarts ? previewStarts[0] + 60000 - now : 0);
+    const wait = previewStarts.length >= maxStarts ? previewStarts[0] + 60000 - now : 0;
     if (wait <= 0) return;
     await new Promise(resolve => setTimeout(resolve, wait));
+  }
+}
+async function download(route, body, options) {
+  if (Date.now() < quietUntil) throw Object.assign(new Error("download cooldown"), { status: 429 });
+  try { return await api(route, body, options); }
+  catch (error) {
+    if (error?.status === 429) quietUntil = Math.max(quietUntil, Date.now() + Math.max(60, error.retryAfter || 0) * 1000);
+    throw error;
   }
 }
 const memoryPhotoKey = (item, file) => file.key ?? item.id + ":" + file.index;
@@ -58,19 +67,8 @@ async function loadThumbs(item, entries) {
     const missing = pending();
     if (!missing.length) return;
     const files = missing.map(({ file }) => ({ index: file.index, key: file.key }));
-    previewStarts.push(Date.now());
-    const batch = () => api("thumbs", { itemId: String(item.id), files, album: true, large: true }, { blob: true, timeout: 25000 });
-    let data;
-    for (;;) {
-      try { data = await batch(); break; }
-      catch (error) {
-        if (error?.status !== 429) throw error;
-        quietUntil = Date.now() + 60000;
-        await previewSlot(() => pending().length > 0);
-        if (!pending().length) return;
-        previewStarts.push(Date.now());
-      }
-    }
+    if (Date.now() >= quietUntil) previewStarts.push(Date.now());
+    const data = await download("thumbs", { itemId: String(item.id), files, album: true, large: true }, { blob: true, timeout: 25000 });
     const blobs = await unpackThumbs(data, files.length);
     missing.forEach((entry, i) => {
       const part = blobs[i];
@@ -81,7 +79,6 @@ async function loadThumbs(item, entries) {
       entry.finish(part?.blob);
     });
   }).catch(error => {
-    if (error?.status === 429) quietUntil = Date.now() + 60000;
     for (const entry of pending()) {
       if ([403, 404, 409, 429].includes(error?.status)) entry.fail(error);
       else entry.finish(null);
@@ -132,23 +129,19 @@ function photoUrl(item, index, wanted = false, fullOnly = false) {
   const pending = new Promise((resolve, reject) => { resolvePhoto = resolve; rejectPhoto = reject; });
   const active = () => photoUrls.get(key) === entry;
   const isQueued = () => entry.queued && active();
-  async function fetchPhoto(background) {
+  async function fetchPhoto() {
     entry.queued = false;
     try {
-      const blob = await api("file", { itemId: String(item.id), index, key: file.key }, { blob: true });
+      const blob = await download("file", { itemId: String(item.id), index, key: file.key }, { blob: true });
       if (active() && file.key) void keepPhoto(file.key, blob);
       resolvePhoto(blob);
     } catch (error) {
-      if (error?.status === 429) {
-        quietUntil = Date.now() + 60000;
-        if (background && !entry.wanted && active()) { entry.queued = true; return; }
-      }
       rejectPhoto(error);
     }
   }
   entry.promote = () => {
     entry.wanted = true;
-    if (isQueued()) void fetchPhoto(false);
+    if (isQueued()) void fetchPhoto();
   };
   entry.cancel = () => resolvePhoto(null);
   entry.promise = pending.then(blob => {
@@ -166,12 +159,10 @@ function photoUrl(item, index, wanted = false, fullOnly = false) {
     entry.queued = true;
     if (entry.wanted) { entry.promote(); return; }
     previewQueue = previewQueue.then(async () => {
-      while (isQueued()) {
-        await previewSlot(isQueued, fullOnly && file.key ? 12 : previewsPerMinute);
-        if (!isQueued()) return;
-        previewStarts.push(Date.now());
-        await fetchPhoto(true);
-      }
+      await previewSlot(isQueued, fullOnly && file.key ? 12 : previewsPerMinute);
+      if (!isQueued()) return;
+      if (Date.now() >= quietUntil) previewStarts.push(Date.now());
+      await fetchPhoto();
     }).catch(rejectPhoto);
   })().catch(rejectPhoto);
   return entry.promise;
@@ -210,7 +201,11 @@ export function healPhoto(item, index, wanted = false) {
     if (known) releasePhoto(retryKey, known);
   }
   return (file.key ? Promise.all([dropDevicePhoto(file.key), dropDevicePhoto(thumbKey(file))]) : Promise.resolve())
-    .then(() => photoUrl(item, index, wanted, true));
+    .then(() => photoUrl(item, index, wanted, true))
+    .catch(error => {
+      if (error?.status === 429) healed.delete(key);
+      throw error;
+    });
 }
 // Never leave the browser's broken-image mark: retry once, then an empty tile.
 function whenBroken(image, tile, heal) {
@@ -246,6 +241,7 @@ export function attachments(item) {
   if (uploading) box.append(make("p", words().uploading(uploading.index, uploading.total)
     + (uploading.retrying ? " · " + words().uploadRetry : ""), "upload-note"));
   const grid = make("div", null, "thumbs");
+  let downloadNotice;
   for (const [position, file] of photosOf(item).entries()) {
     const tile = make("div", null, "thumb"), open = button(null, "thumb-open", () => openViewer(item.id, position));
     const image = make("img");
@@ -259,7 +255,14 @@ export function attachments(item) {
     whenBroken(image, tile, () => healPhoto(item, file.index));
     // The full-size viewer stays independent of a pending batch.
     photoUrl(item, file.index).then(url => { if (url) { image.src = url; number.remove(); } })
-      .catch(error => { if ([403, 404].includes(error?.status)) tile.classList.add("broken"); });
+      .catch(error => {
+        if ([403, 404].includes(error?.status)) tile.classList.add("broken");
+        if (error?.status === 429 && !downloadNotice) {
+          downloadNotice = make("p", words().downloadsBusy, "upload-note");
+          downloadNotice.setAttribute("role", "status");
+          grid.before(downloadNotice);
+        }
+      });
     grid.append(tile);
   }
   // Photos on their way show at once from the phone, dimmed until they land.
@@ -294,10 +297,10 @@ function dropMedia(item, file) {
 // Documents open through a short-lived link that Telegram downloads itself.
 async function downloadFile(item, file) {
   try {
-    const { url } = await api("file-link", { itemId: String(item.id), index: file.index, key: file.key });
+    const { url } = await download("file-link", { itemId: String(item.id), index: file.index, key: file.key });
     if (atLeast("8.0") && webApp.downloadFile) webApp.downloadFile({ url, file_name: file.name ?? "file" });
     else webApp?.openLink?.(url);
-  } catch { say(words().fileInChat); }
+  } catch (error) { say(error?.status === 429 ? words().downloadsBusy : words().fileInChat); }
 }
 const pdfModuleUrl = new URL("./pdf-preview.js", import.meta.url);
 async function previewFile(item, file) {
@@ -319,7 +322,7 @@ async function previewFile(item, file) {
   overlay(close);
   closeButton.focus({preventScroll:true});
   try {
-    const blob = await api("file", { itemId: String(item.id), index: file.index, key: file.key }, { blob: true });
+    const blob = await download("file", { itemId: String(item.id), index: file.index, key: file.key }, { blob: true });
     if (closed) return;
     if (/\.pdf$/iu.test(file.name)) {
       let viewPdf;
@@ -344,8 +347,8 @@ async function previewFile(item, file) {
       };
       image.src = url;
     }
-  } catch {
-    if (!closed) { status.textContent = words().fileInChat; stage.replaceChildren(status); }
+  } catch (error) {
+    if (!closed) { status.textContent = error?.status === 429 ? words().downloadsBusy : words().fileInChat; stage.replaceChildren(status); }
   }
 }
 
@@ -667,7 +670,7 @@ function openViewer(id, start) {
       healing = true;
       healPhoto(item, files[next].index, true).then(url => url ?? photoUrl(item, files[next].index, true))
         .then(url => { if (position === next && url) image.src = url; else if (position === next) count.textContent = words().photoFailed; })
-        .catch(() => { if (position === next) count.textContent = words().photoFailed; });
+        .catch(error => { if (position === next) count.textContent = error?.status === 429 ? words().downloadsBusy : words().photoFailed; });
     };
     photoUrl(item, files[next].index, true)
       .then(url => {
@@ -678,7 +681,7 @@ function openViewer(id, start) {
           if (neighbor?.key) void photoUrl(item, neighbor.index, false, true).catch(() => {});
         }
       })
-      .catch(error => { if (position === next) count.textContent = error?.status === 429 ? words().busy : words().photoFailed; });
+      .catch(error => { if (position === next) count.textContent = error?.status === 429 ? words().downloadsBusy : words().photoFailed; });
   }
   if (state.upload?.item !== item.id) bottom.append(button(words().remove, "danger", async () => {
     const file = files[position];
