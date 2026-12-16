@@ -108,6 +108,24 @@ test("teacher uses the card, pin and due lanes, retains the receipt on a correct
   assert.equal(calls.length, before + 2);
 });
 
+test("the 06:30 teacher card uses the teacher's sound preference and pins silently", async t => {
+  for (const sound of [0, 1]) await t.test("sound " + sound, async sub => {
+    const { calls, publish, drain, store } = await setup(sub);
+    await store.run("UPDATE users SET sound=? WHERE user_id=101", sound);
+    assert.equal(await publish(at("06:29")), "skipped");
+    await drain(at("06:29"));
+    assert.deepEqual(calls, []);
+    assert.equal(await publish(at("06:30")), "queued");
+    await drain(at("06:30"));
+    const [card, pin] = calls;
+    assert.equal(card.method, "sendMessage");
+    assert.equal(card.body.disable_notification, !sound);
+    assert.equal(pin.method, "pinChatMessage");
+    assert.equal(pin.body.disable_notification, true);
+    assert.equal(pin.body.message_id, 11);
+  });
+});
+
 test("teacher changes coalesce, respect preferences and keep an empty day on the same ID", async t => {
   const { calls, publish, drain, deliver, source, store } = await setup(t);
   await publish(at("06:30")); await drain(at("06:30"));
