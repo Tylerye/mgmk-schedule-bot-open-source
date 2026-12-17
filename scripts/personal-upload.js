@@ -5,7 +5,8 @@ import { parseAllGroupSchedules } from "../src/personal/parse.js";
 
 // Keep these inputs in sync with the workflow path filter. Ignore checkout line endings.
 const parserVersion = createHash("sha256");
-for (const path of ["src/personal/parse.js", "src/pdf/extract-inprocess.js", "src/schedule/student-table.js", "src/schedule/timeline.js", "config/bells.json"]) {
+for (const path of ["src/personal/parse.js", "src/pdf/extract-inprocess.js", "src/schedule/student-table.js",
+  "src/schedule/student-layout.js", "src/schedule/timeline.js", "config/bells.json"]) {
   parserVersion.update(path).update((await readFile(new URL("../" + path, import.meta.url), "utf8")).replaceAll("\r\n", "\n"));
 }
 const revision = parserVersion.digest("hex");
@@ -18,6 +19,9 @@ export async function publishPersonalSource({ pdf, bells, source, contentHash, g
     result = parseAllGroupSchedules(pdf, { expectedDate: source.scheduleDate, bells });
     report.groups = result.coverage.discovered;
     report.events = result.errors.map(({ id, errors }) => ({ id, code: errors[0].code }));
+    report.locations = result.errors.map(({ id, errors: [{ code, page, row }] }) => ({ id, code, page, row }));
+    for (const { page, row } of result.structuralErrors.slice(0, 10))
+      report.locations.push({ code: "document", page, row });
     if (result.structuralErrors.length) report.events.unshift({ code: "document" });
     const uploaded = await uploadPersonalResult({ result, source, contentHash, generation, request });
     if (uploaded.active) reports.push({ ...report, published: true,
@@ -44,10 +48,6 @@ export async function uploadPersonalResult({ result, source, contentHash, genera
   const seedVersion = createHash("sha256").update(seed).digest("hex");
   const historical = () => JSON.parse(seed).flatMap(g => g.dates.map(date => ({ group: g.label, date })));
   if (!result.publishable) {
-    const grouped = result.errors.find(entry => entry.errors?.length);
-    const issue = grouped?.errors[0] ?? result.structuralErrors[0];
-    if (issue) console.warn(JSON.stringify({ event: "personal_table_error", group: grouped?.id ?? issue.group,
-      page: issue.page, row: issue.row, reason: issue.message }));
     try { await uploadObservations([...historical(), ...result.observations], seedVersion); }
     finally {
       await post("source-error", { date: result.date, generation, coverage: result.coverage,

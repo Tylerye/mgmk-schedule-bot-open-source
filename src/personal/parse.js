@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { parseScheduleDate } from "../dates.js";
 import { bellEvents, buildScheduleTimeline } from "../schedule/timeline.js";
-import { lessonMark, mergedStudentRoom, outsideLessonMark, studentTableLine } from "../schedule/student-table.js";
+import { lessonMark, mergedStudentRoom, outsideLessonMark } from "../schedule/student-table.js";
+import { checkedStudentPages } from "../schedule/student-layout.js";
 import { groupKey, displayGroup, isGroupLabel, mergeCatalog } from "./catalog.js";
 import { degradedNotice, degradedRowsLimit, degradedRowLength } from "./degraded.js";
 import { compactSchedule, validSchedule } from "./ingest.js";
@@ -52,8 +53,9 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
   let accountedRows = 0;
   const structuralErrors = [];
 
-  function error(code, message, ref) {
+  function error(code, message, ref, recoverable = false) {
     current.errors.push({ code, message, ...ref });
+    current.blocked = recoverable && current.blocked !== "block" ? "row" : "block";
   }
   function note(text, ref) {
     const entry = { text, ...ref };
@@ -62,9 +64,9 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     else current.notes.push(entry);
   }
 
-  for (const page of pdf.pages) for (const [rowIndex, pdfRow] of page.rows.entries()) {
-    const line = clean(studentTableLine(page.rows, rowIndex));
-    const ref = { page: page.pageNumber, row: rowIndex + 1, raw: pdfRow.line };
+  for (const page of checkedStudentPages(pdf)) for (const pdfRow of page.rows) {
+    const line = clean(pdfRow.line);
+    const ref = { page: page.pageNumber, row: pdfRow.row, raw: pdfRow.raw };
     if (border(line)) { if (/^[L└]/u.test(line) && tableSeen) closedSeen = true; continue; }
     if (heading(line)) continue;
     if (footer(line)) { footerSeen = true; continue; }
@@ -73,7 +75,7 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
       if (current && !footerSeen) {
         current.rawRows.push(ref); dataRows++; accountedRows++;
         // Unruled notes are real content in the September PDF, not decoration.
-        if (!current.errors.length) note(line, ref);
+        if (!current.blocked) note(line, ref);
       } else structuralErrors.push({ message: "Unrecognized text outside table", ...ref });
       continue;
     }
@@ -82,7 +84,12 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     const cells = line.split(/[¦|]/u).map(clean);
     if (/^(?:No|гр\.)$/iu.test(cells[1]) || cells[3] === "Предмет") { tableSeen = true; continue; }
     if (cells.every(cell => !cell)) continue;
-    const label = cells[1];
+    if (pdfRow.uncertainBoundary) {
+      structuralErrors.push({ message: "Uncertain group boundary", ...ref });
+      current = null;
+      continue;
+    }
+    const label = pdfRow.groupStart ?? cells[1];
     const newGroup = label && isGroupLabel(label);
     const knownMark = label && !newGroup && lessonMark(label);
     const unknownMark = label && !newGroup && !knownMark;
@@ -103,7 +110,13 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     current.rawRows.push(ref);
     accountedRows++;
     if (unknownMark) error("label", "Unrecognized lesson mark", ref);
-    if (current.errors.length) continue;
+    if (pdfRow.fault) error(pdfRow.fault, "Conflicting or ambiguous table cells", ref, pdfRow.ambiguous);
+    // Resume only at the next explicit, intact number in the same block.
+    // All other failures retain the original safe-prefix policy.
+    if (current.blocked) {
+      if (current.blocked === "block" || pdfRow.fault || !/^\d{1,2}$/u.test(cells[2])) continue;
+      current.blocked = null;
+    }
     // Short text rows are notes/statuses. A numbered lesson needs its columns.
     const merged = mergedStudentRoom(cells);
     const validColumns = cells.length === 7 || (cells.length === 5 && !cells[2]) || merged;

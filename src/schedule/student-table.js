@@ -31,7 +31,7 @@ export function studentTableLine(rows, index) {
 
 // Only known marks can continue a group. A short label with a missing group
 // number must still fail validation instead of attaching lessons to its neighbor.
-export const lessonMark = label => /^(?:п\/г|лр|лп|пз|кп)$/iu.test(label);
+export const lessonMark = label => /^(?:[12]?п\/г|лр|лп|лб|пз|кп)$/iu.test(label);
 
 // Accept a known mark past the right border only on a numbered lesson row.
 export function outsideLessonMark(cells) {

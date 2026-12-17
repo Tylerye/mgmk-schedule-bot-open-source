@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extractPdf } from "../src/pdf/extract.js";
 import { parseGroupSchedule } from "../src/schedule/parse.js";
+import { verifyStudentPdf } from "../src/schedule/student-layout.js";
+import { groupKey } from "../src/personal/catalog.js";
 import { downloadDriveFile } from "../src/source/drive.js";
 import { createWorkerRequester } from "./worker-request.js";
 import { personalFingerprint, publishPersonalSource } from "./personal-upload.js";
@@ -35,7 +37,7 @@ async function run() {
   phase = "download";
   const raw = await downloadDriveFile(job.source, { httpTimeoutMs: 30_000, httpRetries: 3 });
   phase = "extract";
-  const parsedPdf = await extractPdf(raw);
+  const parsedPdf = verifyStudentPdf(await extractPdf(raw));
   const contentHash = createHash("sha256").update(raw.bytes).digest("hex");
   if (personalEnabled) {
     // Both destinations use the same extraction and have independent queues.
@@ -82,6 +84,7 @@ try {
   await run();
 } catch (error) {
   if (source && phase) reports.push({ date: source.scheduleDate, scope, generation, published: false, groups: 0,
+    locations: error.location ? [{ ...error.location, id: groupKey(process.env.GROUP_NAME || "8Са") }] : [],
     events: [{ code: phase }] });
   try {
     await request(`/internal/jobs/${encodeURIComponent(jobId)}/failure`, {

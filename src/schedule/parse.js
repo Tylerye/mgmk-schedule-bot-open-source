@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { parseScheduleDate } from "../dates.js";
 import { isExactGroup, looksLikeGroup, normalizeGroupName } from "../group.js";
 import { bellEvents, buildScheduleTimeline } from "./timeline.js";
-import { mergedStudentRoom, outsideLessonMark, studentTableLine } from "./student-table.js";
+import { lessonMark, mergedStudentRoom, outsideLessonMark } from "./student-table.js";
+import { checkedStudentPages } from "./student-layout.js";
+import { isGroupLabel } from "../personal/catalog.js";
 
 function cleanCell(value) {
   return String(value ?? "").replace(/[|¦]/g, "").replace(/\s+/g, " ").trim();
@@ -62,23 +64,25 @@ export function applyBellSchedule(schedule, { bells, displayGroup = "8Са" }) {
 }
 
 export function parseGroupSchedule(parsedPdf, { targetGroup, expectedDate, bells, displayGroup = "8Са" }) {
-  const filenameDate = parsedPdf.source.scheduleDate ?? parseScheduleDate(parsedPdf.source.name);
+  const filenameDate = parseScheduleDate(parsedPdf.source.name);
   const documentDate = parseScheduleDate(parsedPdf.text);
   if (!filenameDate) throw new Error(`No schedule date in filename ${parsedPdf.source.name}`);
   if (!documentDate) throw new Error("No schedule date found inside PDF");
-  if (filenameDate !== documentDate) throw new Error(`Filename/PDF date mismatch: ${filenameDate} vs ${documentDate}`);
+  if (filenameDate !== documentDate || (parsedPdf.source.scheduleDate && parsedPdf.source.scheduleDate !== filenameDate))
+    throw new Error(`Filename/PDF date mismatch: ${filenameDate} vs ${documentDate}`);
   if (expectedDate && filenameDate !== expectedDate) throw new Error(`Unexpected schedule date: ${filenameDate}, expected ${expectedDate}`);
 
   let insideTarget = false;
   let foundTarget = false;
   const lessons = [];
 
-  outer: for (const page of parsedPdf.pages) {
-    for (const [index, pdfRow] of page.rows.entries()) {
-      const row = parseTableLine(studentTableLine(page.rows, index));
+  outer: for (const page of checkedStudentPages(parsedPdf)) {
+    for (const pdfRow of page.rows) {
+      if (pdfRow.uncertainBoundary) throw new Error("Uncertain group boundary");
+      const row = parseTableLine(pdfRow.line);
       if (!row) continue;
-      const groupCell = cleanCell(row.group);
-      if (groupCell && looksLikeGroup(groupCell)) {
+      const groupCell = pdfRow.groupStart ?? cleanCell(row.group);
+      if (groupCell && (looksLikeGroup(groupCell) || isGroupLabel(groupCell))) {
         if (isExactGroup(groupCell, targetGroup)) {
           insideTarget = true;
           foundTarget = true;
@@ -88,13 +92,16 @@ export function parseGroupSchedule(parsedPdf, { targetGroup, expectedDate, bells
       }
       if (!insideTarget) continue;
 
-      if (!row.valid) {
-        throw new Error(`Malformed table columns in ${targetGroup}: ${pdfRow.line}`);
+      if (pdfRow.fault || !row.valid || (groupCell && !isExactGroup(groupCell, targetGroup) && !lessonMark(groupCell))) {
+        const code = pdfRow.fault ?? "columns";
+        const error = new Error(code === "lesson_number" ? "Invalid lesson number" : "Malformed table columns");
+        error.location = { page: page.pageNumber, row: pdfRow.row, code };
+        throw error;
       }
 
       const numberMatch = row.lesson.match(/^(\d{1,2})$/u);
       if (!numberMatch) {
-        if (cleanCell(row.lesson)) throw new Error(`Invalid lesson number in ${targetGroup}: ${row.lesson}`);
+        if (cleanCell(row.lesson)) throw new Error("Invalid lesson number");
         if (!groupCell) appendContinuation(lessons.at(-1), row);
         continue;
       }

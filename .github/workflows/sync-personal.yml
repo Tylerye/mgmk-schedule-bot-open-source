@@ -6,6 +6,7 @@ on:
       - src/personal/parse.js
       - src/pdf/extract-inprocess.js
       - src/schedule/student-table.js
+      - src/schedule/student-layout.js
       - src/schedule/timeline.js
       - config/bells.json
   workflow_dispatch:

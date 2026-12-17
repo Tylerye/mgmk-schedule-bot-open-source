@@ -49,6 +49,25 @@ function groupRows(items) {
     return { y, line: renderMonospaceRow(items), items };
   });
 }
+// A scan/export can shift the gutter away from the paper midpoint. Require
+// empty space across the entire page and complete tables on BOTH sides.
+function shiftedColumns(items, width) {
+  const sorted = items.slice().sort((a, b) => a.x - b.x);
+  let end = -Infinity, cut, gap = 0;
+  for (const item of sorted) {
+    const center = (end + item.x) / 2;
+    if (item.x - end > gap && center > width * 0.3 && center < width * 0.7) {
+      cut = center;
+      gap = item.x - end;
+    }
+    end = Math.max(end, item.x + item.width);
+  }
+  if (!cut) return;
+  const parts = [sorted.filter(t => t.x < cut), sorted.filter(t => t.x > cut)].map(groupRows);
+  const complete = row => /^[¦|][^¦|]*[¦|]\s*\d{1,2}\s*[¦|](?:[^¦|]*[¦|]){3}\s*$/u.test(row.line);
+  if (parts.every(rows => rows.filter(complete).length >= 5)) return parts;
+}
+
 // The college sometimes prints two table columns side by side on one sheet,
 // vertically offset from each other. Read such a page left column first,
 // then right, so each column keeps its own row order.
@@ -57,9 +76,11 @@ export function pageRows(items, pageWidth) {
   const left = items.filter(item => item.x + item.width <= middle);
   const right = items.filter(item => item.x >= middle);
   const tableRows = side => new Set(side.filter(item => /[¦|]/u.test(item.text)).map(item => Math.round(item.y))).size;
-  if (!Number.isFinite(middle) || left.length + right.length !== items.length
-    || tableRows(left) < 5 || tableRows(right) < 5) return groupRows(items);
-  const a = groupRows(left), b = groupRows(right);
+  if (!Number.isFinite(middle)) return groupRows(items);
+  const columns = left.length + right.length === items.length && tableRows(left) >= 5 && tableRows(right) >= 5
+    ? [groupRows(left), groupRows(right)] : shiftedColumns(items, pageWidth);
+  if (!columns) return groupRows(items);
+  const [a, b] = columns;
   // A continuation sheet can end in the left column (18 Dec 2026).
   // Only reverse complete columns with an unambiguous end marker.
   const signature = row => /^Зам\.\s*директора/iu.test(row.line.trim());
