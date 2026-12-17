@@ -374,6 +374,7 @@ async function clearAccountCache() {
   cacheKey = null;
   try {
     for (const name of Object.keys(localStorage)) {
+      if (name === "mgmk.teacher.notice." + viewer) localStorage.removeItem(name);
       if (name.startsWith("mgmk.split." + viewer + ".") || name.startsWith("mgmk.directory." + viewer + ".")
         || name.startsWith("mgmk.directory.v2.") || name.startsWith("mgmk.detail.") || name === "homework_reminder_v1." + viewer
         || name === "mgmk.release.v3.1." + viewer || ["mgmk.app.v0","mgmk.app.v1","mgmk.motion","mgmk.demo.now","mgmk.ideas.notice","mgmk.theme","mgmk.snow","mgmk.scene","mgmk.sceneChoice","mgmk.tabs.student","mgmk.tabs.teacher","mgmk.hint.task","mgmk.preview.seen","mgmk.teacher.week","mgmk.teacher.list","mgmk.teacher.groups","mgmk.thw.done","mgmk.thw.hidden"].includes(name))

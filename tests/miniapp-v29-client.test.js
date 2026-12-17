@@ -47,7 +47,7 @@ const bundle = await build({
     export {loadPreview} from "./miniapp/app/preview.js";
     export {scenePref, snowPref} from "./miniapp/app/winter.js";
     export {assignmentDate} from "./miniapp/app/assignment-date.js";
-    export {assignSheet, TeacherWelcome, teacherWeek, teacherGroups} from "./miniapp/app/screens/teacher.js";
+    export {assignSheet, TeacherWelcome, TeacherEntry, teacherWeek, teacherGroups} from "./miniapp/app/screens/teacher.js";
     export {today} from "./miniapp/app/model.js";
     export {schedule} from "./miniapp/app/screens/schedule.js";
     export {DayPager} from "./miniapp/app/screens/day.js";
@@ -67,7 +67,7 @@ const bundle = await build({
     }));
   } }],
 });
-const { loadPreview, scenePref, snowPref, assignmentDate, assignSheet, TeacherWelcome, teacherWeek, teacherGroups, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const { loadPreview, scenePref, snowPref, assignmentDate, assignSheet, TeacherWelcome, TeacherEntry, teacherWeek, teacherGroups, today, schedule, DayPager, state, profile, ideasScreen, renderLegal, AUTHOR_CONTACT } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 const byClass = (node, name) => node.findAll(element => element.className?.split(" ").includes(name));
 const lesson = (number, start, end, subject = "Физика") => ({ type: "lesson", number, start, end, subject, variants: [] });
 const day = (date, events = [], extra = {}) => ({ date, source: "pdf", events, ...extra });
@@ -506,6 +506,29 @@ test("winter profile counts taps in lite mode without animation and leaves teach
   profile(teacher);
   assert.equal(byClass(teacher, "owl-tap").length, 0);
   assert.equal(byClass(teacher, "row-icon").length, 8);
+});
+
+test("teacher rejection expires one minute after first display across screens and launches", async t => {
+  t.mock.timers.enable({ apis: ["Date","setTimeout"], now: 1000000 });
+  const original = state.data;
+  t.after(() => { state.data = original; values.delete("mgmk.teacher.notice."); });
+  const teacher = { status:"rejected", retryVersion:"first", label:"Test", retryAfter:1600000 };
+  state.data = { preview:true, teacher };
+  const profileBox = new Element("article"), welcome = new Element("section");
+  profileBox.append(TeacherEntry());
+  assert.equal(byClass(profileBox, "teacher-rejected").length, 1);
+  t.mock.timers.tick(45000);
+  const reopened = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64") + "#reopen");
+  reopened.TeacherWelcome(welcome, teacher, []);
+  t.mock.timers.tick(14999);
+  assert.equal(byClass(welcome, "teacher-rejected").length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(byClass(welcome, "role-card").length, 2);
+  assert.equal(byClass(profileBox, "teacher-rejected").length, 0);
+  assert.equal(profileBox.firstChild.tagName, "button");
+  assert.equal(TeacherEntry().tagName, "button");
+  state.data.teacher = { ...teacher, retryVersion:"second" };
+  assert.match(TeacherEntry().className, /teacher-rejected/);
 });
 
 test("the student role opens the enrollment catalog supplied by the signed bootstrap", () => {

@@ -53,6 +53,29 @@ export function ThemeButton() {
   return el;
 }
 
+// The decision stays on the server for retries. Only the notice expires.
+let lastNotice;
+function noticeRemaining(item) {
+  const key = "mgmk.teacher.notice." + (webApp?.initDataUnsafe?.user?.id ?? "");
+  const now = Date.now();
+  const saved = lastNotice?.key === key && lastNotice.version === item.retryVersion ? lastNotice : store.get(key);
+  if (saved?.version === item.retryVersion && Number.isFinite(saved.until))
+    return Math.max(0, Math.min(60000, saved.until - now));
+  const notice = { version: item.retryVersion, until: now + 60000 };
+  lastNotice = { key, ...notice };
+  store.set(key, notice);
+  return 60000;
+}
+
+function retryApplication(item) {
+  if (Date.now() < item.retryAfter) {
+    const minutes = Math.ceil((item.retryAfter - Date.now()) / 60000);
+    showToast(en() ? "Try again in " + minutes + " min" : "Попробуйте через " + minutes + " мин");
+    return;
+  }
+  openTeacherApply(item.retryVersion);
+}
+
 function rejection(item, compact = false) {
   const box = make("section", null, "teacher-rejected" + (compact ? " card" : ""));
   const contact = make("a", "@" + AUTHOR_CONTACT, "link");
@@ -62,14 +85,7 @@ function rejection(item, compact = false) {
   });
   const note = make("p", en() ? "Questions? Write to " : "Если есть вопросы, напишите ");
   note.append(contact);
-  const retry = button(en() ? "Apply again" : "Подать заново", "secondary", () => {
-    if (Date.now() < item.retryAfter) {
-      const minutes = Math.ceil((item.retryAfter - Date.now()) / 60000);
-      showToast(en() ? "Try again in " + minutes + " min" : "Попробуйте через " + minutes + " мин");
-      return;
-    }
-    openTeacherApply(item.retryVersion);
-  });
+  const retry = button(en() ? "Apply again" : "Подать заново", "secondary", () => retryApplication(item));
   if (!compact) box.append(owl(104));
   box.append(make(compact ? "b" : "h1", en() ? "Request not approved" : "Заявку не подтвердили"),
     make("p", item.label, "rejected-name"), note, retry);
@@ -81,8 +97,15 @@ function rejection(item, compact = false) {
 export function TeacherWelcome(parent, teacher, groups) {
   parent.classList.add("welcome");
   const close = () => webApp?.close?.();
-  if (teacher?.status === "rejected") {
-    parent.append(rejection(teacher), button(en() ? "Close" : "Закрыть", "link welcome-close", close));
+  const remaining = teacher?.status === "rejected" && noticeRemaining(teacher);
+  if (remaining) {
+    const box = rejection(teacher);
+    parent.append(box, button(en() ? "Close" : "Закрыть", "link welcome-close", close));
+    setTimeout(() => {
+      if (parent.firstChild !== box) return;
+      parent.replaceChildren();
+      showRoles(parent, teacher, groups, close);
+    }, remaining);
     return;
   }
   if (teacher?.status === "pending") {
@@ -95,6 +118,10 @@ export function TeacherWelcome(parent, teacher, groups) {
     parent.append(card, button(en() ? "Change the request" : "Изменить заявку", "secondary", openTeacherApply), button(en() ? "Close" : "Закрыть", "link welcome-close", close));
     return;
   }
+  showRoles(parent, teacher, groups, close);
+}
+
+function showRoles(parent, teacher, groups, close) {
   parent.classList.add("roles");
   parent.append(owl(108), make("h1", en() ? "Who are you?" : "Кто ты?"),
     make("p", en() ? "Choose how to set up your timetable" : "Настроим твое расписание", "welcome-lead"));
@@ -110,12 +137,20 @@ export function TeacherWelcome(parent, teacher, groups) {
     ? (en() ? "Pick your group and see your classes" : "Выбери свою группу")
     : (en() ? "Choose a group in the bot chat" : "Выбери группу в чате с ботом"),
     "tab-study", groups?.length ? () => chooseFirstGroup(groups) : close, true),
-    role(en() ? "Teacher" : "Преподаватель", en() ? "Request access to your classes" : "Подай заявку на доступ", "cap", openTeacherApply, false));
+    role(en() ? "Teacher" : "Преподаватель", en() ? "Request access to your classes" : "Подай заявку на доступ", "cap",
+      teacher?.status === "rejected" ? () => retryApplication(teacher) : openTeacherApply, false));
 }
 
 export function TeacherEntry() {
   const item = teacherOf();
-  if (item?.status === "rejected") return rejection(item, true);
+  if (item?.status === "rejected") {
+    const remaining = noticeRemaining(item);
+    const link = () => button(en() ? "Apply as a teacher" : "Подать заявку преподавателя", "link", () => retryApplication(item));
+    if (!remaining) return link();
+    const box = rejection(item, true);
+    setTimeout(() => box.replaceWith(link()), remaining);
+    return box;
+  }
   if (item?.status === "pending") {
     const box = make("div", null, "teacher-pending");
     const text = make("div");
