@@ -42,7 +42,7 @@ export async function teacherWeek(store, input, now) {
     ? "SELECT a.deleting,u.language FROM privacy_accounts a LEFT JOIN users u ON u.user_id=a.user_id WHERE a.user_id=?"
     : "SELECT deleting FROM privacy_accounts WHERE user_id=?", userId);
   if (!account || account.deleting) return { ok: false, status: "denied" };
-  const result = await directoryView(store, userId, input, now, {
+  const result = await directoryView(store, userId, { ...input, english: account.language === "en" || input.english === true }, now, {
     span: { start, end, today },
     charge: async () => {
       // Only Main's approved homework lookup can use the shared browsing

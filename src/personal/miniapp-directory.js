@@ -1,3 +1,4 @@
+import { groupDayFields, displayRoom } from "./group-day.js";
 import bells from "../../config/bells.json" with { type: "json" };
 import { bellEvents } from "../schedule/timeline.js";
 import { addDays, dayKey, dateInTimezone, timeInTimezone } from "../dates.js";
@@ -13,9 +14,6 @@ const LATIN = { A: "А", B: "В", C: "С", E: "Е", H: "Н", K: "К", M: "М", O
   a: "а", c: "с", e: "е", o: "о", p: "р", x: "х", y: "у", k: "к" };
 const short = (value, limit = 180) => typeof value === "string" ? value.slice(0, limit) : "";
 const clean = value => String(value ?? "").normalize("NFKC").replace(/\s+/gu, " ").trim();
-const plain = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break",
-  information_hour: "information_hour", curator_hour: "curator_hour" };
-
 // Case, ё/е and Latin look-alikes never split one person or one room.
 export function fold(value) {
   return clean(value).replace(/[ABCEHKMOPTXYacexopyk]/gu, ch => LATIN[ch]).toLowerCase().replaceAll("ё", "е");
@@ -105,26 +103,6 @@ function lessons(schedule) {
   return scheduleViewTimeline(schedule).filter(event => event.type === "lesson");
 }
 
-function groupEvents(schedule, lang) {
-  return scheduleViewTimeline(schedule).flatMap(event => {
-    const type = plain[event.type];
-    if (!type) return [];
-    if (type !== "lesson") {
-      const subject = type === "information_hour" ? (lang === "en" ? "Information period" : "Информационный час")
-        : type === "curator_hour" ? (lang === "en" ? "Tutor period" : "Кураторский час") : null;
-      return [{ type: subject ? "break" : type, start: event.start, end: event.end, ...(subject && { subject }) }];
-    }
-    const variants = (event.variants ?? []).slice(0, 12).map(variant => ({
-      subject: short(variant.subject), room: short(variant.room, 60), teacher: short(variant.teacher) }));
-    const [first, ...others] = variants;
-    return [{ type, number: event.number, start: event.start, end: event.end, ...first, variants: others }];
-  });
-}
-
-function dayNotes(schedule) {
-  return [...(schedule?.statuses ?? []), ...(schedule?.notes ?? [])].map(note => short(note.text, 500)).filter(Boolean).slice(0, 8);
-}
-
 // Lessons of one teacher or room across groups. A stream lesson (one teacher,
 // one room, several groups) becomes one event listing every group.
 function searchableLessons(schedule) {
@@ -135,7 +113,7 @@ function searchableLessons(schedule) {
 function detailDay(date, entries, published, rows) {
   const events = [], notes = [], untimedLessons = [];
   for (const event of rows) {
-    if (event.start && event.end) events.push(event);
+    if (event.start && event.end) events.push(event.room === displayRoom(event.room) ? event : { ...event, room: displayRoom(event.room) });
     else {
       untimedLessons.push({ type: event.type, number: event.number, subject: event.subject, groups: event.groups,
         ...(event.assignmentKey && { assignmentKey: event.assignmentKey }) });
@@ -143,7 +121,7 @@ function detailDay(date, entries, published, rows) {
         event.groups.join(", "), event.room, event.teacher].filter(Boolean).join(" · "), 500));
     }
   }
-  return { ...dayShell(date, entries, published), events, ...(notes.length && { notes: notes.slice(0, 8), untimedLessons }) };
+  return { ...dayShell(date, entries, published), events, ...(notes.length && { notes, untimedLessons }) };
 }
 
 function matchingEvents(entries, match) {
@@ -191,7 +169,7 @@ export function weeklyTeacherIndex(manifest, entries) {
       return schedule ? [{ schedule, label: displayGroup(plan.label) }] : [];
     }));
   }
-  return JSON.stringify({ fingerprint: manifest.fingerprint, days, presence });
+  return JSON.stringify({ format: 2, fingerprint: manifest.fingerprint, days, presence });
 }
 
 function range(now, week) {
@@ -303,7 +281,7 @@ async function readSources(store, from, to, needle, planNeedle, { allPlans = fal
   let size = 0;
   const indexed = new Map();
   const loadPlans = () => surname ? store.all("SELECT m.value AS manifest,p.key,p.value,i.value AS teacherPlan FROM settings m "
-      + "LEFT JOIN settings i ON i.key='teacher-index:plan' AND json_extract(i.value,'$.fingerprint')=json_extract(m.value,'$.fingerprint') "
+      + "LEFT JOIN settings i ON i.key='teacher-index:plan' AND json_extract(i.value,'$.format')=2 AND json_extract(i.value,'$.fingerprint')=json_extract(m.value,'$.fingerprint') "
       + "LEFT JOIN settings p ON p.key>CASE WHEN i.key IS NULL THEN 'weekly:' ELSE 'weekly;' END "
       + "AND p.key<'weekly;' AND p.key<>'weekly:manifest' AND instr(p.value,?)>0 WHERE m.key='weekly:manifest'", planNeedle)
       : store.all("SELECT m.value AS manifest,p.key,p.value FROM settings m LEFT JOIN settings p "
@@ -476,9 +454,7 @@ async function view(store, userId, query, now, context) {
     const label = displayGroup(data.schedules[0]?.displayGroup ?? data.plan?.label ?? id);
     const days = dates(span.start, span.end).map(date => {
       const schedule = byDate.get(date) ?? (published.has(date) ? null : plannedDay(data.plan, date));
-      const notes = dayNotes(schedule);
-      return { ...dayShell(date, schedule ? [schedule] : [], published), events: schedule ? groupEvents(schedule, lang) : [],
-        ...(notes.length && { notes }) };
+      return { ...dayShell(date, schedule ? [schedule] : [], published), ...groupDayFields(schedule, lang) };
     });
     return { ...base, status: "ready", id: group, label, days };
   }
@@ -489,22 +465,47 @@ async function view(store, userId, query, now, context) {
     const [surname, initials] = key.split("|");
     const needle = surnameNeedle(surname);
     const homework = query.homework === true && Boolean(query.botDay);
+    const personal = !homework && (query.personalWeek === true || Boolean(query.botDay));
     const { published, byDate, indexed, planKeys } = await sources(store, span.start, span.end, needle, needle,
-      { context, allPlans: homework, surname: /^[\p{L}'’-]+$/u.test(surname) ? surname : undefined });
-    const keys = new Set(planKeys);
-    const days = dates(span.start, span.end).map(date => {
-      const entries = byDate.get(date) ?? [];
-      const matches = indexed.has(date)
-        ? indexed.get(date).filter(event => teacherMatches(event.teacher, key))
-        : matchingEvents(entries, variant => teacherMatches(variant.teacher, key));
-      if (!homework) return detailDay(date, entries, published, matches);
-      // Include namesakes even when their full initials don't match the
-      // requested teacher. Never mutate the shared directory projection.
-      const all = indexed.get(date) ?? matchingEvents(entries, () => true);
+      { context, allPlans: homework || personal, surname: /^[\p{L}'’-]+$/u.test(surname) ? surname : undefined });
+    const keys = new Set(planKeys), spanDates = dates(span.start, span.end);
+    // Collect the whole range before resolving Monday's shorthand. A second
+    // expansion can be present only on Friday or only in the semester plan.
+    const rows = new Map();
+    if (homework || personal) for (const date of spanDates) {
+      const all = indexed.get(date) ?? matchingEvents(byDate.get(date) ?? [], () => true);
+      rows.set(date, all);
       for (const event of all) {
         const candidate = parseTeacher(event.teacher)?.key;
         if (candidate?.startsWith(surname + "|")) keys.add(candidate);
       }
+    }
+    const days = spanDates.map(date => {
+      const entries = byDate.get(date) ?? [];
+      const source = rows.get(date) ?? indexed.get(date);
+      const matches = source
+        ? source.filter(event => teacherMatches(event.teacher, key))
+        : matchingEvents(entries, variant => teacherMatches(variant.teacher, key));
+      if (personal) {
+        const uncertain = new Set();
+        const certain = matches.filter(event => {
+          const other = parseTeacher(event.teacher).key;
+          if (other === key && initials.length >= 2) return true;
+          const shorter = other.length < key.length ? other : key;
+          let longest = other.length > key.length ? other : key;
+          for (const candidate of keys) if (candidate.startsWith(shorter)) {
+            if (candidate.startsWith(longest)) longest = candidate;
+            else if (!longest.startsWith(candidate)) { uncertain.add(event.number); return false; }
+          }
+          return true;
+        });
+        const day = detailDay(date, entries, published, certain);
+        if (uncertain.size) (day.notes ??= []).push((query.english
+          ? "Ambiguous initials. Check the original timetable for lessons "
+          : "Неоднозначные инициалы. Сверьте с расписанием колледжа уроки № ") + [...uncertain].join(", "));
+        return day;
+      }
+      if (!homework) return detailDay(date, entries, published, matches);
       return detailDay(date, entries, published, matches.map(event =>
         ({ ...event, assignmentKey: parseTeacher(event.teacher)?.key })));
     });

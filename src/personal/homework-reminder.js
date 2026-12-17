@@ -101,7 +101,9 @@ export async function sendReminder(store, client, env, id, now, clock = () => no
       if (!reminderTime(env, new Date(clock()))) return;
       const body = reminderMessage(tasks, user, date, miniAppMenuUrl(env, id), env.PERSONAL_BRANDED_MENU === "true");
       const outcome = await telegramOperation(store, client, user, key(date), "sendMessage", body, clock(), { clock });
-      retry = Boolean(outcome.retryAt);
+      // Only pre-send contention can be retried. Once Telegram has been
+      // contacted, the daily operation excludes this reminder on every pass.
+      retry = Boolean(outcome.retryAt && !outcome.attempted);
     }, { admit });
     return !locked || retry;
   } finally { await store.flushBudget(now); }

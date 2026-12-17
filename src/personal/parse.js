@@ -170,7 +170,7 @@ export function parseAllGroupSchedules(pdf, { expectedDate, bells, previousCatal
     const untimed = [];
     group.lessons = group.lessons.filter(lesson => {
       if (dayEvents.some(e => e.type === "lesson" && e.number === lesson.number)) return true;
-      if (bells?.shortDates?.includes(date)) untimed.push(lesson);
+      if (lesson.number <= 24) untimed.push(lesson);
       const variants = lesson.variants.map(v => ({
         text: [v.subject, v.room && `ауд. ${v.room}`, v.teacher].filter(Boolean).join(" · "),
       }));

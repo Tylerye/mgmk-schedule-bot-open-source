@@ -64,3 +64,31 @@ test("a single wide table stays one column", () => {
   assert.equal(rows.length, 6);
   assert.match(rows[0].line, /Иванов/u);
 });
+
+test("a signed left column closes the continuation sheet after the right column", () => {
+  const column = (x, group) => Array.from({ length: 5 }, (_, i) =>
+    ({ x, y: 800 - i * 10, text: "¦" + group + "¦" + (i + 1) + "¦", width: 70 }));
+  const items = [...column(50, "9Са"), ...column(315, "29ТО"),
+    { x: 50, y: 745, text: "L----+--", width: 70 },
+    { x: 50, y: 720, text: "Зам. директора", width: 100 }];
+  const rows = pageRows(items, 595);
+  assert.match(rows[0].line, /29ТО/u);
+  assert.match(rows[5].line, /9Са/u);
+  assert.match(rows.at(-1).line, /^Зам/u);
+  items.push({ x: 50, y: 700, text: "¦8Са¦1¦", width: 70 });
+  assert.match(pageRows(items, 595)[0].line, /9Са/u);
+});
+
+test("a closing signature on the left of the folded last page follows both columns", () => {
+  const column = (x, group) => Array.from({ length: 5 }, (_, i) => ({
+    text: "¦" + (i ? "" : group) + "¦" + (i + 1) + "¦Предмет¦101¦Тестов И И¦", x, y: 800 - i * 10, width: 200,
+  }));
+  const signature = { text: "Зам. директора по УР", x: 58, width: 150, y: 700 };
+  const left = [...column(58, "9Са"), { text: "L----+--", x: 58, width: 70, y: 740 }], right = column(316, "29ТО");
+  const folded = pageRows([...left, signature, ...right], 595);
+  assert.match(folded[0].line, /29ТО/u);
+  assert.match(folded[5].line, /9Са/u);
+  assert.match(folded.at(-1).line, /директора/u);
+  assert.match(pageRows([...left, ...right, { ...signature, x: 316 }], 595)[0].line, /9Са/u);
+  assert.match(pageRows([...left, { ...signature, y: 785 }, ...right], 595)[0].line, /9Са/u);
+});

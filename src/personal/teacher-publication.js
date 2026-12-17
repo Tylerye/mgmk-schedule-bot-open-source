@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { dateInTimezone, timeInTimezone } from "../dates.js";
 import { teacherGroup } from "./teacher-card.js";
 import { teacherWeek } from "./teacher-day.js";
+import { parseTeacher } from "./miniapp-directory.js";
 import { privacyVersion } from "./privacy.js";
 
 const zone = "Europe/Minsk";
@@ -30,9 +31,9 @@ export async function publishTeacher(store, item, now, reserve, details = {}) {
     if (!await reserve()) return "unavailable";
     let restored = false;
     await store.lock(id, +now, async () => {
-      const result = await store.run("UPDATE users SET blocked=0 WHERE user_id=? AND epoch=? AND group_id IS NULL "
+      const result = await store.run("UPDATE users SET blocked=0,next_due=? WHERE user_id=? AND epoch=? AND group_id IS NULL "
         + "AND paused=0 AND blocked=1 AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0 AND consent_version=?)",
-      id, profile.epoch, id, privacyVersion);
+      +now, id, profile.epoch, id, privacyVersion);
       restored = result.meta.changes === 1;
     });
     if (!restored) return "busy";
@@ -50,9 +51,14 @@ export async function publishTeacher(store, item, now, reserve, details = {}) {
   if (!view && !item.start && versions.every(row => {
     if (!row.schedule_payload) return time < "06:30" || (row.date > today && time < "16:00");
     const saved = JSON.parse(row.schedule_payload);
+    // A shorthand or warning may change meaning when another day or the
+    // plan is replaced. Reproject only those cards, retaining the hash gate.
+    if (saved.notes?.length || key.split("|")[1]?.length < 2
+      || saved.timeline?.some(e => e.type === "lesson" && parseTeacher(e.teacher)?.key !== key)) return false;
     return saved.dataset === row.dataset_id && saved.label === label && saved.curator === (curator ?? null);
   })) return "skipped";
-  const week = await teacherWeek(store, { userId: id, kind: "teacher", id: key, week: true, botDay: start, curator }, now);
+  const week = await teacherWeek(store, { userId: id, kind: "teacher", id: key, week: true, botDay: start, curator,
+    english: profile.language === "en" }, now);
   if (week.status !== "ready") return item.start ? "unavailable" : "skipped";
   let outcome = "skipped", upcoming = false;
   for (const day of week.days) {

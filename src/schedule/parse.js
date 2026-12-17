@@ -33,9 +33,9 @@ function formatTeacher(value) {
 function appendContinuation(entry, row) {
   if (!entry) return;
   const subject = cleanCell(row.subject);
-  const room = cleanCell(row.room);
+  const room = cleanCell(row.room).replace(/\s*-\s*$/u, "");
   const teacher = formatTeacher(row.teacher);
-  if (subject && subject !== entry.subject) entry.subjectVariants.push(subject);
+  if (subject && subject !== entry.subject && !entry.subjectVariants.includes(subject)) entry.subjectVariants.push(subject);
   if (room && !entry.rooms.includes(room)) entry.rooms.push(room);
   if (teacher && !entry.teachers.includes(teacher)) entry.teachers.push(teacher);
 }
@@ -45,8 +45,7 @@ export function applyBellSchedule(schedule, { bells, displayGroup = "8Са" }) {
   // Keep late PDF rows visible without giving them a made-up time or
   // rejecting the whole document. Reapplying bells must keep those rows.
   const source = [...schedule.lessons, ...(schedule.untimedLessons ?? [])];
-  const untimed = bells.shortDates?.includes(schedule.date)
-    ? source.filter(row => !dayEvents.some(e => e.type === "lesson" && e.number === row.number)) : [];
+  const untimed = source.filter(row => !dayEvents.some(e => e.type === "lesson" && e.number === row.number));
   const timeline = buildScheduleTimeline(untimed.length ? source.filter(row => !untimed.includes(row)) : source, dayEvents);
   const result = {
     ...schedule,
@@ -104,6 +103,13 @@ export function parseGroupSchedule(parsedPdf, { targetGroup, expectedDate, bells
       if (!subject) throw new Error(`Missing subject for lesson ${number} in ${targetGroup}`);
       const room = cleanCell(row.room).replace(/\s*-\s*$/u, "");
       const teacher = formatTeacher(row.teacher);
+      const previous = lessons.at(-1);
+      if (previous?.number === number && !groupCell && previous.page === page.pageNumber
+        && ((subject !== previous.subject && !previous.subjectVariants.includes(subject)) || (teacher && !previous.teachers.includes(teacher))
+          || (room && !previous.rooms.includes(room)))) {
+        appendContinuation(previous, row);
+        continue;
+      }
       lessons.push({
         number,
         subject,

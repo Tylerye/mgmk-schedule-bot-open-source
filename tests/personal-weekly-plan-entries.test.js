@@ -57,3 +57,12 @@ test("8Са is named like other trade groups, stored 8-Сба names show the new
   assert.equal(visibleScheduleKey({ ...schedule, displayGroup: "8-Сба" }), visibleScheduleKey({ ...schedule, displayGroup: "8Са" }),
     "a rename is not a visible schedule change");
 });
+
+test("two full XLS names without a separator retain their subgroup order", () => {
+  const joined = "ЯЗЫК/ / Иванов В Н/Петрова М С Сидорова П Ю";
+  const rooms = "208/ / 312/ / 220";
+  const result = planEntryVariants(joined, rooms);
+  assert.deepEqual(result, planEntryVariants(joined.replace("С Сидорова", "С/Сидорова"), rooms));
+  assert.deepEqual(result.map(x => [x.teacher, x.room]), [["Иванов В Н","208"],["Петрова М С","312"],["Сидорова П Ю","220"]]);
+  assert.ok(planEntryVariants(joined, "208/312").every(v => v.room === "208 / 312"));
+});

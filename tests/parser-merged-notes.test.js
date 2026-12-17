@@ -118,3 +118,14 @@ test('a known mark printed past the right border keeps the lesson in Main and Pe
     assert.equal(parseAllGroupSchedules(pdf(line), options).schedules[0].degraded.reason, 'columns', line);
   }
 });
+
+test("Main merges adjacent subgroup numbers but rejects a duplicate or a disconnected repeat", () => {
+  const valid = pdf("¦¦1¦ФИЗИКА¦210¦Петров Б Б¦");
+  const lesson = parseGroupSchedule(valid, options).lessons[0];
+  assert.deepEqual(lesson.subjectVariants, ["ФИЗИКА"]);
+  assert.deepEqual(lesson.rooms, ["245","210"]);
+  assert.deepEqual(lesson.teachers, ["Иванов А.А.", "Петров Б.Б."]);
+  assert.throws(() => parseGroupSchedule(pdf("¦¦1¦МАТЕМАТИКА¦245¦Иванов А А¦"), options), /Duplicate/);
+  valid.pages[0].rows.splice(4, 0, { line: "¦¦2¦ХИМИЯ¦211¦Тестов А Б¦" });
+  assert.throws(() => parseGroupSchedule(valid, options), /Duplicate/);
+});

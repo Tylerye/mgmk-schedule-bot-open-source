@@ -348,6 +348,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       }
       if (key === "paused") {
         user.epoch++; user.next_due = null;
+        if (!user.paused && teacherPreferences && !user.group_id && record.privacy_version === privacyVersion)
+          user.next_due = now.getTime();
         if (!user.paused && user.group_id && user.auto_pin && user.pin_message_id) user.next_due = now.getTime();
         if (!user.paused && user.group_id) for (const s of await subscriptionCards(user.group_id)) jobs.push(job(user, "card", s.date, { priority: 0, payload: { manual: true } }));
       }

@@ -597,3 +597,29 @@ test("late assignment options cannot reopen the previous group", async t => {
     assert.equal(sheet.text, "");
   }
 });
+
+test("teacher week revalidates saved data, coalesces, retries and crosses Saturday 16:30", async t => {
+  const prior = state.data, key = "refresh|aa", tick = () => new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-12T16:20:00+03:00") });
+  t.after(() => { state.data = prior; delete globalThis.wallApi; values.delete("mgmk.teacher.week"); });
+  state.data = { preview: true, teacher: { key, status: "approved" } };
+  values.set("mgmk.teacher.week", JSON.stringify({ key, value: { fetched: today(), days: [day(today(), [], { source: "plan" })] } }));
+  let calls = 0;
+  globalThis.wallApi = () => {
+    if (++calls === 2) throw Error("offline");
+    return { days: [day(today(), [lesson(calls, "08:15", "09:00")])] };
+  };
+  assert.equal(teacherWeek().days[0].source, "plan");
+  teacherWeek(); await tick();
+  assert.equal(teacherWeek().days[0].source, "pdf");
+  assert.equal(calls, 1);
+  t.mock.timers.tick(301000);
+  teacherWeek(); await tick();
+  assert.equal(teacherWeek().days[0].events[0].number, 1);
+  t.mock.timers.tick(31000);
+  teacherWeek(); await tick();
+  assert.equal(teacherWeek().days[0].events[0].number, 3);
+  t.mock.timers.setTime(Date.parse("2026-12-12T16:30:00+03:00"));
+  teacherWeek(); await tick();
+  assert.equal(teacherWeek().days[0].events[0].number, 4);
+});

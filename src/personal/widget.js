@@ -106,15 +106,16 @@ export function buildScheduleWidget(schedule, user) {
     };
   });
   const notices = [...(schedule.statuses ?? []), ...(schedule.notes ?? [])].map(note => note.text);
-  const empty = notices[0] ?? (en ? "No classes in the published timetable" : "В опубликованном расписании занятий нет");
+  const empty = en ? "No classes in the published timetable" : "В опубликованном расписании занятий нет";
+  const details = notices.map(line => `<p class="muted">${short(line, 500)}</p>`).join("");
   const pages = [];
   for (let i = 0; i < rows.length; i += pageSize) pages.push(`<section class="page"${i ? " hidden" : ""}>${rows.slice(i, i + pageSize).map(row => row.html).join("")}</section>`);
-  if (!pages.length) pages.push(`<section class="page"><p>${short(empty, 210)}</p></section>`);
+  if (!pages.length) pages.push(`<section class="page">${details || "<p>" + short(empty, 210) + "</p>"}</section>`);
   const nav = pages.length > 1 ? `<nav><button id="back" disabled>‹</button><small id="count">1 / ${pages.length}</small><button id="next">›</button></nav>` : "";
   const heading = en ? "Timetable" : "Расписание";
   const html = `${style}<header><div><small>${escapeHtml(label)}</small><h1>${heading}</h1></div><span class="tag">${short(schedule.displayGroup, 30)}</span></header>
 <section class="live" id="live" data-left="${en ? "{n} min left" : "Осталось {n} мин"}" hidden><p><span>${en ? "In progress" : "Идёт занятие"}</span><span id="left"></span></p><div class="track"><div id="fill"></div></div></section>
-${pages.join("")}${nav}${rows.length && notices.length ? `<p class="muted">${short(notices[0], 110)}</p>` : ""}${script}`;
-  const caption = [`${schedule.displayGroup} · ${label}`, ...rows.map(row => row.caption), ...(rows.length ? notices : [empty])].join("\n").replaceAll("\0", "");
+${pages.join("")}${nav}${rows.length ? details : ""}${script}`;
+  const caption = [`${schedule.displayGroup} · ${label}`, ...rows.map(row => row.caption), ...(rows.length || notices.length ? notices : [empty])].join("\n").replaceAll("\0", "");
   return { html, caption: caption.length > 1024 ? caption.slice(0, 1023).replace(/[\uD800-\uDBFF]$/u, "") + "…" : caption };
 }

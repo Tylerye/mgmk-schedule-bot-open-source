@@ -179,14 +179,14 @@ export async function telegramOperation(store, client, user, key, method, body, 
       await store.batch([["UPDATE rate_gate SET next_at=MAX(next_at,?) WHERE key='telegram'", retryAt], ...(journal ? [["UPDATE operations SET status='retry',result=? WHERE id=?", JSON.stringify(refusal), id]] : [])]);
       const count = await store.setting("429", 0);
       await store.setSetting("429", count + 1);
-      return { retryAt };
+      return { retryAt, attempted: true };
     }
     const permanent = error.apiRejected && error.errorCode >= 400 && error.errorCode < 500;
     const replaceable = permanent && method === 'editMessageText' && /message to edit not found/iu.test(error.description ?? '');
     const missingPin = permanent && method === 'pinChatMessage' && /message to pin not found/iu.test(error.description ?? '');
     const failure = { ...refusal, replaceable, ...(missingPin ? { missingPin: true } : {}) };
     if (journal) await store.run("UPDATE operations SET status=?,result=? WHERE id=?", permanent ? "failed" : "retry", JSON.stringify(failure), id);
-    return permanent ? { failed: true, ...failure } : { retryAt: now + 5000 };
+    return permanent ? { failed: true, ...failure } : { retryAt: now + 5000, attempted: true };
   }
 }
 
@@ -295,6 +295,7 @@ async function deliverHomeworkMedia(store, client, user, job, requests, now, clo
 
 const pinCards = cards => cards.map(c => ({ date: c.date, messageId: c.parts[0]?.id,
   teacher: Boolean(c.schedule?.teacherDay),
+  ...(c.schedule?.teacherDay && { lastEnd: c.schedule.timeline.reduce((end, e) => e.end > end ? e.end : end, "") }),
   hasContent: Boolean(c.schedule?.teacherDay ? c.schedule.timeline.length || c.schedule.notes?.length
     : c.schedule?.lessons?.length || c.schedule?.untimedLessons?.length || c.schedule?.statuses?.length) }));
 const currentPin = user => ({ messageId: user.pin_message_id, date: user.pin_date });

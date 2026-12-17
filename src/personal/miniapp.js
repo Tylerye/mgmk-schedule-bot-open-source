@@ -1,6 +1,6 @@
 import { displayGroup } from "./catalog.js";
 import { addDays } from "../dates.js";
-import { scheduleViewTimeline } from "../schedule/view-timeline.js";
+import { groupDayFields } from "./group-day.js";
 import { earliestHomework, homeworkCalendar, homeworkDateIndex, listSubjects, normalizeHomework, projectHomework, readHomework } from "./homework.js";
 import { homeworkAttachmentKey, homeworkMediaLimits, mediaCounts } from "./homework-media.js";
 import { subjectDisplay, subjectKey } from "./subjects.js";
@@ -16,34 +16,13 @@ export function appMedia(item) {
 
 const utf8 = new TextEncoder();
 const maxBytes = 64 * 1024;
-const types = { lesson: "lesson", lunch: "lunch", break: "break", large_break: "break",
-  information_hour: "break", curator_hour: "break" };
 const short = (value, limit = 180) => typeof value === "string" ? value.slice(0, limit) : null;
 
 function dayView(date, calendar, lang) {
   const isPublished = calendar.published.has(date);
   const schedule = isPublished ? calendar.published.get(date) : plannedDay(calendar.plan, date);
-  const events = schedule ? scheduleViewTimeline(schedule).flatMap(event => {
-    if (!Object.hasOwn(types, event.type)) return [];
-    const type = types[event.type];
-    if (type !== "lesson") {
-      const subject = event.type === "information_hour" ? (lang === "en" ? "Information period" : "Информационный час")
-        : event.type === "curator_hour" ? (lang === "en" ? "Tutor period" : "Кураторский час") : null;
-      return [{ type, start: event.start, end: event.end, ...(subject && { subject }) }];
-    }
-    const variants = (event.variants ?? []).slice(0, 12).map(variant => ({
-      subject: short(variant.subject), room: short(variant.room, 60), teacher: short(variant.teacher),
-      ...(variant.subgroup != null && { subgroup: short(String(variant.subgroup), 30) }),
-    }));
-    const [first, ...others] = variants;
-    // Marks of one class (ЛР, ЛП…) that the bot card already shows.
-    const notes = (event.notes ?? []).map(note => short(note?.text, 120)).filter(Boolean).slice(0, 3);
-    return [{ type, number: event.number, start: event.start, end: event.end, ...first, variants: others, ...(notes.length && { notes }) }];
-  }) : [];
-  const notes = [...(schedule?.statuses ?? []), ...(schedule?.notes ?? [])]
-    .map(note => short(note.text, 500)).filter(Boolean).slice(0, 8);
   return { date, source: schedule ? (isPublished ? "pdf" : "plan") : "none",
-    preliminary: !isPublished && Boolean(schedule), events, ...(notes.length && { notes }),
+    preliminary: !isPublished && Boolean(schedule), ...groupDayFields(schedule, lang),
     ...(schedule?.degraded && { degraded: schedule.degraded }),
     ...(schedule?.degraded && /^https:\/\//iu.test(schedule.source?.url ?? "") && { pdfUrl: schedule.source.url }) };
 }
@@ -74,13 +53,13 @@ function boundedJson(result, today, neighborStart) {
     const index = later >= 0 && days[later].date > result.week.to ? later : earlier >= 0 ? earlier : later;
     if (index >= 0) {
       const day = days[index];
-      days[index] = { ...day, events: [], notes: undefined, ...(day.degraded && { degraded: { reason: day.degraded.reason, rows: [] } }) };
+      days[index] = { ...day, truncated: true, events: [], notes: undefined, ...(day.degraded && { degraded: { reason: day.degraded.reason, rows: [] } }) };
     }
     else {
       const day = days.find(item => item.date === today);
       if (!day) break;
-      if (day.events.length) day.events.length = Math.floor(day.events.length / 2);
-      else if (day.notes?.length) day.notes = [];
+      if (day.events.length) { day.truncated = true; day.events.length = Math.floor(day.events.length / 2); }
+      else if (day.notes?.length) { day.truncated = true; day.notes = []; }
       else if (day.degraded?.rows.length) day.degraded = { reason: day.degraded.reason, rows: [] };
       else if (result.subjects?.length) result.subjects.length = Math.floor(result.subjects.length / 2);
       else break;

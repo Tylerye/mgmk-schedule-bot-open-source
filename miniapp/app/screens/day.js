@@ -254,6 +254,14 @@ function foldPast(box, cursor, date) {
 }
 function dayList(item, tasks, group, changed, view, cursor) {
   const w = words(), box = make("div", null, "day-list");
+  if (item.truncated) {
+    box.append(Banner(state.lang === "en" ? "Timetable shortened. Check the original PDF" : "Расписание сокращено. Сверьте занятия с PDF колледжа"));
+    if (!item.events.length && !item.notes?.length) {
+      const warning = dayBanner(item);
+      if (warning) box.append(warning);
+      return box;
+    }
+  }
   if (!item.events.length && item.notes?.length && !item.degraded) {
     box.append(NoteRow(item.notes));
     return box;

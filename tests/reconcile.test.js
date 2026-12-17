@@ -542,3 +542,65 @@ test("rotation retires stale cleanup only for the current chat and message", asy
   assert.equal(c.calls.some(x => x.method === "unpin"), false);
   assert.deepEqual(c.store.state.pendingUnpinMessageIds, []);
 });
+
+test("lost first or replacement receipt survives reload without blocking another date", async () => {
+  for (const replace of [false, true]) {
+    const c = fixture(), day = "2026-09-15";
+    if (replace) Object.assign(c.store.state.schedules[day], { messageId: 71, messageChatId: "-1001" });
+    c.client.editMessage = async () => { throw new TelegramApiError("editMessageText", "message can't be edited", 400); };
+    const send = c.client.sendMessage;
+    let durable;
+    c.store.save = async () => { durable = structuredClone(c.store.state); };
+    c.client.sendMessage = async (...args) => {
+      const result = await send(...args);
+      if (result.message_id === 101) {
+        assert.equal(durable.schedules[day].publicationAttempt.status, "sending");
+        throw Error("reply lost");
+      }
+      return result;
+    };
+    const run = () => ensureDesiredState({ ...c, config, now: beforeCutoff });
+    await assert.rejects(run(), /reply lost/);
+    c.store.state = structuredClone(durable);
+    assert.equal(c.store.state.schedules[day].publicationAttempt.status, "uncertain");
+    c.store.state.schedules[day].scheduleHash = "correction";
+    await assert.rejects(run(), /receipt verification/);
+    assert.equal(c.store.state.schedules[day].messageId, replace ? 71 : undefined);
+    assert.equal(c.store.state.schedules["2026-09-16"].messageId, 102);
+    assert.equal(c.calls.filter(x => x.method === "send").length, 2);
+  }
+});
+
+test("a saved intent protects against a crash before the receipt, explicit rejection honors cooldown", async t => {
+  t.mock.method(Date, "now", () => +beforeCutoff + 15000);
+  const c = fixture(["2026-09-15"]), send = c.client.sendMessage;
+  let crash;
+  c.store.save = async () => { if (c.store.state.schedules["2026-09-15"].publicationAttempt?.status === "sending")
+    crash = structuredClone(c.store.state); };
+  c.client.sendMessage = async () => { throw Object.assign(Error("limit"), { apiRejected: true, errorCode: 429, parameters: { retry_after: 90 } }); };
+  const run = ms => ensureDesiredState({ ...c, config, now: new Date(+beforeCutoff + ms) });
+  await assert.rejects(run(0), /limit/);
+  c.client.sendMessage = send;
+  await assert.rejects(run(60000), /cooldown/);
+  await assert.rejects(run(90000), /cooldown/);
+  await run(105000);
+  c.store.state = crash;
+  await assert.rejects(run(180000), /receipt verification/);
+  assert.equal(c.calls.filter(x => x.method === "send").length, 1);
+});
+
+test("deadline before network dispatch never consumes a publication", async () => {
+  for (const beforeSave of [true, false]) {
+    const c = fixture(["2026-09-15"]), abort = new AbortController();
+    c.client.abortSignal = abort.signal;
+    if (beforeSave) abort.abort();
+    c.store.save = async () => { abort.abort(); };
+    const run = () => ensureDesiredState({ ...c, config, now: beforeCutoff });
+    await assert.rejects(run(), { name: "AbortError" });
+    assert.equal(c.calls.length, 0);
+    assert.equal(c.store.state.schedules["2026-09-15"].publicationAttempt, undefined);
+    c.client.abortSignal = null;
+    await run();
+    assert.equal(c.calls.filter(x => x.method === "send").length, 1);
+  }
+});

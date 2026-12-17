@@ -11,7 +11,13 @@ export function splitSubjectTeacher(entry) {
 // the counts match.
 const teacherLike = /^\p{Lu}[\p{Ll}’'\-]+\s+\p{Lu}\.?(?:\s*\p{Lu}\.?)?$/u;
 export function planEntryVariants(entry, room = "") {
-  const parts = String(entry ?? "").split("/").map(part => part.replace(/[()]+$/u, "").trim()).filter(Boolean);
+  const parts = String(entry ?? "").split("/").map(part => part.replace(/[()]+$/u, "").trim()).filter(Boolean)
+    .flatMap((part, index) => {
+      // Some XLS cells omit a slash between two complete teacher names.
+      // Only split a whole subgroup field with two explicit sets of initials.
+      const pair = index && /^(\p{Lu}[\p{Ll}’'\-]+\s+\p{Lu}\.?\s*\p{Lu}\.?)\s+(\p{Lu}[\p{Ll}’'\-]+\s+\p{Lu}\.?\s*\p{Lu}\.?)$/u.exec(part);
+      return pair ? pair.slice(1) : [part];
+    });
   if (parts.length < 2) {
     const names = splitSubjectTeacher(String(entry ?? "").split("/")[0] ?? "");
     return [{ subject: planSubject(names.subject), teacher: names.teacher, room: String(room ?? "").trim() }];

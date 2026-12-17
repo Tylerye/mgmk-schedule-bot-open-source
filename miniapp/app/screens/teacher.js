@@ -322,6 +322,18 @@ function CuratorPicker(getValue, setValue, getQuery, setQuery, groupOnly = false
 const cursor = {};
 let week = null, weekKey = null, loading = null, loadFailed = false, failedAt = 0;
 const weekStore = "mgmk.teacher.week";
+const weekStamp = () => {
+  const date = today();
+  return date + (new Date(date + "T12:00:00Z").getUTCDay() === 6 && nowTime() >= "16:30" ? ":next" : "");
+};
+const weekFresh = copy => copy?.stamp === weekStamp() && Date.now() >= copy.at && Date.now() - copy.at < 300000;
+const staleWeek = () => make("p", en() ? "Couldn’t refresh. Showing the saved timetable" : "Не удалось обновить. Показано сохраненное расписание", "teacher-more");
+function retainSelection(cursor, days) {
+  if (cursor.date && !days.some(day => day.date === cursor.date)) {
+    delete cursor.date;
+    delete cursor.expanded;
+  }
+}
 // Called on boot too, so the week is on its way before the tab opens. A
 // failure is retried after half a minute, not on every redraw.
 export function teacherWeek() {
@@ -330,14 +342,25 @@ export function teacherWeek() {
   if (weekKey !== item.key) {
     weekKey = item.key;
     const saved = store.get(weekStore);
-    week = saved?.key === item.key ? saved.value : null;
+    week = saved?.key === item.key ? { ...saved.value, at: 0 } : null;
     loading = null;
+    failedAt = 0;
+    loadFailed = false;
+    groupWeeks.clear();
   }
-  if (!loading && (!week || week.fetched !== today()) && Date.now() - failedAt > 30000) {
-    loading = api("directory", { kind: "teacher", id: item.key, week: true })
-      .then(value => { week = { ...value, fetched: today() }; loadFailed = false; store.set(weekStore, { key: item.key, value: week }); },
-        () => { loadFailed = true; failedAt = Date.now(); })
-      .finally(() => { loading = null; redraw({ all: true }); });
+  if (!loading && !weekFresh(week) && Date.now() - failedAt > 30000) {
+    const stamp = weekStamp(), key = item.key;
+    const task = api("directory", { kind: "teacher", id: key, week: true, personalWeek: true })
+      .then(value => {
+        if (loading !== task || teacherOf()?.key !== key || stamp !== weekStamp()) return;
+        if (!Array.isArray(value.days)) throw Error("week");
+        retainSelection(cursor, value.days);
+        week = { ...value, stamp, at: Date.now() };
+        loadFailed = false;
+        store.set(weekStore, { key, value: week });
+      }).catch(() => { if (loading === task) { loadFailed = true; failedAt = Date.now(); } })
+      .finally(() => { if (loading === task) { loading = null; redraw({ all: true }); } });
+    loading = task;
   }
   return week;
 }
@@ -359,6 +382,7 @@ export function teacherSchedule(parent) {
   const data = teacherWeek();
   if (!data) { parent.append(LargeTitle(en() ? "Classes" : "Пары"), EmptyState(words()[loadFailed ? "offline" : "loading"])); return; }
   prefetchAssignmentOptions();
+  if (loadFailed) parent.append(staleWeek());
   parent.append(DayPager(data.days || [], cursor, { view: "teacher", now: true, action: TeacherTools }));
 }
 
@@ -627,17 +651,25 @@ export function teacherGroups(parent) {
   const host = make("div", null, "group-day");
   parent.append(host);
   const shown = groupWeeks.get(selected);
-  if (shown?.days) host.append(DayPager(shown.days, groupCursor, { heading: selected }));
+  if (shown?.failed && shown.days) host.append(staleWeek());
+  if (shown?.days) {
+    retainSelection(groupCursor, shown.days);
+    host.append(DayPager(shown.days, groupCursor, { heading: selected }));
+  }
   else host.append(EmptyState(shown?.failed ? words().offline : words().loading));
-  if (!shown || (shown.fetched !== today() && !shown.loading)) {
-    const name = selected;
-    groupWeeks.set(name, { ...shown, loading: true });
+  if (!shown?.loading && !weekFresh(shown) && !(shown?.retryAt > Date.now())) {
+    const name = selected, stamp = weekStamp(), pending = { ...shown, loading: true };
+    groupWeeks.set(name, pending);
     loadGroups().then(all => {
       const match = all.find(g => fold(g.label) === fold(name));
       if (!match) throw new Error("unknown group");
       return api("directory", { kind: "group", id: match.id, week: true });
-    }).then(value => { groupWeeks.set(name, { days: value.days ?? [], fetched: today() }); },
-      () => { groupWeeks.set(name, { ...groupWeeks.get(name), loading: false, failed: true, fetched: today() }); })
+    }).then(value => {
+      if (!Array.isArray(value.days)) throw Error("week");
+      if (groupWeeks.get(name) === pending) groupWeeks.set(name, { days: value.days, stamp, at: Date.now() });
+    }).catch(() => {
+      if (groupWeeks.get(name) === pending) groupWeeks.set(name, { ...shown, failed: true, retryAt: Date.now() + 30000 });
+    })
       .finally(() => { if (state.teacherGroup === name && currentTab() === "groups") redraw(); });
   }
 }

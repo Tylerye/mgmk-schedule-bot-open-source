@@ -6,6 +6,7 @@ import { scheduleViewTimeline } from "../schedule/view-timeline.js";
 import { currentLesson, hasLessonSummary, lessonSummary } from "./lesson-summary.js";
 import { degradedNotice } from "./degraded.js";
 import { displayGroup } from "./catalog.js";
+import { displayRoom } from "./group-day.js";
 
 // Public contact only, never used to grant access to the bot
 export const AUTHOR_USERNAME = "your_username";
@@ -164,7 +165,11 @@ export function choosePersonalPin(cards, current, now = new Date(), verify = fal
   const future = eligible.find(c => c.date > today);
   const scheduled = time >= (eligible[0]?.teacher ? "16:00" : "16:30") ? future ?? todayCard
     : todayCard ?? (!current?.messageId ? future : undefined);
-  if (scheduled && (!current?.date || scheduled.date >= current.date)) {
+  // An early first request can pin tomorrow before today's PDF arrives.
+  // Only an unfinished teacher day can temporarily displace that future pin.
+  const lateToday = scheduled?.teacher && scheduled.date === today && time < "16:00"
+    && scheduled.lastEnd > time && current?.date > today;
+  if (scheduled && (!current?.date || scheduled.date >= current.date || lateToday)) {
     return verify || scheduled.messageId !== current?.messageId ? scheduled : null;
   }
   return verify ? eligible.find(c => c.messageId === current?.messageId) ?? null : null;
@@ -238,7 +243,7 @@ export function personalEventLines(event, user, { branded = false, completed = f
   const lines = [lessonHeading(event, user.language === "en") + marker];
   for (const variant of event.variants) {
     lines.push(...textLines(variant.subject).map(line => `<b>${line}</b>`));
-    const metadata = [variant.room && `${w.room} ${variant.room}`, variant.teacher].filter(Boolean).join(" · ");
+    const metadata = [variant.room && `${w.room} ${displayRoom(variant.room)}`, variant.teacher].filter(Boolean).join(" · ");
     if (metadata) lines.push(...textLines(metadata).map(line => `<i>${line}</i>`));
   }
   for (const note of event.notes) lines.push(...textLines(note.text).map(line => `<i>${line}</i>`));

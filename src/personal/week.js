@@ -23,7 +23,7 @@ export function plannedDay(plan, date, options) {
   const events = bellEvents(bells, date, options).filter(event =>
     !["curator_hour", "information_hour"].includes(event.type) || day.hours.includes(event.type));
   const notes = [];
-  const timed = options?.regular || !bells.shortDates.includes(date) ? lessons : lessons.filter(lesson => {
+  const timed = lessons.filter(lesson => {
     if (events.some(event => event.type === "lesson" && event.number === lesson.number)) return true;
     const details = lesson.variants.map(v => [v.subject, v.room, v.teacher].filter(Boolean).join(" · ")).join(" / ");
     notes.push({ text: lesson.number + "-й урок: время не указано, уточните в колледже · " + details });

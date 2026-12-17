@@ -231,3 +231,16 @@ test("60 candidates: 55 without work tomorrow cannot starve the final five", asy
   assert.equal(visited.size,60);
   assert.deepEqual(calls.map(c=>c.body.chat_id),[155,156,157,158,159]);
 });
+
+test("a rejected reminder does not request another pass once Telegram was contacted", async t => {
+  const { client, calls, send, candidates } = await setup(t);
+  client.call = async () => {
+    calls.push(1);
+    throw Object.assign(Error("limit"), { apiRejected: true, errorCode: 429, parameters: { retry_after: 1 } });
+  };
+  assert.equal(await send(), false);
+  assert.deepEqual(await candidates(env, at(1)), []);
+  assert.deepEqual(await candidates(env, at(29)), []);
+  await send();
+  assert.equal(calls.length, 1);
+});

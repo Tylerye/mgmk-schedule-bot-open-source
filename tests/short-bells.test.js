@@ -173,3 +173,30 @@ test("no recurring exception, no phantom lesson or assembly", () => {
     assert.equal(day.lessons.length, numbers.length);
   }
 });
+
+test("group and bootstrap keep every untimed subgroup and mark, widgets show the only late class", async () => {
+  const date = "2026-12-24", now = new Date(date + "T06:00:00Z");
+  const build = numbers => compactSchedule(parseAllGroupSchedules({ source: { name: "24.12.2026.pdf" },
+    text: "РАСПИСАНИЕ 24.12.2026", pageCount: 1, pages: [{ pageNumber: 1, rows: [
+      "¦гр.¦ур¦Предмет¦Ауд¦Преподаватель¦",
+      ...numbers.map((n,i) => "¦" + (i ? "" : "2К") + "¦" + n + "¦ТЕСТ" + n + "¦" + (n === 1 ? "СЗ-" : "245") + "¦Тестов А Б¦"),
+      "Зам. директора по УР",
+    ].map(line => ({ line })) }] }, { bells }).schedules[0]);
+  const single = build([9]);
+  const widget = buildScheduleWidget(single, { language: "ru" });
+  for (const body of [widget.html, widget.caption]) assert.match(body, /ТЕСТ9.*245/u);
+  const s = build([1,9,10,11,12,13]);
+  s.timeline[0].notes = [{ text: "вся группа" }, { text: "ЛР" }];
+  const store = { first: async () => ({ language: "ru", group_id: "2К" }), setting: async (_, fallback) => fallback,
+    weekSchedules: async () => ({ schedules: [s], publishedDates: [date] }) };
+  const group = (await directoryView(store, 1, { kind: "group", id: "2К" }, now)).days[0];
+  const own = JSON.parse(await miniAppView(store, 1, now)).week.days.find(d => d.date === date);
+  for (const view of [group, own]) {
+    assert.equal(view.notes.length, 10);
+    assert.match(view.notes.at(-1), /ТЕСТ13/u);
+    assert.deepEqual(view.events[0].notes, ["вся группа", "ЛР"]);
+    assert.equal(view.events[0].room, "СЗ");
+  }
+  assert.equal(s.timeline[0].variants[0].room, "СЗ-");
+  assert.match(buildScheduleWidget(s, { language: "ru" }).html, /ТЕСТ13/u);
+});

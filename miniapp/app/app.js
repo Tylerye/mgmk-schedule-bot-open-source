@@ -509,6 +509,7 @@ function tick(visible = false) {
     // classes). Study and Search depend on the date, so they are rebuilt only
     // when it changes; rebuilding them every minute made photos blink.
     if (nextMinute !== minute) {
+      if (currentTab() === "groups" && state.teacherGroup && teacherMode() && document.visibilityState === "visible") redraw();
       if (currentTab() !== "schedule") invalidateRoot("schedule");
       if (currentTab() === "schedule" || (paintedDate !== date && ["find","study"].includes(currentTab()))) redraw({ clock: currentTab() === "schedule" && hidePast() });
       if (paintedDate !== date) { invalidateRoot("study"); invalidateRoot("find"); paintedDate = date; }

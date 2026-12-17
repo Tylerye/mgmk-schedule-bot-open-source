@@ -230,7 +230,7 @@ async function handle(request, env, route, mark = () => {}, context) {
   };
   // Recovering an interrupted album is not a new Mini App open.
   const opening = route === "bootstrap" && url.searchParams.get("sync") !== "media";
-  const bootstrap = async (v, accepted = false) => {
+  const bootstrap = async (v, resumeTeacher = false) => {
     const response = personal("miniapp/bootstrap", { v, ...(preview && { onboarding: true }), checkEntry: route === "bootstrap", lang: url.searchParams.get("lang"), countOpen: opening, ...(preview && opening && username && { previewUsername: username }) });
     const [result, application] = await Promise.all([response, preview ? teacherApplication(env.DB, id) : null]);
     const data = await result.json();
@@ -246,11 +246,11 @@ async function handle(request, env, route, mark = () => {}, context) {
     // student group at all, so "no-group" carries the request too.
     const shown = preview && (data.status === "ready" || data.status === "no-group");
     const teacher = shown ? applicationView(application) : null;
-    // A legacy approval may predate the current consent. Never trigger on
-    // an ordinary app open or a replay of an already accepted consent.
-    if (accepted && teacher?.status === "approved" && application.userId === id)
-      context?.waitUntil?.(issueFirstTeacherCard(env, application).catch(() => console.warn("teacher_first_card_deferred")));
     const subscription = data.subscription ?? data.settings;
+    // A successful consent or resume can make an approved profile eligible.
+    // Ordinary opens and replays of accepted consent never trigger delivery.
+    if (resumeTeacher && !subscription?.paused && teacher?.status === "approved" && application.userId === id)
+      context?.waitUntil?.(issueFirstTeacherCard(env, application).catch(() => console.warn("teacher_first_card_deferred")));
     delete data.subscription;
     const teacherSettings = teacher?.status === "approved" && subscription
       ? { sound: subscription.sound, paused: subscription.paused } : null;
@@ -381,7 +381,9 @@ async function handle(request, env, route, mark = () => {}, context) {
     const { kind, id: target, week } = input;
     if (!["teacher","group","room"].includes(kind) || (target !== undefined && (typeof target !== "string" || target.length > 180))
       || (week !== undefined && typeof week !== "boolean")) return fail(400);
-    return new Response((await personal("miniapp/directory", { kind, id: target, week })).body, { headers: jsonHeaders });
+    const personalWeek = kind === "teacher" && week === true && input.personalWeek === true;
+    return new Response((await personal("miniapp/directory", { kind, id: target, week,
+      ...(personalWeek && { personalWeek: true, english: preferences.lang === "en" }) })).body, { headers: jsonHeaders });
   }
   if (route === "thumbs") {
     const { itemId, files } = input;
@@ -430,5 +432,5 @@ async function handle(request, env, route, mark = () => {}, context) {
   await personal("inbox", { ...action, update_id, source: "miniapp", requirePrivacy: true,
     ...(teacherPreferences && { teacherPreferences: true }),
     ...(preview && action.action.startsWith("group:") && input.onboarding === true && { onboarding: true }) });
-  return bootstrap(1);
+  return bootstrap(1, teacherPreferences && action.action === "toggle:paused");
 }

@@ -64,8 +64,54 @@ async function editIfChanged({ client, store, logger, record, rendering, reason 
   return true;
 }
 
+// The caller holds the Main state lease. A crash after the intent is saved
+// cannot distinguish a lost reply from an accepted post. Keep that date
+// on hold across corrections until its receipt is reconciled.
+async function postCard(client, store, record, chatId, rendering, now) {
+  client.abortSignal?.throwIfAborted();
+  const replaces = record.messageId ?? null;
+  const prior = record.publicationAttempt;
+  if (prior?.chatId === chatId && prior.replaces === replaces) {
+    if (!prior.retryAt) throw new Error("Schedule publication needs receipt verification");
+    if (+now < prior.retryAt) throw new Error("Schedule publication waiting for Telegram cooldown");
+  }
+  const intent = { chatId, replaces, at: +now, status: "sending" };
+  record.publicationAttempt = intent;
+  try { await store.save(); }
+  catch (error) {
+    if (prior) record.publicationAttempt = prior;
+    else delete record.publicationAttempt;
+    throw error;
+  }
+  // The shared deadline can expire during the D1 write. No request has
+  // started here. After entering sendMessage an abort is ambiguous.
+  if (client.abortSignal?.aborted) {
+    delete record.publicationAttempt;
+    await store.save();
+    client.abortSignal.throwIfAborted();
+  }
+  try {
+    const message = await client.sendMessage(chatId, rendering.text, { replyMarkup: rendering.replyMarkup, customEmojiOnly: true });
+    if (!Number.isSafeInteger(message?.message_id) || message.message_id <= 0) throw new Error("Missing schedule receipt");
+    delete record.publicationAttempt;
+    return message;
+  } catch (error) {
+    if (error.apiRejected && error.errorCode >= 400 && error.errorCode < 500 && error.errorCode !== 408) {
+      if (error.errorCode === 429) {
+        intent.status = "retry";
+        intent.retryAt = Date.now() + Math.max(1, Number(error.parameters?.retry_after) || 60) * 1000;
+      } else delete record.publicationAttempt;
+    } else intent.status = "uncertain";
+    await store.save();
+    throw error;
+  }
+}
+
 async function ensurePublished({ client, store, config, logger, record, now, activeDate = null }) {
   const chatId = String(store.state.chatId);
+  const attempt = record.publicationAttempt;
+  if (attempt && (attempt.chatId !== chatId || attempt.replaces !== (record.messageId ?? null)))
+    delete record.publicationAttempt;
   if (record.messageId && !belongsToChat(record, chatId)) {
     delete record.messageId;
     delete record.renderHash;
@@ -87,7 +133,7 @@ async function ensurePublished({ client, store, config, logger, record, now, act
   }
 
   if (!record.messageId) {
-    const message = await client.sendMessage(chatId, rendering.text, { replyMarkup: rendering.replyMarkup, customEmojiOnly: true });
+    const message = await postCard(client, store, record, chatId, rendering, now);
     record.messageId = message.message_id;
     record.messageChatId = chatId;
     record.publishedScheduleHash = currentScheduleHash;
@@ -130,7 +176,7 @@ async function ensurePublished({ client, store, config, logger, record, now, act
   } catch (error) {
     if (!isMessageUneditable(error)) throw error;
     const oldMessageId = record.messageId;
-    const message = await client.sendMessage(chatId, correctedRendering.text, { replyMarkup: correctedRendering.replyMarkup, customEmojiOnly: true });
+    const message = await postCard(client, store, record, chatId, correctedRendering, now);
     record.messageId = message.message_id;
     record.messageChatId = chatId;
     acceptPublication();
@@ -256,7 +302,7 @@ export async function ensureDesiredState({ client, store, config, logger, now = 
   const desiredDate = desiredPinnedDate(store.state, config, now);
   const desiredRecord = desiredDate ? store.state.schedules[desiredDate] : null;
   const currentPin = store.state.pinnedSchedule;
-  if (desiredRecord && belongsToChat(desiredRecord, store.state.chatId)) {
+  if (desiredRecord && !desiredRecord.publicationAttempt && belongsToChat(desiredRecord, store.state.chatId)) {
     desiredRecord.viewMode ??= "compact";
     const desiredMessageId = desiredRecord.messageId;
     const pinChanged = String(currentPin?.chatId ?? "") !== String(store.state.chatId)

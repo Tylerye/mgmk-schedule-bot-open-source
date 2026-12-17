@@ -59,7 +59,13 @@ export function pageRows(items, pageWidth) {
   const tableRows = side => new Set(side.filter(item => /[¦|]/u.test(item.text)).map(item => Math.round(item.y))).size;
   if (!Number.isFinite(middle) || left.length + right.length !== items.length
     || tableRows(left) < 5 || tableRows(right) < 5) return groupRows(items);
-  return [...groupRows(left), ...groupRows(right)];
+  const a = groupRows(left), b = groupRows(right);
+  // A continuation sheet can end in the left column (18 Dec 2026).
+  // Only reverse complete columns with an unambiguous end marker.
+  const signature = row => /^Зам\.\s*директора/iu.test(row.line.trim());
+  if (signature(a.at(-1)) && /^[L└][-─]/u.test(a.at(-2).line.trim())
+    && !a.some(row => /РАСПИСАНИЕ/iu.test(row.line)) && !b.some(signature) && /^[¦|]/u.test(b[0].line.trim())) return [...b, ...a];
+  return [...a, ...b];
 }
 
 export async function extractPdf(rawSource) {

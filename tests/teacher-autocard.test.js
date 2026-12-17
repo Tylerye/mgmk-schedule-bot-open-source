@@ -272,3 +272,68 @@ test("idle teacher poll honors the issuance boundary and invalidates a changed p
   await publishApprovedTeachers(env, now = at("16:01"));
   assert.equal(calls, 3);
 });
+
+test("teacher resume restores the live deadline on the same receipt", async t => {
+  const { enqueuePersonalUpdate, processPersonalInbox } = await import("../src/personal/inbox.js");
+  const { store, calls, publish, drain, deliver } = await setup(t);
+  await publish(at("06:30")); await drain(at("06:30"));
+  for (const [update_id, time, paused] of [[-1,"07:00",1],[-2,"07:10",0]]) {
+    const now = at(time);
+    await enqueuePersonalUpdate(store, { userId: 101, update_id, source: "miniapp", teacherPreferences: true,
+      requirePrivacy: true, action: "toggle:paused" }, +now);
+    await processPersonalInbox(store, await store.first("SELECT * FROM inbox WHERE update_id=?", update_id), now);
+    const user = await store.user(101);
+    assert.equal(user.paused, paused);
+    assert.equal(user.next_due, paused ? null : +now);
+  }
+  await deliver(at("07:11"), true);
+  assert.equal((await store.user(101)).next_due, +at("08:15"));
+  await deliver(at("08:15"), true);
+  assert.equal(calls.at(-1).method, "editMessageText");
+  assert.equal(calls.at(-1).body.message_id, 11);
+  assert.equal(calls.filter(c => c.method === "sendMessage").length, 1);
+});
+
+test("late today displaces an early future teacher pin only until 16:00", async t => {
+  const { store, calls, source, publish, drain } = await setup(t);
+  await store.run("UPDATE users SET pin_date=NULL,pin_message_id=NULL");
+  await source("none", []);
+  await source("tomorrow", events, "2026-12-16");
+  await publish(at("04:08"), { start: true }); await drain(at("04:08"));
+  assert.equal((await store.user(101)).pin_date, "2026-12-16");
+  await source("today", events);
+  await publish(at("06:30")); await drain(at("06:30"));
+  assert.equal((await store.user(101)).pin_date, date);
+  const { enqueueDue } = await import("../src/personal/delivery.js");
+  await enqueueDue(store, +at("16:00"), 101, true);
+  await drain(at("16:00"));
+  assert.equal((await store.user(101)).pin_message_id, 11);
+  assert.deepEqual(calls.filter(c => c.method === "pinChatMessage").map(c => c.body.message_id), [11,12,11]);
+  assert.equal(calls.filter(c => c.method === "sendMessage").length, 2);
+});
+
+test("personal weeks isolate ambiguous initials without narrowing general search", async t => {
+  const { store, source, publish, drain } = await setup(t);
+  const { teacherWeek } = await import("../src/personal/teacher-day.js");
+  const { directoryView } = await import("../src/personal/miniapp-directory.js");
+  await source("short", [{ ...events[0], teacher: "Иванов А." }, events[1]]);
+  await publish(at("06:30")); await drain(at("06:30"));
+  await source("other", [{ ...events[2], teacher: "Иванов А.Б." }], "2026-12-16");
+  assert.equal(await publish(at("07:00")), "queued");
+  await drain(at("07:00"));
+  const updated = await store.card({ user_id: 101, group_id: teacherGroup }, date);
+  assert.deepEqual(updated.schedule.timeline.map(e => e.number), [2]);
+  assert.equal(updated.parts[0].id, 11);
+  assert.equal(await publish(at("07:01")), "skipped");
+  const query = { userId: 101, kind: "teacher", week: true, id: "иванов|аа" };
+  const day = async id => (await teacherWeek(store, { ...query, id, botDay: date }, at("07:00"))).days[0];
+  const personal = await day(query.id);
+  assert.deepEqual(personal.events.map(e => e.number), [2]);
+  assert.match(personal.notes[0], /инициалы.*1/u);
+  assert.equal((await day("иванов|аб")).events.length, 0);
+  assert.equal((await day("иванов|а")).events.length, 0);
+  const search = await directoryView(store, 101, query, at("07:00"));
+  assert.equal(search.days.find(d => d.date === date).events.length, 2);
+  await source("only", [], "2026-12-16");
+  assert.equal((await day(query.id)).events.length, 2);
+});
