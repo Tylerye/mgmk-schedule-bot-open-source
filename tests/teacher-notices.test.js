@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import personal from "../personal/worker.js";
-import { authorCopy, dispatchTeacherBatch } from "../cloudflare/teacher-batch.js";
+import { assignmentMessage, authorCopy, dispatchTeacherBatch } from "../cloudflare/teacher-batch.js";
 import { teacherHomework } from "../cloudflare/teacher-homework.js";
 import { TelegramClient } from "../src/telegram.js";
 import { audience, noticeRecipients, rememberPreview } from "../src/personal/teacher-notices.js";
@@ -330,5 +330,27 @@ for (const editing of [false, true]) test("latest correction during " + (editing
     if (user_id !== 100) assert.match(messages.at(-1).text, /latest/u);
     assert.match(messages[0].text, editing ? /ДЗ изменено/u : /Новое ДЗ/u);
     if (messages.length === 2) assert.match(messages[1].text, /ДЗ изменено/u);
+  }
+});
+
+test("period notices retain date, room and teacher across languages and mixed batches", () => {
+  const hour = { ...item, hour: "information_hour", room: "205" };
+  const tutor = { ...hour, hour: "curator_hour" };
+  for (const en of [false, true]) for (const edited of [false, true]) {
+    const user = { language: en ? "en" : "ru" };
+    for (const tasks of [[hour], [tutor, hour], [item, hour], [hour, item]]) {
+      const msg = assignmentMessage(config, user, tasks, edited);
+      assert.equal(msg.reply_markup.inline_keyboard[0][0].web_app.url, config.MINIAPP_URL);
+      const blocks = msg.text.split("\n\n");
+      for (const [i, task] of tasks.entries()) {
+        const block = blocks[i];
+        if (task.hour) {
+          assert.match(block, en ? /Date: / : /Дата: /);
+          assert.match(block, en ? /Room 205/ : /Кабинет 205/);
+          assert.doesNotMatch(block, /ДЗ|homework|Срок:|Due:/iu);
+          if (edited) assert.match(block, /обновление|updated/u);
+        } else assert.match(block, en ? /Due: / : /Срок: /);
+      }
+    }
   }
 });

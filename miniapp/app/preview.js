@@ -9,7 +9,9 @@ export let FIXED_TABS, owl, profileOwl, resetTabOrder, saveScene, saveTabOrder, 
 export let TeacherEntry, teacherSchedule, ThemeButton, openTeacherApply, TeacherWelcome, teacherGroups, teacherWeek;
 export let teacherMode = () => false, winterSeason = () => false, snow = () => {}, holdSnow = () => {};
 export let applyScheme = () => {
-  const scheme = webApp?.colorScheme;
+  let pref;
+  try { pref = localStorage.getItem("mgmk.theme"); } catch { /* Optional. */ }
+  const scheme = pref === "dark" || pref === "light" ? pref : webApp?.colorScheme;
   if (scheme === "light" || scheme === "dark") {
     document.documentElement.style.colorScheme = scheme;
     document.documentElement.dataset.scheme = scheme;

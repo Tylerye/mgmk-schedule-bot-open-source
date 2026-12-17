@@ -270,7 +270,7 @@ test("one week survives a timeout, previous week grants only its own subjects, t
   const { item } = await run(task, partial);
   const edit = { op: "edit", id: item.id, date: item.date, text: "№ 22" };
   assert.equal((await run(edit, partial)).item.text, edit.text);
-  await assert.rejects(run({ ...task, subject: "Физика" }, partial), { status: 400 });
+  await assert.rejects(run({ ...task, subject: "Физика" }, partial), { status: 503 });
   for (const input of [task, edit, { op: "options" }])
     await assert.rejects(run(input, async () => { throw Error("offline"); }), { status: 503 });
 });
@@ -685,25 +685,28 @@ test("assignment identity resolves unique shorthand only and checks corrected pu
   const other = sql.prepare("UPDATE teacher_settings SET value=? WHERE key='apply:2'");
   other.run(JSON.stringify({ ...teacher, key: "иванов|аб" }));
   assert.deepEqual((await run(open)).lessons, []);
-  await assert.rejects(run(edit), { status: 400, message: "lesson" });
+  assert.equal((await run({ ...open, group: task.group })).ambiguous, true);
+  assert.equal((await run({ ...open, group: "9Са" })).ambiguous, undefined);
+  assert.equal((await run({ ...open, group: task.group, subject: "Физика" })).ambiguous, undefined);
+  await assert.rejects(run(edit), { status: 400, message: "ambiguous" });
   other.run(JSON.stringify({ ...teacher, status: "pending", key: "иванов|аб" }));
   assert.equal((await run(open)).lessons.length, 1);
   const failed = async () => { throw new Error("offline"); };
   for (const action of [edit, task]) await assert.rejects(run(action, failed), { status: 503 });
   await publish("9Са", "2026-12-07", "Иванов А Б", 2);
-  for (const action of [edit, task]) await assert.rejects(run(action), { status: 400, message: "lesson" });
+  for (const action of [edit, task]) await assert.rejects(run(action), { status: 400, message: "ambiguous" });
   await publish("8Са", task.date, "Иванов А А", 3);
   assert.equal((await run(edit)).item.text, edit.text);
   other.run(JSON.stringify({ ...teacher, key: "иванов|а" }));
   const shortOwner = input => teacherHomework(env.DB, 2, input, read, null, now, "corrections");
   assert.deepEqual((await shortOwner(open)).lessons, []);
-  await assert.rejects(shortOwner(task), { status: 400, message: "lesson" });
+  await assert.rejects(shortOwner(task), { status: 400, message: "ambiguous" });
   assert.equal((await run(edit)).item.subject, saved.item.subject);
   await publish("8Са", task.date, "Петров В В", 4);
   for (const action of [edit, task]) await assert.rejects(run(action), { status: 400, message: "lesson" });
   await publish("8Са", task.date, "Иванов А А", 5);
   sql.prepare("UPDATE teacher_settings SET value=? WHERE key='apply:1'").run(JSON.stringify({ ...teacher, key: "иванов|а" }));
-  await assert.rejects(run(task), { status: 400, message: "lesson" });
+  await assert.rejects(run(task), { status: 400, message: "ambiguous" });
   sql.prepare("UPDATE teacher_settings SET value=? WHERE key='apply:1'").run(JSON.stringify(teacher));
   await assert.rejects(run({ ...task, text: "Late" }, async (...args) => {
     sql.exec("DELETE FROM teacher_settings WHERE key='apply:1'");

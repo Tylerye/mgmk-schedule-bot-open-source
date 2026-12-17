@@ -2,9 +2,30 @@
 // them, the screen says so instead of "Загружаем расписание…" forever.
 // The WebView version is shown to the user only.
 (function () {
+  // Resolve the palette before the stylesheet and deferred SDK paint the shell.
+  var pref;
+  try { pref = localStorage.getItem("mgmk.theme"); } catch (e) {}
+  function earlyScheme() {
+    try {
+      var scheme = pref === "dark" || pref === "light" ? pref : (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.colorScheme);
+      if (!scheme) {
+        var params = new URLSearchParams(location.hash.slice(1));
+        var bg = JSON.parse(params.get("tgWebAppThemeParams") || "{}").bg_color;
+        if (/^#[0-9a-f]{6}$/i.test(bg)) {
+          var rgb = bg.slice(1).match(/../g).map(function (v) { return parseInt(v, 16); });
+          scheme = Math.sqrt(.299 * rgb[0] * rgb[0] + .587 * rgb[1] * rgb[1] + .114 * rgb[2] * rgb[2]) < 120 ? "dark" : "light";
+        }
+      }
+      if (!scheme) scheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      document.documentElement.style.colorScheme = scheme;
+      document.documentElement.dataset.scheme = scheme;
+    } catch (e) {}
+  }
+  earlyScheme();
   var shown = false;
   var sdk = document.getElementById("telegram-sdk");
   if (sdk) sdk.addEventListener("load", function () {
+    earlyScheme();
     try { performance.mark("mgmk-sdk-ready"); } catch (e) { /* Optional timing. */ }
   });
   function started() { return document.documentElement.getAttribute("data-started") === "1"; }

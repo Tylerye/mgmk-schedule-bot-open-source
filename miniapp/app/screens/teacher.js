@@ -25,12 +25,28 @@ const store = {
 };
 
 // Light or dark in one tap, next to the day title.
+let revealingTheme = false;
 export function ThemeButton() {
   const dark = () => (document.documentElement.dataset.scheme ?? webApp?.colorScheme) === "dark";
   const el = button(null, "theme-quick", () => {
-    saveTheme(dark() ? "light" : "dark");
-    applyScheme();
-    el.replaceChildren(icon(dark() ? "sun" : "moon"));
+    if (revealingTheme) return;
+    const update = () => {
+      saveTheme(dark() ? "light" : "dark");
+      applyScheme();
+      el.replaceChildren(icon(dark() ? "sun" : "moon"));
+    };
+    if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches
+      || !CSS.supports("clip-path", "circle(0px at 0px 0px)")) { update(); return; }
+    const root = document.documentElement, rect = el.getBoundingClientRect();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    const radius = Math.ceil(Math.hypot(Math.max(x, innerWidth-x), Math.max(y, innerHeight-y)));
+    root.style.setProperty("--reveal-origin", x + "px " + y + "px");
+    root.style.setProperty("--reveal-radius", radius + "px");
+    root.classList.add("theme-reveal");
+    revealingTheme = true;
+    const finish = () => { root.classList.remove("theme-reveal"); revealingTheme = false; };
+    try { document.startViewTransition(update).finished.then(finish, finish); }
+    catch { finish(); update(); }
   });
   el.setAttribute("aria-label", en() ? "Light or dark" : "Светлая или темная");
   el.append(icon(dark() ? "sun" : "moon"));
@@ -121,11 +137,13 @@ export function TeacherEntry() {
       en() ? "Curator request declined" : "Заявку на кураторство не подтвердили"));
     const change = item.curator ? (en() ? "Change" : "Сменить")
       : (en() ? "Add the group you curate" : "Добавить группу, где вы куратор");
-    if (!pending) text.append(button(change, "link curator-action", openCuratorChange));
+    const actions = make("div", null, "curator-actions");
+    text.append(actions);
+    if (!pending) actions.append(button(change, "link curator-action", openCuratorChange));
     if (item.curator || pending) {
       const label = item.curator ? (en() ? "Stop curating" : "Снять кураторство")
         : (en() ? "Cancel request" : "Отменить заявку");
-      text.append(button(label, "link curator-action", async () => {
+      actions.append(button(label, "link curator-action", async () => {
         if (await confirmAction(label + "?", label)) await sendCurator({ op: "curator-remove" });
       }));
     }
@@ -381,14 +399,14 @@ function HomeworkCard(item) {
 
 let assignmentOptions;
 const assignmentScope = () => JSON.stringify([teacherOf()?.key, teacherOf()?.curator, today()]);
-function loadAssignmentOptions() {
-  const key = assignmentScope();
+function loadAssignmentOptions({ group, subject } = {}) {
+  const key = JSON.stringify([assignmentScope(), group, subject]);
   if (assignmentOptions?.key === key && assignmentOptions.until > Date.now()) return assignmentOptions.promise;
   const entry = { key, until: Infinity };
-  entry.promise = api("teacher-hw", { op: "options" }).then(result => {
+  entry.promise = api("teacher-hw", { op: "options", group, subject }).then(result => {
     if (!Array.isArray(result.lessons)) throw new Error("options");
     entry.until = Date.now() + 60000;
-    return result.lessons;
+    return result;
   }).catch(error => {
     if (assignmentOptions === entry) assignmentOptions = null;
     throw error;
@@ -407,8 +425,8 @@ export async function assignSheet(preset = {}) {
   openingAssignment = true;
   const tab = currentTab(), scope = assignmentScope(), selection = state.teacherGroup, trigger = document.activeElement;
   trigger?.setAttribute("aria-busy", "true");
-  let lessons;
-  try { lessons = await loadAssignmentOptions(); }
+  let options;
+  try { options = await loadAssignmentOptions(preset.edit ?? preset); }
   catch (error) { say(assignError(error)); return; }
   finally {
     assignmentOptions = null;
@@ -419,7 +437,7 @@ export async function assignSheet(preset = {}) {
     || (tab === "groups" && selection !== state.teacherGroup)) return;
   const editing = preset.edit ?? null, date = today();
   const currentTime = nowTime();
-  lessons = lessons.filter(l => !l.hour || (l.group === teacherOf()?.curator
+  const lessons = options.lessons.filter(l => !l.hour || (l.group === teacherOf()?.curator
     && (l.date > date || (l.date === date && l.start > currentTime))));
   const draft = editing ? { group: editing.group, subject: editing.subject, date: editing.date, text: editing.text }
     : { group: preset.group ?? null, subject: null, date: null, text: "" };
@@ -439,24 +457,31 @@ export async function assignSheet(preset = {}) {
   };
   if (!editing && lessons.length) {
     const choices = lessons.filter(e => e.group === preset.group);
-    const pool = choices.length ? choices : lessons;
+    const pool = preset.group ? choices : lessons;
     const time = nowTime();
     const past = pool.filter(e => e.date === date && e.start && e.start <= time);
     const base = past[past.length - 1] ?? pool.find(e => e.date >= date) ?? pool[0];
-    draft.group = base.group;
-    draft.subject = base.subject;
+    if (base) { draft.group = base.group; draft.subject = base.subject; }
   }
   Sheet(editing ? (en() ? "Edit homework" : "Изменить ДЗ") : en() ? "Homework for a group" : "ДЗ группе", parent => {
-    if (!lessons.length) {
-      parent.append(EmptyState(en() ? "No subjects available for homework" : "Пока нет предметов для выдачи ДЗ"));
+    const unavailable = options.partial ? assignError({ status: 503 }) : options.ambiguous
+      ? (en() ? "Some classes could not be assigned because the teacher’s initials are ambiguous" : "Часть занятий недоступна: в расписании неоднозначно указаны инициалы преподавателя")
+      : (en() ? "No classes available for this group" : "Для этой группы нет доступных занятий");
+    if (!lessons.length && !draft.group) {
+      parent.append(EmptyState(options.partial || options.ambiguous ? unavailable : en() ? "No classes available for homework" : "В расписании нет занятий для выдачи ДЗ"));
       return;
     }
     const names = [...new Set(lessons.map(e => e.group))].sort((a, b) => collator.compare(a, b));
+    if (draft.group && !names.includes(draft.group)) names.unshift(draft.group);
     const curator = names.indexOf(teacherOf()?.curator);
     if (curator > 0) names.unshift(names.splice(curator, 1)[0]);
     if (editing) {
       const match = subjectsOf(editing.group).find(s => subjectId(s) === subjectId(editing.subject));
-      if (!match) { parent.append(EmptyState(assignError({ status: 400, reason: "lesson" }))); return; }
+      if (!match) {
+        const reason = editing.hour ? "period" : options.ambiguous ? "ambiguous" : "lesson";
+        parent.append(make("b", editing.group), EmptyState(assignError({ status: options.partial ? 503 : 400, reason })));
+        return;
+      }
       draft.subject = match;
     }
     fit();
@@ -474,6 +499,7 @@ export async function assignSheet(preset = {}) {
       parent.append(fixed);
     } else parent.append(pick(en() ? "Group" : "Группа", names, draft.group, value => { draft.group = value; draft.auto = true; }));
     const subjects = editing ? [] : subjectsOf(draft.group);
+    if (!editing && !subjects.length) { parent.append(EmptyState(unavailable)); return; }
     if (subjects.length) parent.append(pick(en() ? "Subject" : "Предмет", subjects, draft.subject, value => { draft.subject = value; draft.auto = true; }, labelOf));
     const dates = datesOf(draft.group, draft.subject);
     const hour = period(draft.subject);
@@ -531,6 +557,8 @@ export async function assignSheet(preset = {}) {
 // Say what went wrong instead of a bare "failed".
 function assignError(error) {
   const status = error?.status;
+  if (status === 400 && error.reason === "ambiguous") return en() ? "The teacher’s initials are ambiguous for this class" : "В этом занятии неоднозначно указаны инициалы преподавателя";
+  if (status === 400 && error.reason === "period") return en() ? "This period is unavailable on the selected date. Reopen the form" : "На выбранную дату этот час недоступен. Откройте форму заново";
   if (status === 400 && error.reason === "room") return en() ? "Check the room" : "Проверьте кабинет";
   if (status === 400 && error.reason === "date") return en() ? "Choose a date from today through the next 30 days" : "Выберите срок на сегодня или на один из следующих 30 дней";
   if (status === 400 && error.reason === "lesson") return en() ? "This group has no such subject now. Reopen the form" : "Этого предмета у группы сейчас нет. Откройте форму заново";
@@ -538,7 +566,7 @@ function assignError(error) {
   if (status === 429) return en() ? "That is 20 tasks for today, the limit" : "На сегодня уже 20 заданий, это предел";
   if (status === 403) return en() ? "Your teacher access is not confirmed" : "Доступ преподавателя не подтвержден";
   if (status === 409) return en() ? "The task has changed. Open it again" : "Задание уже изменилось. Откройте его еще раз";
-  if (status === 503) return en() ? "Your timetable is loading slowly. Try again in a minute" : "Ваше расписание долго загружается. Попробуйте через минуту";
+  if (status === 503) return en() ? "Could not load the timetable. Try again later" : "Не удалось загрузить расписание. Попробуйте позже";
   if (error?.name === "TimeoutError" || error?.name === "AbortError")
     return en() ? "No response within 30 seconds" : "Нет ответа за 30 секунд";
   return status ? (en() ? "Could not finish (code " : "Не получилось (код ") + status + ")"

@@ -81,9 +81,10 @@ export function assignmentText(item, en, branded, mergedIndex = -1, edited = fal
     : "января февраля марта апреля мая июня июля августа сентября октября ноября декабря").split(" ")[date.getUTCMonth()];
   const subject = escapeHtml(hourName(item.hour, en) ?? subjectLabel(item.subject));
   const title = themeIcon("homework", branded) + " <b>" + (edited ? (en ? "Homework updated" : "ДЗ изменено") : en ? "New homework" : "Новое ДЗ");
-  const heading = mergedIndex < 0 ? title + ": " + subject + "</b>"
+  const heading = item.hour ? themeIcon("homework", branded) + " <b>" + subject
+    + (edited ? (en ? " · updated" : " · обновление") : "") + "</b>" : mergedIndex < 0 ? title + ": " + subject + "</b>"
     : (mergedIndex === 0 ? title + "</b>\n" : "") + "<b>" + subject + "</b>";
-  const due = (en ? "Due: " : "Срок: ") + weekday + ", " + date.getUTCDate() + " " + month;
+  const due = (item.hour ? (en ? "Date: " : "Дата: ") : (en ? "Due: " : "Срок: ")) + weekday + ", " + date.getUTCDate() + " " + month;
   const teacher = escapeHtml(item.teacher.replace(/(\p{Lu}\.)\s+(?=\p{Lu}\.)/gu, "$1"));
   return heading + "\n" + due + "\n" + (en ? "Teacher: " : "Преподаватель: ") + teacher
     + "\n<blockquote>" + escapeHtml(assignmentDetails(item, en)) + "</blockquote>";

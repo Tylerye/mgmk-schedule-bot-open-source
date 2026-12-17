@@ -2,7 +2,7 @@ import { escapeHtml } from "../src/schedule/format.js";
 import { createHash } from "node:crypto";
 import { isMessageNotModified, TelegramClient } from "../src/telegram.js";
 import { assignmentText, noticeKeyboard } from "../src/personal/teacher-notices.js";
-import { subjectLabel } from "../miniapp/app/subjects.js";
+import { hourName, subjectLabel } from "../miniapp/app/subjects.js";
 import { themeIcon } from "../src/chat-theme.js";
 
 // Same transaction as insertPair. Each new assignment is due immediately.
@@ -40,7 +40,7 @@ const copyPath = id => '$.copies."' + id + '"';
 // Only a fresh insert gets this callback. Neither cron nor retries resend it.
 export async function authorCopy(env, author, item, groupKey, { lang, sound = true } = {}) {
   const prefix = "thwj:" + author + ":" + groupKey + ":";
-  const body = message(env, { user_id: author, language: lang, sound }, [item]);
+  const body = assignmentMessage(env, { user_id: author, language: lang, sound }, [item]);
   body.text += (lang === "en" ? "\nSent to group " : "\nОтправлено группе ") + escapeHtml(item.group);
   let status;
   try {
@@ -76,13 +76,14 @@ async function live(env, job) {
   return { eligible, items, nextAt };
 }
 
-function message(env, user, items, edited = false) {
+export function assignmentMessage(env, user, items, edited = false) {
   const en = user.language === "en";
   const url = env.MINIAPP_URL || env.WORKER_PUBLIC_ORIGIN.replace(/\/$/u, "") + "/app/";
   const lines = [];
+  const groupedHomework = items.length > 1 && items.every(item => !item.hour);
   let size = 0;
   for (const item of items) {
-    const line = assignmentText(item, en, true, items.length > 1 ? lines.length : -1, edited);
+    const line = assignmentText(item, en, true, groupedHomework ? lines.length : -1, edited);
     const length = line.replace(/&(?:amp|lt|gt|quot|#39);/gu, "_").length;
     if (size + length > 4000) {
       lines.push((en ? "More in the app · " : "Еще в приложении · ") + (items.length - lines.length));
@@ -98,7 +99,8 @@ function message(env, user, items, edited = false) {
 function changeMessage(env, user, subject, removed) {
   const en = user.language === "en";
   const label = escapeHtml(subjectLabel(subject));
-  const text = en ? label + (removed ? " homework was deleted" : " homework was changed")
+  const hour = ["curator_hour", "information_hour"].find(type => hourName(type) === subject);
+  const text = hour ? hourName(hour, en) + (en ? (removed ? " · deleted" : " · updated") : (removed ? " · запись удалена" : " · обновление")) : en ? label + (removed ? " homework was deleted" : " homework was changed")
     : "ДЗ по предмету «" + label + "» " + (removed ? "удалено" : "изменено");
   return { chat_id: user.user_id, text: themeIcon("homework", true) + " " + text, parse_mode: "HTML",
     disable_notification: !user.sound,
@@ -206,10 +208,10 @@ export async function dispatchTeacherBatch(env, { clock = Date.now, wait = sleep
         const short = () => changeMessage(env, user, subject, job.removed);
         try {
           if (!updating) {
-            const result = await api.call("sendMessage", message(env, user, snapshot.items));
+            const result = await api.call("sendMessage", assignmentMessage(env, user, snapshot.items));
             if (Number.isSafeInteger(result?.message_id)) entry.messageId = result.message_id;
           } else if (entry.messageId) {
-            const body = job.removed ? short() : message(env, user, snapshot.items, true);
+            const body = job.removed ? short() : assignmentMessage(env, user, snapshot.items, true);
             const { disable_notification, ...edit } = body;
             try { await api.call("editMessageText", { ...edit, message_id: entry.messageId }); }
             catch (error) {

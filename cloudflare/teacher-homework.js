@@ -129,7 +129,7 @@ function matchesAssignment(id, candidate, keys, seats, complete) {
   return true;
 }
 
-async function options(db, personal, teacher, previewUsername, now, scope, fresh) {
+async function options(db, personal, teacher, previewUsername, now, scope, fresh, feedback) {
   const today = day(now);
   const monday = addDays(today, -((new Date(today).getUTCDay() + 6) % 7));
   const deadline = AbortSignal.timeout(6000);
@@ -148,6 +148,7 @@ async function options(db, personal, teacher, previewUsername, now, scope, fresh
     } finally { deadline.removeEventListener("abort", abort); }
   }));
   const good = results.filter(r => r.status === "fulfilled");
+  feedback.partial = good.length < results.length;
   if (!good.length) throw new InputError(503, "directory");
   // Keep one spelling for equivalent subjects across weeks.
   const groups = new Map(), labels = new Map(), unique = new Map();
@@ -164,7 +165,12 @@ async function options(db, personal, teacher, previewUsername, now, scope, fresh
     for (const seat of seats.results) if (typeof seat.id === "string") approved.push(seat.id);
   }
   for (const result of good) for (const { assignmentKey, ...lesson } of result.value.lessons) {
-    if (!matchesAssignment(teacher.key, assignmentKey, keys, approved, good.length === results.length)) continue;
+    if (!matchesAssignment(teacher.key, assignmentKey, keys, approved, good.length === results.length)) {
+      if (assignmentKey && good.length === results.length) {
+        feedback.denied.add(canonical(lesson.group) + ":" + subjectId(lesson.subject));
+      }
+      continue;
+    }
     const id = subjectId(lesson.subject);
     if (!id) continue;
     const group = canonical(lesson.group);
@@ -204,9 +210,14 @@ async function allowedLesson(getLessons, group, subject, date, room) {
   if (!requested || !isGroupLabel(requested) || !course) throw new InputError(400, "lesson");
   const key = subjectId(course);
   const hour = ["curator_hour", "information_hour"].find(type => subjectId(hourName(type)) === key);
-  const lesson = (await getLessons()).find(item => canonical(item.group) === canonical(requested)
+  const { lessons, feedback } = await getLessons();
+  const lesson = lessons.find(item => canonical(item.group) === canonical(requested)
     && subjectId(item.subject) === key && item.hour === hour && (!hour || item.date === date));
-  if (!lesson) throw new InputError(400, "lesson");
+  if (!lesson) {
+    if (feedback.partial) throw new InputError(503, "directory");
+    const ambiguous = feedback.denied.has(canonical(requested) + ":" + key);
+    throw new InputError(400, hour ? "period" : ambiguous ? "ambiguous" : "lesson");
+  }
   if (!hour) return { group: lesson.group, subject: lesson.subject };
   const place = field(room, 40);
   if (!place) throw new InputError(400, "room");
@@ -324,8 +335,16 @@ export async function teacherHomework(db, userId, input, personal, previewUserna
   if (input.op === "list") return { ok: true, items: rows(await teacherList(db, prefix).all()) };
   // Only browsing may use Main's TTL. Personal checks the publication and
   // weekly plan versions before serving its own cached rows on every write.
-  const getLessons = () => options(db, personal, teacher, previewUsername, now, origin, input.op !== "options");
-  if (input.op === "options") return { ok: true, lessons: await getLessons() };
+  const feedback = { denied: new Set() };
+  const getLessons = async () => ({ lessons: await options(db, personal, teacher, previewUsername, now, origin, input.op !== "options", feedback), feedback });
+  if (input.op === "options") {
+    const { lessons } = await getLessons();
+    const group = field(input.group, 24), course = field(input.subject, 80);
+    const prefix = group && isGroupLabel(group) ? canonical(group) + ":" : null;
+    const ambiguous = prefix ? (course ? feedback.denied.has(prefix + subjectId(course))
+      : [...feedback.denied].some(key => key.startsWith(prefix))) : !lessons.length && feedback.denied.size > 0;
+    return { ok: true, lessons, ...(feedback.partial && { partial: true }), ...(ambiguous && { ambiguous: true }) };
+  }
   // Replaying an issued ID is read-only, even after the merge window.
   if (input.op === "add" && input.id !== undefined) {
     const { item } = await findItem(db, prefix, input.id);

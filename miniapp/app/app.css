@@ -68,6 +68,7 @@
     --amber:linear-gradient(135deg,#f4b65e 0%,#e48e3c 55%,#cc6b28 100%);
     --shadow:none; --island-shadow:rgb(0 0 0 / .5); --now-shadow:rgb(230 140 50 / .45);
   }
+  :root[data-scheme="light"] { --bg:#f6f1e9; --surface:#fffaf2; --raised:#fff; --ink:#22180f; --ink-2:#4b3a2a; --hint:#76644f; --accent:#b5621a; --link:#9c520f; --danger:#c4402f; --line:rgba(60,40,20,.1); --fill:rgba(60,40,20,.07) }
 }
 * { box-sizing:border-box }
 [hidden] { display:none !important }
@@ -715,7 +716,9 @@ button:focus:not(:focus-visible) { outline:none }
 .teacher-card small { color:var(--hint); font-size:13px }
 .teacher-card b { display:block; font-size:18px }
 .teacher-card span { display:block; color:var(--hint); font-size:14px }
-.curator-action { display:block; font-size:14px }
+.teacher-card > div { min-width:0 }
+.curator-actions { display:flex; flex-wrap:wrap; gap:0 12px }
+.curator-actions .curator-action { min-height:44px; height:auto; padding:4px 0; line-height:1.35; text-align:start; white-space:normal; overflow-wrap:anywhere; font-size:0.9375rem }
 .teacher-more { padding:var(--s2) var(--s4); color:var(--hint); font-size:14px }
 .curator { display:grid; gap:var(--s3); margin-top:var(--s4) }
 .curator h3 { font-size:15px; font-weight:700 }
@@ -900,3 +903,8 @@ button:focus:not(:focus-visible) { outline:none }
 .modest .lesson::after,.modest .soft::after { display:none }
 .modest .perch > .owl { filter:none }
 .day-list.neighbor { will-change:transform }
+
+.theme-reveal * { transition:none !important }
+.theme-reveal::view-transition-old(root),.theme-reveal::view-transition-new(root) { animation:none; mix-blend-mode:normal }
+.theme-reveal::view-transition-new(root) { animation:theme-circle 420ms ease-out both }
+@keyframes theme-circle { from { clip-path:circle(0 at var(--reveal-origin)) } to { clip-path:circle(var(--reveal-radius) at var(--reveal-origin)) } }
