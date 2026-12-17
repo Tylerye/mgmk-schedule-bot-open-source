@@ -210,20 +210,24 @@ test("homework and ideas links open once after the first eligible ready bootstra
     part("function applyBootstrap(", "let bootDate,"),
     "({ render, applyBootstrap })",
   ].join("\n");
-  const launch = search => {
+  const launch = (search, webApp = null) => {
     const calls = [], ideasScreen = () => {}, state = { data: null, lang: "ru" };
+    const releaseHistory = () => {};
     const document = { documentElement: { setAttribute() {}, classList: { toggle() {} } }, querySelector: () => ({ append() {} }) };
     const handlers = runInNewContext(script, {
       URLSearchParams, location: { search }, state, document, ideasScreen, snow() {}, winterSeason: () => false,
-      setTabs() {}, tabLayout: () => [[]], openTeacherApply() {},
+      setTabs() {}, tabLayout: () => [[]], openTeacherApply() { calls.push("teacher"); },
+      TeacherWelcome() {}, chooseFirstGroup(groups) { calls.push(groups[0].id); },
+      setTimeout(fn) { fn(); }, releaseHistory,
       notice: "loading", syncing: 0, foreground: false, consentPolicy: false, renderedData: undefined,
-      renderedPending: undefined, renderedFlash: undefined, status: {}, progress: {}, webApp: null,
+      renderedPending: undefined, renderedFlash: undefined, status: {}, progress: {}, webApp,
       previewReady: true, recoverAlbums() {}, accept: result => { state.data = result; }, words: () => ({}), legalWords: () => ({}),
       fadeNote() {}, discardCache() {}, Screen: () => ({}), renderLegal() {},
       showShell: ready => calls.push(ready ? "ready" : "waiting"),
       switchTab: (name, { root, then }) => { assert.equal(root, true); calls.push(name); then(); },
       openHomeworkDay: date => calls.push(date),
-      push: screen => { assert.equal(screen, ideasScreen); calls.push("ideas"); },
+      push: screen => { if (screen === releaseHistory) calls.push("updates");
+        else { assert.equal(screen, ideasScreen); calls.push("ideas"); } },
     });
     return { ...handlers, calls, state };
   };
@@ -249,6 +253,15 @@ test("homework and ideas links open once after the first eligible ready bootstra
   disabled.applyBootstrap({ status: "ready", ideas: true });
   disabled.render();
   assert.deepEqual(disabled.calls, ["ready", "ready"]);
+  const news = launch("?open=updates");
+  for (let i=0;i<2;i++) { news.applyBootstrap({ status: "ready" }); news.render(); }
+  assert.deepEqual(news.calls, ["ready","profile","updates","ready"]);
+  for (const [search, expected] of [["?open=groups","8CA"],["?teacher=1","teacher"],["","teacher"]]) {
+    const welcome = launch(search, { initDataUnsafe: { start_param: search ? "" : "teacher" } });
+    welcome.applyBootstrap({ status:"no-group", preview:true, onboardGroups:[{ id:"8CA" }] });
+    welcome.render(); welcome.render();
+    assert.deepEqual(welcome.calls, ["waiting",expected,"waiting"]);
+  }
   for (const search of ["", "?open=profile"]) {
     const ordinary = launch(search);
     ordinary.applyBootstrap({ status: "ready", ideas: true });

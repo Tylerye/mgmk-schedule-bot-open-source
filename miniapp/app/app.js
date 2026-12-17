@@ -2,8 +2,8 @@ import { hidePast, state, initData, webApp, words, haptic, today, untilNextMinut
 import { startNav, showShell, hasOverlay, redraw, currentTab, invalidateRoot, push, setTabs, switchTab } from "./nav.js";
 import { schedule, followNewDay } from "./screens/schedule.js";
 import { study, openHomeworkDay } from "./screens/study.js";
-import { find, clearDirectory } from "./screens/find.js";
-import { profile, renderLegal } from "./screens/profile.js";
+import { find, clearDirectory, chooseFirstGroup } from "./screens/find.js";
+import { profile, renderLegal, releaseHistory } from "./screens/profile.js";
 import { ideasScreen } from "./screens/ideas.js";
 import { button, Card, icon, LargeTitle, make, Screen } from "./ui.js";
 import { legalWords } from "./legal.js";
@@ -40,7 +40,11 @@ const policyOnly = page.get("policy") === "1";
 let openIdeasOnBootstrap = !policyOnly && page.get("open") === "ideas";
 let openIdeasAfterRender = false;
 // The bot's "I am a teacher" button opens the request at once (preview).
-let openTeacherOnBootstrap = !policyOnly && page.get("teacher") === "1", openTeacherAfterRender = false;
+let openTeacherOnBootstrap = !policyOnly && (page.get("teacher") === "1"
+  || webApp?.initDataUnsafe?.start_param === "teacher" || page.get("tgWebAppStartParam") === "teacher");
+let openTeacherAfterRender = false;
+let openGroups = !policyOnly && page.get("open") === "groups";
+let openUpdates = !policyOnly && page.get("open") === "updates", updatesAfterRender = false;
 const linkedDate = page.get("homework");
 let homeworkLink = !policyOnly && /^\d{4}-\d{2}-\d{2}$/u.test(linkedDate)
   && Number.isFinite(Date.parse(linkedDate)) && new Date(linkedDate).toISOString().slice(0,10) === linkedDate ? linkedDate : null;
@@ -127,6 +131,9 @@ export function render(uploadOnly) {
   } else if (openIdeasAfterRender) {
     openIdeasAfterRender = false;
     switchTab("profile", { root: true, then: () => push(ideasScreen) });
+  } else if (updatesAfterRender) {
+    updatesAfterRender = false;
+    switchTab("profile", { root: true, then: () => push(releaseHistory) });
   }
   renderedData = state.data; renderedPending = state.pending; renderedFlash = state.flash;
   if (policyOnly || (!state.data && notice !== "loading" && webApp)) {
@@ -163,6 +170,11 @@ export function render(uploadOnly) {
     if (notice === "no-group" && teacherCover) {
       TeacherWelcome(cover, teacherCover.teacher, teacherCover.onboardGroups);
       if (openTeacherOnBootstrap && !teacherCover.teacher) setTimeout(openTeacherApply, 0);
+      else if (openGroups && teacherCover.onboardGroups?.length) {
+        const groups = teacherCover.onboardGroups;
+        setTimeout(() => chooseFirstGroup(groups), 0);
+      }
+      openGroups = false;
       openTeacherOnBootstrap = false;
       return;
     }
@@ -386,6 +398,8 @@ function applyBootstrap(result) {
     openIdeasOnBootstrap = false;
     openTeacherAfterRender = openTeacherOnBootstrap && Boolean(state.data.preview) && !state.data.teacher;
     openTeacherOnBootstrap = false;
+    updatesAfterRender = openUpdates;
+    openUpdates = openGroups = false;
   } else {
     state.data = null; discardCache(); notice = result.status;
     if (notice === "consent") {
