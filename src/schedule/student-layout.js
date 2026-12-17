@@ -63,26 +63,15 @@ function readRow(rows, index) {
   if (!geo || !/[¦|]/u.test(geo.text)) return raw;
   const { text, edges } = geo;
   if (raw !== text) {
-    // The projected line alone lost a digit or a rule. No replacements
+    // The projected line alone lost a number or a rule. No replacements
     // of arbitrary subject/teacher text or conflicting explicit numbers.
-    if (raw.length === text.length) {
-      let missing = -1;
-      for (let i = 0; i < text.length; i++) {
-        if (raw[i] === text[i]) continue;
-        if (missing !== -1 || raw[i] !== " ") { missing = -1; break; }
-        missing = i;
-      }
-      if (missing >= 0 && edges[0] === 0 && (edges.length === 6 || edges.length === 5)
-          && numbered(cells(text)) && (edges.includes(missing)
-            || (missing > edges[1] && missing < edges[2] && /\d/u.test(text[missing])
-              && !cells(raw)[2]))) return text;
-    }
-    if (text.length === raw.length + 1 && numbered(cells(text)) && edges[0] === 0
-        && (edges.length === 5 || edges.length === 6)) {
-      const digit = text.indexOf(cells(text)[2], edges[1]+1);
-      if ([...edges, digit].some(i => text.slice(0, i) + text.slice(i+1) === raw)) return text;
-    }
     const a = cells(raw), b = cells(text);
+    if (numbered(b) && edges[0] === 0 && (edges.length === 5 || edges.length === 6)) {
+      const erased = (i, length) => ["", " ".repeat(length)].some(blank =>
+        text.slice(0, i) + blank + text.slice(i+length) === raw);
+      if ((!a[2] && erased(text.indexOf(b[2], edges[1]+1), b[2].length))
+          || edges.some(i => erased(i, 1))) return text;
+    }
     if (a[1] !== b[1] && (isGroupLabel(a[1]) || isGroupLabel(b[1])))
       throw Error("Conflicting student group coordinates");
     if (a[2] !== b[2] && (numbered(b) || numbered(a))) rows[index].fault = "lesson_number";
@@ -144,15 +133,26 @@ function brokenPair(rows, i) {
   });
 }
 
+// A blank at the end has no following number to reveal a gap. A parallel
+// class needs a different teacher and a compatible subject. The college also
+// schedules pre-conscription and medical training in parallel.
+const key = s => (s ?? "").toUpperCase().replaceAll("Ё", "Е").replace(/[.\s]/gu, "");
+function parallelSubjects(a, b) {
+  return a === b || (a === "ДПЮ" && b === "МЕДПОДГОТОВКА")
+    || (b === "ДПЮ" && a === "МЕДПОДГОТОВКА");
+}
+
 function checkBlocks(rows) {
-  let previous, pending, label;
+  let previous, pending, label, leading, tail, subject;
+  const teachers = new Set();
   for (const [i, row] of rows.entries()) {
     const c = row.fields;
     const next = rows[i+1];
+    const unnumbered = c.length === 7 && !c[0] && !c[6] && !c[2] && c[3] && (c[4] || c[5]);
     // The group name is sometimes printed on line two. Only move the
     // boundary with a full-width horizontal rule and consecutive numbers.
-    if (!c[1] && numbered(c) && /^\+(?:-+\+){5}$/u.test(rows[i-1]?.line)) {
-      if (next && isGroupLabel(next.fields[1]) && numbered(next.fields)
+    if (!c[1] && (numbered(c) || unnumbered) && /^\+(?:-+\+){5}$/u.test(rows[i-1]?.line)) {
+      if (numbered(c) && next && isGroupLabel(next.fields[1]) && numbered(next.fields)
           && +next.fields[2] === +c[2] + 1 && aligned(row.geo, next.geo)
           && !row.fault && !next.fault && aligned(row.geo, rows[i-1].geo)
           && row.geo.edges.length === 6 && same(row.geo.edges, next.geo.edges)
@@ -162,10 +162,19 @@ function checkBlocks(rows) {
     }
     const group = row.groupStart ?? c[1];
     if (isGroupLabel(group) && group !== label) {
+      if (tail) tail.ambiguous = true;
       label = group;
-      previous = pending = undefined;
+      previous = pending = leading = tail = undefined;
     }
     if (numbered(c)) {
+      // Entirely unnumbered blocks (including exams with a room and
+      // teacher) remain statuses. A lesson-shaped prefix of a numbered
+      // block cannot safely be treated as a status or assigned number 1.
+      if (leading) leading.ambiguous = true;
+      leading = tail = undefined;
+      if (+c[2] !== previous) teachers.clear();
+      subject = key(c[3]);
+      teachers.add(key(c[5]));
       // A parallel lesson followed by a gap and a lost number are
       // indistinguishable without a glyph. Quarantine from the first
       // uncertain continuation. A plain gap has no such row.
@@ -174,11 +183,21 @@ function checkBlocks(rows) {
       const duplicate = +c[2] === previous && above && same(c.slice(2), above.slice(2));
       previous = +c[2];
       pending = duplicate ? row : undefined;
-    } else if (previous && !c[2] && c[3] && (c[4] || c[5]) && !lessonMark(c[1])) {
-      if (brokenPair(rows, i)) row.ambiguous = true;
-      pending ??= row;
+    } else if (unnumbered && !row.uncertainBoundary) {
+      if (!previous) {
+        leading ??= row;
+        continue;
+      }
+      const teacher = key(c[5]);
+      if (!teacher || teachers.has(teacher) || !parallelSubjects(subject, key(c[3]))) tail ??= row;
+      teachers.add(teacher);
+      if (!lessonMark(c[1])) {
+        if (brokenPair(rows, i)) row.ambiguous = true;
+        pending ??= row;
+      }
     }
   }
+  if (tail) tail.ambiguous = true;
   for (const row of rows) if (row.ambiguous) row.fault = "lesson_number";
 }
 

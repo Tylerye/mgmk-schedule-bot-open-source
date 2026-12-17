@@ -50,7 +50,7 @@ test("one extraction recovers a projected digit or rule and keeps all hashes and
 
 test("no original glyph means no guessed subgroup, teacher or room, with a safe suffix and PDF", () => {
   const ambiguous = middle.replace("4", " ");
-  const pdf = fixture(first, ambiguous, last, lesson("", "", "Химия", "402"), other);
+  const pdf = fixture(first, ambiguous, last, lesson("", "", "Химия", "402", "Образец В В"), other);
   const result = all(pdf);
   assert.throws(() => main(pdf), /Invalid lesson number/);
   const [s, neighbor] = result.schedules.map(compactSchedule);
@@ -68,6 +68,80 @@ test("no original glyph means no guessed subgroup, teacher or room, with a safe 
   const card = renderPersonal(s, { language: "ru" }, { now: new Date("2026-12-16T12:00Z") });
   assert.equal(card.keyboard.inline_keyboard[0][0].url, source.downloadUrl);
   assert.match(card.parts.join(""), /Сверь с PDF.*Биология/su);
+});
+
+test("lost first and last numbers never create a status or a parallel teacher assignment", () => {
+  const start = lesson("8Са", "", "Язык", "219", "Тестова Б Б");
+  const end = lesson("", "", "Литература", "328", "Тестова Б Б");
+  for (const [rows, raw, expected, index] of [
+    [[start, middle, last, other], start, [4, 5], 3],
+    [[first, middle, last, end, other], end, [3, 4, 5], 6],
+    [[first, middle, last, end], end, [3, 4, 5], 6],
+  ]) {
+    const pdf = verifyStudentPdf(fixture(...rows));
+    const result = all(pdf);
+    assert.equal(result.publishable, true);
+    assert.equal(result.errors.length, 1);
+    const error = result.errors[0].errors[0];
+    assert.deepEqual([error.code, error.page, error.row], ["lesson_number", 1, index]);
+    assert.throws(() => main(pdf), e => e.location?.row === index && e.location.code === "lesson_number");
+    const s = compactSchedule(result.schedules[0]);
+    assert.deepEqual(numbers(s), expected);
+    assert.deepEqual(s.statuses, []);
+    assert.ok(s.degraded.rows.includes(raw));
+    assert.ok(validSchedule(s, { date }, { "8СА": s.hash }));
+    const teachers = dailyTeacherIndex("fixture", [{ payload: JSON.stringify(s) }]);
+    assert.doesNotMatch(teachers + JSON.stringify(s.timeline), /Язык|Литература|219|328/iu);
+    if (rows.includes(other)) assert.equal(result.schedules[1].hash, all(fixture(other)).schedules[0].hash);
+  }
+});
+
+test("a full status day survives, but a leading lesson with no number is isolated across pages", () => {
+  for (const subject of ["ЭКЗАМЕН", "КОНСУЛЬТАЦИЯ", "ПРАКТИКА"]) {
+    const result = all(fixture(lesson("8Са", "", subject), other));
+    assert.deepEqual(result.errors, []);
+    assert.ok(result.schedules[0].statuses[0].text.includes(subject));
+  }
+  const pdf = fixture(lesson("8Са", "", "Язык", "", "Пример А А"), "подгруппа в 220", middle, last);
+  pdf.pages.push({ pageNumber: 2, rows: pdf.pages[0].rows.splice(4) });
+  const s = all(pdf).schedules[0];
+  assert.equal(s.degraded.reason, "lesson_number");
+  assert.deepEqual(numbers(s), [4, 5]);
+  assert.deepEqual(s.statuses, []);
+  const boundary = fixture(first, rule, lesson("", ""), lesson("9Са", 2));
+  assert.equal(all(boundary).publishable, false);
+  assert.throws(() => main(boundary), /boundary/);
+});
+
+test("the final subgroup must have compatible subjects and distinct teachers", () => {
+  for (const [a, b] of [["Язык", "ЯЗЫК"], ["ДПЮ", "МЕДПОДГОТОВКА"], ["Физкультура", "Физкультура"]]) {
+    const pdf = fixture(lesson("8Са", 6, a), lesson("", "", b, "", "Образец В В"), other);
+    assert.deepEqual(all(pdf).errors, []);
+    assert.equal(all(pdf).schedules[0].lessons[0].variants.length, 2);
+    assert.equal(main(pdf).lessons[0].teachers.length, 2);
+  }
+  for (const room of ["101", "402"]) {
+    const pdf = fixture(first, lesson("", "", "Физика", room, "Пример А.А."));
+    assert.equal(all(pdf).schedules[0].degraded.reason, "lesson_number");
+    assert.throws(() => main(pdf), /Invalid lesson number/);
+  }
+  const third = fixture(first, lesson("", "", "Физика", "102", "Образец В В"), lesson("", "", "Физика"));
+  assert.equal(all(third).schedules[0].lessons[0].variants.length, 2);
+  assert.equal(all(third).errors[0].errors[0].row, 5);
+});
+
+test("only a fully erased projected number is restored from the original edge glyphs", () => {
+  const original = fixture(lesson("8Са", 1), lesson("", 9), lesson("", 10));
+  for (const [index, n] of [[2, "1"], [4, "10"]]) for (const blank of ["", " ".repeat(n.length)]) {
+    const pdf = structuredClone(original);
+    const row = pdf.pages[0].rows[index];
+    row.line = row.line.replace("¦" + n.padStart(2) + "¦", "¦" + (n.length === 1 ? " " : "") + blank + "¦");
+    assert.deepEqual(main(pdf), main(original));
+    assert.equal(all(pdf).schedules[0].hash, all(original).schedules[0].hash);
+  }
+  original.pages[0].rows[4].line = original.pages[0].rows[4].line.replace("¦10¦", "¦ 1¦");
+  assert.throws(() => main(original), /Invalid lesson number/);
+  assert.equal(all(original).schedules[0].degraded.reason, "lesson_number");
 });
 
 test("a gap, a real subgroup and a wrapped teacher remain distinct", () => {
