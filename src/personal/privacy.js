@@ -4,10 +4,11 @@ import { miniAppDayKey } from "./miniapp-usage.js";
 import { ideaAccountStatements } from "./ideas.js";
 
 export const privacyVersion = 2;
+export const activityWindowDays = 14;
 const DAY = 86_400_000;
 
 export function privacyActivityStatement(id, lastActive, now) {
-  const cutoff = now - 14 * DAY;
+  const cutoff = now - activityWindowDays * DAY;
   if (lastActive != null && lastActive > cutoff) return null;
   return ["INSERT INTO privacy_accounts(user_id,last_active_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE "
     + "SET last_active_at=excluded.last_active_at WHERE deleting=0 AND last_active_at<=?", id, now, cutoff];
@@ -38,7 +39,7 @@ export async function accountPrivacy(store, id, { now, channel, entry = false, a
   return { allowed: true, prompt: Boolean(shown.meta?.changes) };
 }
 
-const settingNames = ["homework", "miniapp-v17", "rating-20261120-v1", "rating-update-20261123-v1"];
+const settingNames = ["homework", "auto-pin", "miniapp-v17", "rating-20261120-v1", "rating-update-20261123-v1"];
 
 function accountRows(id, ownerId) {
   return [
@@ -48,7 +49,7 @@ function accountRows(id, ownerId) {
     ["inbox", "user_id=? AND status='uploading'", id],
     ...["jobs", "operations"].map(table => [table, "id>=? AND id<? AND user_id=?", `${id}:`, `${id};`, id]),
     ...(id === ownerId ? [["jobs", "id>=? AND id<? AND user_id=?", "owner:alert:", "owner:alert;", id]] : []),
-    ["settings", "key IN (?,?,?,?,?)", ...settingNames.map(key => `${key}:${id}`), miniAppDayKey(id)],
+    ["settings", "key IN (?,?,?,?,?,?)", ...settingNames.map(key => `${key}:${id}`), miniAppDayKey(id)],
     ...["screen-v1", "commands-v1", "commands-v2"].map(prefix =>
       ["settings", "key>=? AND key<?", `${prefix}:${id}:`, `${prefix}:${id};`]),
   ];
@@ -104,7 +105,7 @@ async function sweepInbox(store, id, cursor) {
 }
 
 async function finishNotice(store, id, bot, notice, now) {
-  if (!bot || !notice || notice.sending) return true;
+  if (!bot || !notice || notice.sending || notice.silent) return true;
   if (notice.retryAt > now) return false;
   const key = noticeKey(id);
   const text = notice.lang === "en" ? "Your data was deleted. Open the Mini App to clear its cache on this phone"
@@ -136,6 +137,67 @@ async function finishNotice(store, id, bot, notice, now) {
   return true;
 }
 
+// A confirmed deletion also retires the bot's own pins. Select only exact
+// receipts, including queued rotations. Never discover pins from chat history.
+async function deletionPins(store, id, now) {
+  // The pending job was created in the same commit that replaced or cleared
+  // the active pointer. Preserve its deadline even during account deletion.
+  const rows = await store.all("SELECT mid,MAX(due) AS due FROM ("
+    + "SELECT u.pin_message_id AS mid,0 AS due FROM users u JOIN cards c ON c.user_id=u.user_id "
+    + "AND c.group_id=COALESCE(u.group_id,'@teacher') AND c.date=u.pin_date "
+    + "WHERE u.user_id=? AND json_extract(c.parts,'$[0].id')=u.pin_message_id "
+    + "UNION ALL SELECT json_extract(j.payload,'$.messageId'),j.due FROM jobs j "
+    + "WHERE j.user_id=? AND j.kind='unpin' AND j.status='pending' "
+    + "AND j.date=CAST(json_extract(j.payload,'$.messageId') AS TEXT) "
+    + "AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.id=j.user_id||':unpin:'||j.epoch||':'||j.revision||':'||j.date "
+    + "AND o.status IN ('started','uncertain','succeeded'))) "
+    + "WHERE NOT EXISTS(SELECT 1 FROM operations WHERE id=?||':expire-pin:'||mid AND status IN ('started','uncertain','succeeded')) "
+    + "AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.id>=? AND o.id<? AND o.status IN ('started','uncertain') "
+    + "AND substr(o.id,-length(':'||mid))=':'||mid) "
+    + "GROUP BY mid ORDER BY due,mid LIMIT 32", id, id, id, id + ":unpin:", id + ":unpin;");
+  return rows.filter(r => Number.isSafeInteger(r.mid) && r.mid > 0 && r.due <= now + 86400000);
+}
+
+async function retirePins(store, id, bot, now, delivery) {
+  if (!delivery?.pins?.length) return true;
+  const key = noticeKey(id);
+  if (delivery.pinDeadline <= now) return true;
+  // One slot per pass. The next minute lane resumes the remainder.
+  if (delivery.pins.length) {
+    const pin = delivery.pins[0];
+    if (pin.due > now || delivery.pinAfter > now) return false;
+    const gate = await store.first("INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) "
+      + "ON CONFLICT(key) DO UPDATE SET next_at=excluded.next_at WHERE rate_gate.next_at<=? RETURNING next_at", now + 84, now);
+    if (!gate) {
+      const current = await store.first("SELECT next_at FROM rate_gate WHERE key='telegram'");
+      delivery.pinAfter = Math.min(delivery.pinDeadline, current?.next_at ?? now + 1000);
+      await store.setSetting(key, delivery);
+      return false;
+    }
+    // Persist the remaining work BEFORE the attempt. A crash or uncertain
+    // response cannot cause a second unpin of a subsequently re-pinned card.
+    delivery.pins.shift();
+    delete delivery.pinAfter;
+    await store.setSetting(key, delivery);
+    try { await bot.call("unpinChatMessage", { chat_id: id, message_id: pin.mid }); }
+    catch (error) {
+      if (error.apiRejected && error.errorCode === 429) {
+        const delay = Math.max(1, Number(error.parameters?.retry_after) || 30) * 1000;
+        if (delay > 86400000 || pin.retry) {
+          // No early retry and no permanent block on account erasure.
+          if (delay > 86400000) delivery.pins = [];
+        } else delivery.pins.unshift({ ...pin, retry: true });
+        const resume = now + delay;
+        delivery.pinAfter = Math.min(delivery.pinDeadline, resume);
+        await store.batch([["UPDATE rate_gate SET next_at=MAX(next_at,?) WHERE key='telegram'", resume],
+          store.settingStatement(key, delivery)]);
+        return !delivery.pins.length;
+      }
+    }
+  }
+  return !delivery.pins.length;
+}
+
 async function erasePersonalRows(store, id, now, ownerId, progress) {
   // Let a previously admitted upload finish before dropping its reservation.
   // No new upload can reserve a slot after the deletion marker is written.
@@ -152,7 +214,7 @@ async function erasePersonalRows(store, id, now, ownerId, progress) {
   return !await store.first("SELECT 1 WHERE " + exists, ...targets.flatMap(target => target.slice(2)));
 }
 
-export async function deleteAccount(store, id, now, deleteMain, ownerId, { notice, bot } = {}) {
+export async function deleteAccount(store, id, now, deleteMain, ownerId, { notice, bot, orphan = false } = {}) {
   let deleted = false;
   const acquired = await store.lock(id, now, async (_token, _work, complete) => {
     const progress = await store.first("SELECT deleting,main_erased,inbox_cursor,inbox_swept FROM privacy_accounts WHERE user_id=?", id);
@@ -172,7 +234,15 @@ export async function deleteAccount(store, id, now, deleteMain, ownerId, { notic
       delivery = newNotice;
       mark.push(store.settingStatement(key, delivery));
     }
+    if (bot && !progress?.deleting) {
+      const pins = await deletionPins(store, id, now);
+      if (pins.length) {
+        delivery = { ...(delivery ?? { silent: true }), pins, pinDeadline: now + 86400000 };
+        mark.push(store.settingStatement(key, delivery));
+      }
+    }
     await store.batch(mark);
+    if (bot && !await retirePins(store, id, bot, now, delivery)) return;
     let erased = false;
     try {
       if (!progress?.main_erased) {
@@ -194,6 +264,6 @@ export async function deleteAccount(store, id, now, deleteMain, ownerId, { notic
       await complete([...profileRows(id).slice(1), ["DELETE FROM settings WHERE key=?", key]]);
       deleted = true;
     }
-  }, { admit: [accountExists, id, id] });
-  return acquired ? { deleted } : { deleted: false, busy: true, ...await deletionState(store, id) };
+  }, { admit: [orphan ? "NOT (" + accountExists + ")" : accountExists, id, id] });
+  return acquired ? { deleted } : { deleted: false, busy: true, ...(!orphan && await deletionState(store, id)) };
 }

@@ -44,10 +44,34 @@ export async function publishTeacher(store, item, now, reserve, details = {}) {
     + (item.start ? ",json_extract(c.parts,'$[0].id') AS receipt" : "")
     + " FROM active_versions a LEFT JOIN cards c "
     + "ON c.user_id=? AND c.group_id=? AND c.date=a.date WHERE a.date BETWEEN ? AND date(?, '+6 day') ORDER BY a.date", id, teacherGroup, start, start);
+  // An old teacher can have no matching PDF after a profile change. Only
+  // detach a proven former teacher card outside the current publication set.
+  // A reissued day in the set is edited in place, keeping its message id.
+  if (!view && profile.pin_message_id && profile.pin_date && !versions.some(v => v.date === profile.pin_date)) {
+    const former = await store.card(user, profile.pin_date);
+    const formerKey = former?.schedule?.teacherKey ?? parseTeacher(former?.schedule?.label ?? "")?.key;
+    if (former?.schedule?.teacherDay && former.parts[0]?.id === profile.pin_message_id && formerKey
+      && formerKey !== key && !formerKey.startsWith(key) && !key.startsWith(formerKey)) {
+      if (!await reserve()) return "unavailable";
+      const mid = profile.pin_message_id;
+      const changed = await store.lock(id, +now, async (_token, _work, complete) => {
+        const fresh = await store.user(id, { privacy: true });
+        if (fresh?.epoch !== user.epoch || fresh.pin_message_id !== mid || fresh.group_id || fresh.paused || fresh.blocked
+          || fresh.privacy_deleting || fresh.privacy_version !== privacyVersion) return;
+        const saved = await store.card(user, profile.pin_date);
+        if (saved?.parts[0]?.id !== mid || saved.schedule_payload !== former.schedule_payload) return;
+        await complete([store.jobStatement(user, "unpin", String(mid), { priority: 1, due: +now,
+          payload: { messageId: mid, manual: true, groupChange: true } }),
+          ["UPDATE users SET pin_date=NULL,pin_message_id=NULL WHERE user_id=? AND pin_message_id=?",id,mid]]);
+      });
+      if (!changed) return "busy";
+    }
+  }
   if (!versions.length) return item.start ? "empty" : "skipped";
   // Browsing is independent of the automatic card. Cron owns corrections,
   // scheduled rollover and retries, even when /start is pressed repeatedly.
-  if (item.start && versions.some(row => row.receipt > 0)) return "existing";
+  if (item.start && versions.some(row => row.receipt > 0 && JSON.parse(row.schedule_payload ?? "null")?.label === label)
+    && !versions.some(row => row.receipt > 0 && row.schedule_payload && JSON.parse(row.schedule_payload).label !== label)) return "existing";
   if (!view && !item.start && versions.every(row => {
     if (!row.schedule_payload) return time < "06:30" || (row.date > today && time < "16:00");
     const saved = JSON.parse(row.schedule_payload);
@@ -72,9 +96,32 @@ export async function publishTeacher(store, item, now, reserve, details = {}) {
     const eligible = day.notes?.length || events.some(e => future || e.end > time);
     const issue = eligible && (item.start || time >= "06:30") && (!future || time >= "16:00" || (item.start && outcome === "skipped")) && !upcoming;
     if (future && issue) upcoming = true;
-    if (!card && !issue) continue;
+    if (!card && !issue) {
+      // Only a published, empty day can retire yesterday without a new card.
+      // A weekend without a PDF or a pending lesson never authorizes removal.
+      if (!view && !item.start && date === today && time >= "06:30" && !events.length && !day.notes?.length
+        && profile.auto_pin && profile.pin_message_id && profile.pin_date < today
+        && await store.first("SELECT 1 FROM cards WHERE user_id=? AND group_id=? AND date=? "
+          + "AND json_extract(parts,'$[0].id')=? AND json_extract(schedule_payload,'$.teacherDay')=1",
+        id, teacherGroup, profile.pin_date, profile.pin_message_id)
+        && !await store.first("SELECT 1 FROM jobs WHERE id IN (?,?) AND status='pending'",
+          id + ":pin:", id + ":card:" + date)
+        && !await store.first("SELECT 1 FROM operations WHERE id=? AND status IN ('started','uncertain','failed')",
+          id + ":expire-pin:" + profile.pin_message_id)) {
+        if (!await reserve()) throw Error("Teacher pin budget exhausted");
+        await store.lock(id, +now, async () => {
+          const fresh = await store.user(id, { privacy: true });
+          if (!fresh?.auto_pin || fresh.epoch !== user.epoch || fresh.pin_message_id !== profile.pin_message_id
+            || fresh.blocked || fresh.paused || fresh.group_id || fresh.privacy_deleting || fresh.privacy_version !== privacyVersion
+            || await store.first("SELECT 1 FROM jobs WHERE id IN (?,?) AND status='pending'", id + ":pin:", id + ":card:" + date)) return;
+          await store.enqueue(user, "pin", "", { due: +now, payload: { teacherPin: true, emptyDataset: dataset } });
+          outcome = "queued";
+        });
+      }
+      continue;
+    }
     const hash = createHash("sha256").update(JSON.stringify(day.notes?.length ? [date, events, day.notes] : [date, events])).digest("hex");
-    const schedule = { teacherDay: true, label, curator: curator ?? null, date, timeline: events, ...(day.notes?.length && { notes: day.notes }), hash, dataset };
+    const schedule = { teacherDay: true, teacherKey: key, label, curator: curator ?? null, date, timeline: events, ...(day.notes?.length && { notes: day.notes }), hash, dataset };
     if (card?.schedule_hash === hash && card.schedule?.label === label && card.schedule?.dataset === dataset
       && card.schedule.curator === schedule.curator && !view && !item.start) continue;
     details.date = date;
@@ -103,7 +150,7 @@ export async function publishTeacher(store, item, now, reserve, details = {}) {
       const latest = await store.first("SELECT status,revision FROM jobs WHERE id=?", jobId);
       if (latest?.revision !== previous?.revision || latest?.status !== previous?.status) return;
       const fresh = await store.card(user, date);
-      if (item.start && fresh?.parts[0]?.id) { result = "existing"; return; }
+      if (item.start && fresh?.parts[0]?.id && fresh.schedule?.label === label) { result = "existing"; return; }
       if (promote) {
         // Cron won the race. Keep the revision, receipt key and retry deadline.
         const change = await store.run("UPDATE jobs SET priority=0,payload=json_set(payload,'$.manual',json('true')) "

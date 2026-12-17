@@ -66,6 +66,7 @@ export async function processPersonalInbox(store, row, now = new Date(), {
   ownerId, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, syncCommands = false, inlineClient, onInbox, teacherItems, reminders = false,
 } = {}) {
   const update = JSON.parse(row.payload);
+  if (update.fromCard && update.action === "menu") update.messageId = null;
   const navigation = isScheduleTap(update) ? row.update_id : null;
   const inline = inlineClient && isInlineNavigation(update);
   const job = (user, kind, date, options = {}) => store.jobStatement(user, kind, date, { due: now.getTime(), ...options });
@@ -431,7 +432,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
           }
           const keyboard = structuredClone(rendered.keyboard);
           for (const row of keyboard.inline_keyboard) for (const item of row) {
-            const target = item.callback_data.slice("personal:".length).replace(/^view:/u, "preview:");
+            if (!item.callback_data) continue;
+            const target = item.callback_data.slice("personal:".length).replace(/^view:/u, "preview:").replace(/^menu:card$/u, "menu");
             Object.assign(item, button(item.text, target, { branded: brandedMenu, style: item.style }));
           }
           if (widgetEnabled && user.group_id === widgetGroup) keyboard.inline_keyboard.splice(-1, 0, [button(widgetLabel(user), `widget:${date}`)]);

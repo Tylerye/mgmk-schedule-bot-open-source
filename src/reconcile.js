@@ -60,7 +60,7 @@ async function editIfChanged({ client, store, logger, record, rendering, reason 
   record.renderInputKey = rendering.inputKey;
   record.editedAt = new Date().toISOString();
   await store.save();
-  logger.info(reason, { date: record.schedule.date, messageId: record.messageId });
+  logger.info(reason, { date: record.schedule.date });
   return true;
 }
 
@@ -142,7 +142,7 @@ async function ensurePublished({ client, store, config, logger, record, now, act
     record.renderInputKey = rendering.inputKey;
     record.sentAt = new Date().toISOString();
     await store.save();
-    logger.info("telegram_schedule_posted", { date: record.schedule.date, messageId: record.messageId });
+    logger.info("telegram_schedule_posted", { date: record.schedule.date });
     return;
   }
 
@@ -219,7 +219,7 @@ async function retryPendingUnpins({ client, store, logger }) {
       await client.unpinOwnMessage(item.chatId, item.messageId);
     } catch (error) {
       store.state.pendingUnpinMessageIds.push(item);
-      logger.warn("pin_cleanup_failed", { messageId: item.messageId, error: error.message });
+      logger.warn("pin_cleanup_failed", { code: Number.isInteger(error.errorCode) ? error.errorCode : "telegram_error" });
     }
   }
 }

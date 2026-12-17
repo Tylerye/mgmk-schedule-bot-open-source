@@ -29,6 +29,7 @@ import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js"
 import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
 import { accountPrivacy, deleteAccount, deletionState, privacyAccountStatement, privacyVersion } from "../src/personal/privacy.js";
 import { maintainPersonalRecords } from "../src/personal/retention.js";
+import { maintenanceHealth, maintenanceKey } from "../src/personal/queue-retention.js";
 import { changeIdea, ideaRequest, ideasAllowed, ideasView } from "../src/personal/ideas.js";
 import { answerInline, INLINE_QUERY_LIMIT } from "../src/personal/inline.js";
 
@@ -88,6 +89,16 @@ async function internal(env, path) {
   const r = await env.SELF.fetch(`https://personal.internal${path}`, { method: "POST", headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}` }, body: "{}" });
   if (!r.ok) throw new Error(`Personal lane failed: ${r.status}`);
   return r.json();
+}
+async function profileLinks(env, userId) {
+  if (!env.LEGACY || !env.PERSONAL_SHARED_SECRET) throw Error("Main service unavailable");
+  const response = await env.LEGACY.fetch("https://legacy.internal/internal/personal/privacy-links", {
+    method: "POST", headers: { authorization: `Bearer ${env.PERSONAL_SHARED_SECRET}`, "content-type": "application/json" },
+    body: JSON.stringify({ userId }), signal: AbortSignal.timeout(3000),
+  });
+  const result = response.ok && await response.json();
+  if (typeof result.teacher !== "boolean" || typeof result.shared !== "boolean") throw Error("Profile check deferred");
+  return result;
 }
 async function eraseMainAccount(env, userId) {
   if (!env.LEGACY) throw new Error("Main service unavailable");
@@ -434,15 +445,20 @@ export default {
       if (path === "/privacy/entry" || path === "/privacy/delete" || path === "/privacy/delete-status") {
         const { userId, channel, entry, accept, legacy, lang: requestedLang, messageId } = await readJson(request, 512);
         if (!Number.isSafeInteger(userId) || userId <= 0) return json({ ok: false }, 400);
-        if (path === "/privacy/delete-status") return json(await deletionState(store, userId));
+        if (path === "/privacy/delete-status") {
+          const state = await deletionState(store, userId);
+          if (state.missing && (await profileLinks(env, userId)).teacher) state.missing = false;
+          return json(state);
+        }
         if (path === "/privacy/delete") {
-          if ((await deletionState(store, userId)).missing) return json({ deleted: true, missing: true });
+          const orphan = (await deletionState(store, userId)).missing;
+          if (orphan && !(await profileLinks(env, userId)).teacher) return json({ deleted: true, missing: true });
           if (messageId != null && (!Number.isSafeInteger(messageId) || messageId <= 0)) return json({ ok: false }, 400);
           const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
           if (budget.mode === "stopped") return json({ ok: false }, 503);
           const notice = messageId || channel === "app" ? { messageId, lang: requestedLang === "en" ? "en" : "ru" } : null;
           const bot = new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 2000 });
-          const result = await deleteAccount(store, userId, now.getTime(), id => eraseMainAccount(env, id), Number(env.ADMIN_USER_ID), { bot, notice });
+          const result = await deleteAccount(store, userId, now.getTime(), id => eraseMainAccount(env, id), Number(env.ADMIN_USER_ID), { bot, notice, orphan });
           return json({ ...result, deleted: result.deleted || Boolean(result.missing) }, result.deleted || result.missing ? 200 : 202);
         }
         // The account read is reused by accountPrivacy: one D1 round trip.
@@ -501,7 +517,9 @@ export default {
           && { reads: store.read, writes: store.written }) });
       }
       if (path === "/tick/privacy") {
-        const pending = await store.first("SELECT user_id FROM privacy_accounts WHERE deleting=1 ORDER BY user_id LIMIT 1");
+        const pending = await store.first("SELECT p.user_id FROM privacy_accounts p LEFT JOIN settings s ON s.key='delete-notice:'||p.user_id "
+          + "WHERE p.deleting=1 AND COALESCE(json_extract(s.value,'$.pinAfter'),0)<=? "
+          + "AND COALESCE(json_extract(s.value,'$.pins[0].due'),0)<=? ORDER BY p.user_id LIMIT 1", +now, +now);
         if (!pending) return json({ ok: true, idle: true });
         const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
         if (budget.mode === "stopped") return json({ ok: true, paused: true });
@@ -512,7 +530,9 @@ export default {
       if (path === "/tick/retention") {
         const budget = await store.budget(now, 1, { lane: "background" }); started = true;
         if (budget.mode !== "normal") return json({ ok: true, paused: true });
-        const result = await maintainPersonalRecords(store, { now: now.getTime(), enabled: true, dryRun: false, ownerId: Number(env.ADMIN_USER_ID) });
+        const result = await maintainPersonalRecords(store, { now: now.getTime(), enabled: true, dryRun: false, budget,
+          routine: now.getUTCHours() % 4 === 0 && now.getUTCMinutes() === 15, ownerId: Number(env.ADMIN_USER_ID),
+          linked: async id => { const links = await profileLinks(env, id); return links.teacher || links.shared; } });
         return json({ ok: true, ...result });
       }
       if (path === "/miniapp/reviews") {
@@ -792,8 +812,9 @@ export default {
       if (path === "/health") {
         const counts = await store.first("SELECT (SELECT COUNT(*) FROM catalog) groups,(SELECT COUNT(*) FROM active_versions) days,"
           + "(SELECT COUNT(*) FROM users) users,(SELECT json_group_object(name,rows) FROM security_storage_counts "
-          + "WHERE name IN ('jobs','inbox','operations','snapshots','datasets','fanout')) storage");
+          + "WHERE name IN ('jobs','inbox','operations','snapshots','datasets','fanout','settings','reviews','review_votes')) storage");
         counts.storage = JSON.parse(counts.storage);
+        counts.maintenance = maintenanceHealth(await store.setting(maintenanceKey), +now);
         const sourceError = Boolean(await store.setting("source-error"));
         const deliveryStopped = budget.rows_written + 200 >= store.quota.written - 100 || budget.rows_read + 2000 >= 948000 || budget.requests + 2 >= 27900;
         const delivery = await deliveryHealth(store, now);
@@ -1018,7 +1039,7 @@ export default {
     context.waitUntil(internal(env, "/tick/privacy").catch(() => {
         console.warn(JSON.stringify({ event: "personal_privacy_deletion_deferred" }));
       }));
-    if (tick.getUTCHours() % 4 === 0 && tick.getUTCMinutes() === 15)
+    if (tick.getUTCMinutes() % 15 === 0)
       context.waitUntil(internal(env, "/tick/retention").catch(() => {
         console.warn(JSON.stringify({ event: "personal_retention_lane_error" }));
       }));

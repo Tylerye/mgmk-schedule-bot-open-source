@@ -24,7 +24,12 @@ export function collectPersonalUpdate(update, botId) {
   const from = callback?.from ?? message?.from;
   if (!Number.isSafeInteger(update.update_id) || update.update_id < 0 || !Number.isSafeInteger(from?.id) || from.id <= 0 || from.is_bot
     || message?.chat?.type !== "private" || message.chat.id !== from.id) return null;
-  const data = callback?.data;
+  const data = callback?.data === "personal:menu:card" ? "personal:menu" : callback?.data;
+  // A deleted account has no cards or screen receipts. Keep only the
+  // keyboard's classification, never Telegram's original message or text.
+  const fromCard = data === "personal:menu" && (callback.data === "personal:menu:card"
+    || message.reply_markup?.inline_keyboard?.some(row => row.some(b =>
+      /^(?:personal:view:|tcard:)/u.test(b.callback_data ?? ""))));
   const callbackFields = () => ({ callbackId: String(callback.id).slice(0, 256), messageId: message.message_id });
   if (typeof data === "string" && data.startsWith("personal:")
     && (homeworkAction.test(data.slice(9)) || /^personal:remind:(?:on|off)$/u.test(data))) {
@@ -66,5 +71,5 @@ export function collectPersonalUpdate(update, botId) {
   if (!action) return null;
   // No username, chat history, arbitrary messages, or forwarded content.
   return { update_id: update.update_id, userId: from.id, action,
-    ...(callback ? callbackFields() : {}) };
+    ...(callback ? callbackFields() : {}), ...(fromCard && { fromCard: true }) };
 }

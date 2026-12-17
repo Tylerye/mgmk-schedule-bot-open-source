@@ -84,7 +84,7 @@ test("consent is explicit and versioned, with one notice per entry surface for e
 test("retention and account deletion use bounded indexes and preserve unresolved sends", async () => {
   const { sqlite, store, close } = await fixture();
   try {
-    const now = Date.now(), old = now - 181 * DAY;
+    const now = Date.now(), old = now - 195 * DAY;
     const statements = [
       ...Object.values(retentionTargets(now)).flatMap(target =>
         [rowidCandidates(target), rowidDeletion(target, [1])]),
@@ -103,7 +103,7 @@ test("retention and account deletion use bounded indexes and preserve unresolved
       + "('203:alert:campaign',203,'sendMessage','succeeded',?),('203:recent',203,'sendMessage','succeeded',?)", old, old, old, now);
     await store.run("INSERT INTO inbox(update_id,user_id,status,payload,received_at) VALUES (-1,203,'uploading','{}',?),(-2,203,'uploading','{}',?)",
       now - 2 * 3600000, now);
-    const result = await maintainPersonalRecords(store, { now, enabled: true, dryRun: false });
+    const result = await maintainPersonalRecords(store, { now, enabled: true, dryRun: false, linked: async () => false });
     assert.equal(result.uploading, 1);
     assert.equal(result.operations, 1);
     assert.equal(result.profiles, 1);

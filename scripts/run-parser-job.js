@@ -86,10 +86,10 @@ try {
   try {
     await request(`/internal/jobs/${encodeURIComponent(jobId)}/failure`, {
       method: "POST",
-      body: JSON.stringify({ error: error.message }),
+      body: JSON.stringify({ error: "parser_failed:" + (phase ?? "request") }),
     });
   } catch {}
-  throw error;
+  throw new Error("Parser failed during " + (phase ?? "request"));
 } finally {
   await personalUpload;
   await publishParserAlerts(request, reports);

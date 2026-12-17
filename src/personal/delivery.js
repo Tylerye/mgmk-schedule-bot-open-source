@@ -8,6 +8,7 @@ import { lessonDetailsChanges } from "./lesson-summary.js";
 import { escapeHtml } from "../schedule/format.js";
 import { ownerAlertDailyLimit } from "./parser-alert.js";
 import { pinMorning } from "./ingest.js";
+import { maintenanceHealth, maintenanceKey } from "./queue-retention.js";
 import { addDays, dateInTimezone } from "../dates.js";
 import { backgroundPolicy } from '../background-policy.js';
 import { matchesCardScreen, readScreenState, screenHash as hashScreen, richScreen } from './screen-state.js';
@@ -89,6 +90,15 @@ export async function telegramOperation(store, client, user, key, method, body, 
     return { uncertain: true };
   }
   if (old?.status === "failed") return { failed: true, ...(old.result ? JSON.parse(old.result) : {}) };
+  // A new scheduler revision is not proof that the previous API call failed.
+  // Keep the installed receipt format. Restrict the check to one user's
+  // rotation keys, never all operations. A different target remains usable.
+  if (once && !old && /^(?:un)?pin:/u.test(key)) {
+    const bucket = user.user_id + ":" + key.split(":")[0];
+    const suffix = ":" + body.message_id;
+    if (await store.first("SELECT 1 FROM operations WHERE id>=? AND id<? AND status IN ('started','uncertain') "
+      + "AND substr(id,-length(?))=? LIMIT 1", bucket + ":", bucket + ";", suffix, suffix)) return { uncertain: true };
+  }
   const command = method === "setMyCommands";
   const interval = command ? 0 : sendsMessage ? sendInterval : actionInterval;
   // The intent and the chat stamp follow a successful global claim. In the
@@ -303,10 +313,13 @@ const needsLegacyPinTheme = (user, card, branded) => branded && user.auto_pin &&
   && card.date === user.pin_date && card.parts[0]?.id === user.pin_message_id && card.parts[0].themeAccepted === undefined;
 async function loadCards(store, user, excludeDate = "", now = new Date()) {
   if (user.group_id === teacherGroup) {
-    const rows = await store.all("SELECT * FROM cards WHERE user_id=? AND group_id=? AND date>=? AND date<>? ORDER BY date",
-      user.user_id, teacherGroup, dateInTimezone(now, "Europe/Minsk"), excludeDate);
+    const today = dateInTimezone(now, "Europe/Minsk");
+    const old = user.pin_message_id && user.pin_date && user.pin_date < today && user.pin_date !== excludeDate;
+    const rows = await store.all("SELECT * FROM cards WHERE user_id=? AND group_id=? AND date>=? AND date<>? "
+      + (old ? "UNION ALL SELECT * FROM cards WHERE user_id=? AND group_id=? AND date=? " : "") + "ORDER BY date",
+      user.user_id, teacherGroup, today, excludeDate, ...(old ? [user.user_id, teacherGroup, user.pin_date] : []));
     const cards = rows.map(c => ({ ...c, parts: JSON.parse(c.parts), schedule: JSON.parse(c.schedule_payload) }));
-    return { cards, schedules: cards.map(c => c.schedule).filter(Boolean) };
+    return { cards, schedules: cards.filter(c => c.date >= today).map(c => c.schedule).filter(Boolean) };
   }
   // Midnight can still change yesterday's card. A delayed tick must also
   // catch up from its original deadline. Older pins only need a receipt.
@@ -326,16 +339,24 @@ async function loadCards(store, user, excludeDate = "", now = new Date()) {
   });
   return { cards, schedules };
 }
-function ownsStudentPin(user, cards) {
-  return user.group_id && user.group_id !== teacherGroup && Number.isSafeInteger(user.pin_message_id)
+function ownsPin(user, cards) {
+  return user.group_id && Number.isSafeInteger(user.pin_message_id)
     && user.pin_message_id > 0 && cards.some(c => c.date === user.pin_date && c.parts[0]?.id === user.pin_message_id);
 }
 
 
-async function expiredPin(store, user, cards, now) {
-  if (!ownsStudentPin(user, cards)) return false;
+async function expiredPin(store, user, cards, now, emptyDataset) {
+  if (!ownsPin(user, cards)) return false;
   const today = dateInTimezone(now, "Europe/Minsk");
   if (user.pin_date >= today || now.getTime() < pinMorning(today)) return false;
+  // @teacher has no group snapshot. Only an explicit empty daily projection
+  // from that teacher's current PDF can retire a pin without a replacement.
+  if (user.group_id === teacherGroup) {
+    const current = cards.find(c => c.date === today)?.schedule;
+    if (current && (!current.teacherDay || current.timeline.length || current.notes?.length)) return false;
+    const dataset = current?.dataset ?? emptyDataset;
+    return Boolean(dataset && await store.first("SELECT 1 FROM active_versions WHERE date=? AND dataset_id=?", today, dataset));
+  }
   // Only an activated timetable counts. Never race a real card still in fanout.
   const row = await store.first("SELECT a.date,s.payload FROM active_versions a LEFT JOIN snapshots s "
     + "ON s.dataset_id=a.dataset_id AND s.group_id=? WHERE a.date>? AND a.date<=? ORDER BY a.date DESC LIMIT 1",
@@ -351,7 +372,7 @@ async function nextDue(store, user, schedules, cards, now) {
     .map(s => nextRenderAt(s, now, { mode: cards.find(c => c.date === s.date).mode ?? "compact" }));
   if (user.auto_pin && !user.paused) {
     deadlines.push(nextPersonalPinAt(pinCards(cards), currentPin(user), now));
-    if (ownsStudentPin(user, cards)) {
+    if (user.group_id !== teacherGroup && ownsPin(user, cards)) {
       // Keep ordinary edits on their fast path. Once they run out, only
       // schedule a morning for an already activated newer publication.
       const today = dateInTimezone(now, "Europe/Minsk");
@@ -451,7 +472,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     if ((user.paused && job.kind === "alert") || unsafeUnpin
       || (job.epoch !== user.epoch && !unpin && job.kind !== "owner_alert") || (user.paused && !manual)) { await finishJob(store, job, "cancelled"); return; }
     if (mode === "stopped" || (mode !== "normal" && !manual)) return;
-    const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), { queuedEdit: job.kind === 'card' || job.kind === 'reply', checkCardTheme, clock });
+    const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), {
+      once: method === "unpinChatMessage" || method === "pinChatMessage",
+      queuedEdit: job.kind === 'card' || job.kind === 'reply', checkCardTheme, clock });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,
       disable_notification: silent, ...(keyboard ? { reply_markup: keyboard } : {}) });
     if (job.kind === "idea") {
@@ -636,18 +659,23 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       await complete([doneJob(job)], ["UPDATE users SET pin_message_id=NULL,pin_date=NULL WHERE user_id=? AND pin_message_id=?", id, messageId]);
     } else if (job.kind === "pin") {
       if (user.paused || user.auto_pin === false || user.auto_pin === 0) { await finishJob(store, job, "cancelled"); return; }
-      const cards = await store.all("SELECT date,parts,mode,schedule_payload FROM cards WHERE user_id=? AND group_id=? ORDER BY date", id, user.group_id);
+      const today = dateInTimezone(now, "Europe/Minsk");
+      const old = user.pin_date && user.pin_date < today;
+      const projection = "SELECT date,parts,mode,schedule_payload FROM cards WHERE user_id=? AND group_id=? AND date";
+      const cards = await store.all(projection + ">=? " + (old ? "UNION ALL " + projection + "=? " : "") + "ORDER BY date",
+        id, user.group_id, today, ...(old ? [id, user.group_id, user.pin_date] : []));
       const decoded = cards.map(c => ({ ...c, parts: JSON.parse(c.parts), schedule: c.schedule_payload ? JSON.parse(c.schedule_payload) : null }));
       const desired = choosePersonalPin(pinCards(decoded), currentPin(user), now, payload.verify === true);
       if (!desired) {
-        if (!await expiredPin(store, user, decoded, now)) { await finishJob(store, job); return; }
+        if (!await expiredPin(store, user, decoded, now, payload.emptyDataset)) { await finishJob(store, job); return; }
         const messageId = user.pin_message_id;
         const prior = await store.first("SELECT status FROM jobs WHERE id=?", id + ":unpin:" + messageId);
         if (prior?.status === "uncertain" || prior?.status === "pending") { await finishJob(store, job, "cancelled"); return; }
         const result = await telegramOperation(store, client, user, "expire-pin:" + messageId, "unpinChatMessage",
           { chat_id: id, message_id: messageId }, +now, { clock, once: true });
         if (result.done || result.uncertain || result.failed) {
-          const schedules = await store.schedulesForDates(user.group_id, cards.map(c => c.date));
+          const schedules = teacher ? decoded.filter(c => c.date >= today && c.schedule).map(c => c.schedule)
+            : await store.schedulesForDates(user.group_id, cards.map(c => c.date));
           const next = await nextDue(store, { ...user, pin_message_id: null, pin_date: null }, schedules, decoded, now);
           if (result.done) await complete([doneJob(job)], ["UPDATE users SET pin_message_id=NULL,pin_date=NULL,next_due=? WHERE user_id=?", next, id]);
           else await complete([finishJobStatement(job, result.uncertain ? "uncertain" : "failed")],
@@ -749,7 +777,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
         const hash = digest([text, keyboard]);
         const verify = index === 0 && (Boolean(payload.verifyMessageId) && parts[index]?.id === payload.verifyMessageId
           || needsLegacyPinTheme(user, card, brandedMenu));
-        if (parts[index]?.hash === hash && !verify) continue;
+        if (!verify && (parts[index]?.hash === hash || (!index && !teacher && matchesCardScreen(parts[index]?.hash, text, keyboard)))) continue;
         if (payload.existingOnly && !parts[index]?.id) { await finishJob(store, job, "cancelled"); return; }
         if (changed) {
           // One API operation per lane; persist progress before continuing.
@@ -978,6 +1006,7 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
   const policy = backgroundPolicy(now);
   const mode = budget && store.backgroundPaused(budget) ? 'saving' : 'normal';
   const appUsage = showUpdateRating ? "\n" + await miniAppUsageText(store, now) : "";
+  const maintenance = showUpdateRating && maintenanceHealth(await store.setting(maintenanceKey), +now);
   const number = value => Number(value ?? 0).toLocaleString("ru-RU").replace(/\s/gu, " ");
   const writeLimit = store.quota?.written;
   const d1 = budget
@@ -999,6 +1028,8 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
       summary("Следующая дата", dates.find(row => row.date > today))] : []),
     `Лимит Telegram (429): ${await store.setting("429", 0)}`,
     d1,
+    ...(maintenance ? [`Очистка за сутки (UTC) · до ${maintenance.spent ?? 0} из 5 000 записей`,
+      ...maintenance.warnings.map(w => "Проверить D1 · " + w)] : []),
     `Режим: ${mode === "saving" ? "экономия, фон на паузе" : "обычный"}`,
   ].join("\n") + appUsage;
 }

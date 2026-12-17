@@ -458,6 +458,15 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.ok(await settings("thwt:1000:marker"));
     assert.ok(await settings("thw:8СА:2026-12-14:other"));
     assert.ok(await settings("apply:200"));
+    // Main-only legacy profile. The signed account still needs an explicit
+    // confirmation, even when both Personal profile rows are already absent.
+    await mainDb.prepare("INSERT INTO teacher_settings VALUES('apply:100',?)").bind(JSON.stringify(seat)).run();
+    const leftover = await webhook({ update_id: 20, message: data(owner, "/delete") }).then(r => r.json());
+    assert.equal(leftover.reply_markup.inline_keyboard[0][0].callback_data, "privacy:delete");
+    assert.ok(await settings("apply:100"));
+    assert.equal((await app("delete", { confirm: true }).then(r => r.json())).deleted,true);
+    assert.equal(await settings("apply:100"), null);
+    assert.ok(await settings("apply:200"));
     const restarted = await webhook({ update_id: 21, message: data(owner, "/start") }).then(r => r.json());
     assert.match(restarted.text, /О боте и данных/u);
     const after = await app("consent", { version: choice.version }).then(r => r.json());

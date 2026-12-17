@@ -116,6 +116,21 @@ export async function telegramPrivacy(env, update, { deferCallbacks = false } = 
   return { notice, update: start || update };
 }
 
+// Indexed existence checks only. Automatic expiry must not revoke a role,
+// detach group members or erase shared assignments.
+export async function mainProfileLinks(database, id) {
+  const member = ["attention_members", "announcement_audience", "recruitment_members"];
+  const actor = ["attention_requests", "announcement_reminders", "recruitments", "event_reminders"];
+  const links = [...member.map(table => table + " WHERE user_id=?"), ...actor.map(table => table + " WHERE actor_id=?")];
+  const row = await database.prepare("SELECT (EXISTS(SELECT 1 FROM teacher_settings WHERE key=?) "
+    + "OR EXISTS(SELECT 1 FROM teacher_settings WHERE key>=? AND key<?) "
+    + "OR EXISTS(SELECT 1 FROM teacher_settings WHERE key>=? AND key<?)) AS teacher,"
+    + links.map(source => "EXISTS(SELECT 1 FROM " + source + ")").join(" OR ") + " AS shared")
+    .bind("apply:" + id, "thwt:" + id + ":", "thwt:" + id + ";", "thwj:" + id + ":", "thwj:" + id + ";",
+      ...links.map(() => String(id))).first();
+  return { teacher: Boolean(row.teacher), shared: Boolean(row.shared) };
+}
+
 export async function deleteMainAccount(database, id) {
   await eraseTeacherData(database, id);
   const actor = String(id);

@@ -102,6 +102,6 @@ export async function attentionMaintenance(env, config, logger, admit) {
       }
     }
     await store.setSetting(key, "done");
-    logger.info("attention_setup_complete", { chatId });
+    logger.info("attention_setup_complete");
   }, { name: "attention-maintenance" });
 }

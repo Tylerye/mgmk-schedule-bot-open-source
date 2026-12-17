@@ -492,7 +492,10 @@ test("every personal keyboard callback crosses the Main collector and Personal v
         id: "cb", data, from: { id }, message: { message_id: 77, chat: { id, type: "private" } },
       } });
       assert.ok(update, data);
-      assert.equal(update.action, data.slice("personal:".length));
+      if (data === "personal:menu:card") {
+        assert.equal(update.action, "menu");
+        assert.equal(update.fromCard, true);
+      } else assert.equal(update.action, data.slice("personal:".length));
       assert.ok(validHomeworkUpdate(update), data);
       seen.add(update.action);
     }

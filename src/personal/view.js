@@ -314,7 +314,7 @@ export function renderPersonal(schedule, user, { mode = "compact", now = new Dat
   const parts = bodies.map((body, index) => `${title}${bodies.length > 1 ? ` · ${w.part} ${index + 1}/${bodies.length}` : ""}\n\n${body}`);
   const keyboard = { inline_keyboard: [
     [button(mode === "full" ? w.compact : w.full, `view:${schedule.date}:${mode === "full" ? "compact" : "full"}`, { branded, plain: true })],
-    [button(w.main, "menu", { branded, plain: true })],
+    [button(w.main, "menu:card", { branded, plain: true })],
   ] };
   if (schedule.degraded && /^https:\/\//u.test(schedule.source?.url ?? ""))
     keyboard.inline_keyboard.unshift([{ text: user.language === "en" ? "Open PDF" : "Открыть PDF", url: schedule.source.url }]);

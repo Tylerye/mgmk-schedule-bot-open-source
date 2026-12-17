@@ -22,7 +22,7 @@ import { pilotAllowed, relayPersonalUpdate, relayPersonalSource } from "./person
 import { dispatchTeacherBatch } from "./teacher-batch.js";
 import { studentAssignments } from "./teacher-homework.js";
 import { miniAppApi } from "./miniapp-api.js";
-import { deleteMainAccount, telegramPrivacy } from "./account-privacy.js";
+import { deleteMainAccount, mainProfileLinks, telegramPrivacy } from "./account-privacy.js";
 import { retainMainInbox } from "./inbox-retention.js";
 import { inlineReply } from "./inline-query.js";
 
@@ -555,7 +555,7 @@ async function scheduled(env, lane = "all", interval = null, admit = null, probe
     try { return await task(); }
     catch (error) {
       errors.push({ event, error });
-      logger.error("error", { operation: event, error: error.message });
+      logger.error("error", { operation: event, code: Number.isInteger(error.errorCode) ? error.errorCode : "worker_error" });
     }
   };
   // Recovery, Telegram and discovery must all get a turn even when one queue
@@ -712,6 +712,7 @@ export default {
             personal.jobLagSeconds = health.jobLagSeconds ?? null;
             personal.pendingJobs = health.pendingJobs ?? null;
             personal.storage = health.storage ?? null;
+            personal.maintenance = health.maintenance ?? null;
           }
         } catch { /* Readiness fails without exposing credentials or service errors. */ }
       }
@@ -742,11 +743,12 @@ export default {
       if (!env.MINIAPP_PREVIEW || env.MINIAPP_PREVIEW === "off") return json({ items: [] });
       return json({ items: await studentAssignments(env.DB, await readJson(request, 1024)) });
     }
-    if (url.pathname === "/internal/personal/privacy-delete") {
+    if (url.pathname === "/internal/personal/privacy-delete" || url.pathname === "/internal/personal/privacy-links") {
       if (request.method !== "POST" || !env.PERSONAL_SHARED_SECRET
         || !bearerMatches(request, env.PERSONAL_SHARED_SECRET)) return json({ ok: false }, 403);
       const { userId } = await readJson(request, 128);
       if (!Number.isSafeInteger(userId) || userId <= 0) return json({ ok: false }, 400);
+      if (url.pathname.endsWith("/privacy-links")) return json(await mainProfileLinks(env.DB, userId));
       const deleted = await deleteMainAccount(env.DB, userId);
       return json({ deleted }, deleted ? 200 : 409);
     }

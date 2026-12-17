@@ -30,11 +30,11 @@ const ru = {
     ["Где и сколько", [
       "Telegram, Cloudflare и GitHub работают за пределами Беларуси",
       "GitHub разбирает PDF с расписанием",
-      "Выполненные ДЗ чистятся после 14 дней",
+      "Через 14 дней после выполнения ДЗ исчезает из списка. Бот удаляет запись и ссылки на файлы при сохранении или фоновой очистке небольшими порциями",
       "Часть служебных записей чистится через 7–30 дней",
       "Профиль хранится, пока ты пользуешься ботом",
-      "Если автообновления на паузе, профиль может удалиться после 180 дней без входа",
-      "На устройстве — последнее расписание, открытые фото, оформление, порядок вкладок и настройка скрытия прошедших пар",
+      "Если автообновления на паузе, профиль может удалиться не раньше чем через 180 дней без входа. Профили с заявкой преподавателя, групповыми связями или закрепом сохраняются",
+      "На устройстве — последнее расписание, ДЗ, открытые фото, оформление, порядок вкладок и настройка скрытия прошедших пар. После /delete открой приложение на каждом устройстве для очистки кеша",
     ]],
     ["Удаление и связь", [
       "Открой настройки в профиле и нажми «Удалить мои данные» или отправь боту /delete",
@@ -114,11 +114,11 @@ const en = {
     ["Where and for how long", [
       "Telegram, Cloudflare and GitHub operate outside Belarus",
       "GitHub processes the timetable PDFs",
-      "Completed homework is cleared after 14 days",
+      "Completed homework leaves the list after 14 days. The bot removes the record and file links on save or in small background batches",
       "Some service records are cleared after 7–30 days",
       "Your profile stays saved while you use the bot",
-      "If updates are paused, your profile may be deleted after 180 days without use",
-      "On this device — the last timetable, opened photos, appearance, tab order and the option to hide past classes",
+      "If updates are paused, your profile may be deleted after at least 180 days without use. Profiles with teacher applications, shared group records or pinned cards are kept",
+      "On this device — the last timetable, homework, opened photos, appearance, tab order and the option to hide past classes. After /delete open the app on each device to clear its cache",
     ]],
     ["Deletion and contact", [
       "Open settings in your profile and tap Delete my data, or send /delete to the bot",

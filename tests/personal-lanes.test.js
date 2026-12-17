@@ -37,13 +37,13 @@ test('workerd keeps independent HTTP lanes and skips empty inbox waves while dra
     assert.equal((await mf.dispatchFetch('http://localhost/test-cron')).status,200);
     assert.deepEqual(telegram,['sendMessage','sendMessage']);
     assert.deepEqual(lanes,baseline?['/tick','/tick/inbox','/tick/delivery','/delivery/100','/tick/inbox','/tick/delivery','/delivery/100']:
-      ['/tick/privacy','/tick','/tick/delivery','/delivery/100','/tick/delivery','/delivery/100']);
+      ['/tick/privacy','/tick/retention','/tick','/tick/delivery','/delivery/100','/tick/delivery','/delivery/100']);
     console.log(JSON.stringify({scenario:'multipart-reply-http',baseline:Boolean(baseline),httpInvocations:lanes.length,telegramCalls:telegram.length}));
     assert.equal((await db.prepare("SELECT status FROM jobs WHERE id='reply'").first()).status,'done');
-    // A truly empty minute only needs the work probe.
+    // The quarter-hour pass has its own lane, without empty delivery waves.
     lanes.length=0;
     assert.equal((await mf.dispatchFetch('http://localhost/test-cron')).status,200);
-    assert.deepEqual(lanes,baseline ? ['/tick'] : ['/tick/privacy','/tick']);
+    assert.deepEqual(lanes,baseline ? ['/tick'] : ['/tick/privacy','/tick/retention','/tick']);
     if(!baseline) {
       // All four independent users must drain without duplicate sends. D1
       // completion order can differ under CI load, so a rate-gate loser may

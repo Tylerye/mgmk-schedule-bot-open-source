@@ -68,6 +68,7 @@ export class PersonalStore {
   }
   lockTimes(ms) { return this.leaseSchema ? [ms, ms] : [ms]; }
   measure(result) {
+    if (result?.meta?.size_after > 0) this.sizeAfter = result.meta.size_after;
     this.read += result?.meta?.rows_read ?? 0;
     this.written += result?.meta?.rows_written ?? 0;
     return result;
