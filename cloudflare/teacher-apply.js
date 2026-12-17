@@ -222,7 +222,7 @@ export async function pendingTeachers(env, message) {
 }
 
 // The owner's tap in the bot. Only the owner, only in the private chat.
-export async function decideTeacher(env, tap) {
+export async function decideTeacher(env, tap, onApproved) {
   const match = /^tapply:(ok|no|reject|view|list|curator-ok|curator-reject):(\d{1,15})(?::([0-9a-z]{1,8}))?$/u.exec(tap?.data ?? "");
   if (!match || !Number.isSafeInteger(tap.from?.id) || tap.from.is_bot || String(tap.from.id) !== String(env.ADMIN_USER_ID)
     || tap.message?.chat?.id !== tap.from.id || (tap.message.chat.type && tap.message.chat.type !== "private")) return null;
@@ -304,6 +304,9 @@ export async function decideTeacher(env, tap) {
       text: themeIcon("completed", item.branded) + " <b>Готово, вы преподаватель в МГМК</b>\n"
         + "Ваши уроки с группами и кабинетами — в приложении. Там же неделя, окна и ваши группы",
       ...(url && { reply_markup: { inline_keyboard: [[themedButton("Открыть приложение", { web_app: { url } }, "app", { branded: item.branded, plain: true })]] } }) });
+    // Only the winner starts delivery, after the welcome attempt. A failed
+    // card request must not roll back approval or replay the greeting.
+    onApproved?.(item);
     await recordResult(env.DB, id, item, "approvalResult", item.approvalResult);
   } else if (item.status !== "approved") return stale();
   await close("approved");

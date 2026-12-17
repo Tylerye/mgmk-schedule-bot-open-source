@@ -10,8 +10,8 @@ import { createLogger } from "../src/logger.js";
 import { ensureDesiredState } from "../src/reconcile.js";
 import { reapplyFutureBellSchedule } from "../src/schedule/reapply-bells.js";
 import { hasSourceChanged, inspectNewestDriveFiles, listDriveFiles } from "../src/source/drive.js";
-import { decideTeacher, pendingTeachers } from "./teacher-apply.js";
-import { checkTeacherCards, teacherDayReply } from "./teacher-day.js";
+import { decideTeacher, pendingTeachers, teacherApplication } from "./teacher-apply.js";
+import { checkTeacherCards, issueFirstTeacherCard, teacherDayReply } from "./teacher-day.js";
 import { acknowledgeScheduleCallbacks, isReadOnlyTelegramUpdate, processTelegramUpdates, TelegramClient } from "../src/telegram.js";
 import { D1StateStore, patchHealth, sourceTickSeen, withStateLock } from "./d1-store.js";
 import { drainParserResults, queueParserResult } from "./parser-results.js";
@@ -245,7 +245,10 @@ async function routeWebhook(update, env, config, logger, context) {
   }
   // The owner reviews teacher requests in a private chat.
   if (typeof update.callback_query?.data === "string" && update.callback_query.data.startsWith("tapply:")) {
-    const reply = await decideTeacher(env, update.callback_query);
+    const reply = await decideTeacher(env, update.callback_query, item => {
+      if (env.TEACHER_AUTOCARDS === "true") context.waitUntil(issueFirstTeacherCard(env, item)
+        .catch(() => logger.warn("teacher_first_card_deferred")));
+    });
     return json(reply ?? { ok: true });
   }
   // A hide tap can only target the bot's own marked media in this private chat.
@@ -277,7 +280,7 @@ async function routeWebhook(update, env, config, logger, context) {
     if (pending) return json(pending);
     const card = await teacherDayReply(env, update);
     if (card) {
-      if (card.queued) return respond(json(card));
+      if (card.delivered) return respond(json(card));
       if (!account.notice) return json(card);
       // A legacy account may also need its one-time privacy notice.
       const client = new TelegramClient({ token: env.BOT_TOKEN, logger, timeoutMs: 8000 });
@@ -288,6 +291,12 @@ async function routeWebhook(update, env, config, logger, context) {
   }
   if ((update.message?.chat ?? update.callback_query?.message?.chat)?.type === "private") {
     const personal = await relayPersonalUpdate(env, update, account);
+    // A one-time Telegram agreement resumes /app or /student here. /start
+    // already went through teacherDayReply above.
+    if (tap && account.update && env.TEACHER_AUTOCARDS === "true" && /^\/(?:app|student)$/u.test(update.message?.text))
+      context.waitUntil(teacherApplication(env.DB, actor.id).then(item =>
+        item?.status === "approved" && item.userId === actor.id ? issueFirstTeacherCard(env, item) : null)
+        .catch(() => logger.warn("teacher_first_card_deferred")));
     return respond(personal ?? json({ ok: true, ignored: true }));
   }
   const chatId = await configuredChat(env.DB);

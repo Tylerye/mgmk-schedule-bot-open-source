@@ -19,12 +19,26 @@ async function requestCard(env, item, command = {}, cache) {
   });
   if (!response.ok) throw Error("Teacher card unavailable");
   const result = await response.json();
-  if (!["queued", "pending", "skipped", "busy", "unavailable"].includes(result.outcome))
+  if (!["queued", "pending", "skipped", "busy", "unavailable", "existing", "delivered", "empty", "inactive"].includes(result.outcome))
     throw Error("Invalid teacher card result");
   if (cache && result.outcome === "skipped" && Number.isSafeInteger(result.nextCheckAt)
     && result.nextCheckAt > cache.now && result.nextCheckAt <= cache.now + 310000)
     cache.entries.set(userId, { version: cache.version, until: result.nextCheckAt });
-  return result.outcome;
+  return result;
+}
+
+export async function issueFirstTeacherCard(env, item) {
+  if (env.TEACHER_AUTOCARDS !== "true" || env.PERSONAL_ENABLED !== "true" || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET
+    || !previewAllowed(env.MINIAPP_PREVIEW, item.userId, null, env.ADMIN_USER_ID)) return;
+  let { outcome } = await requestCard(env, item, { start: true });
+  if (outcome === "busy") {
+    // Busy means no job was committed. Re-read approval after the lease race.
+    await new Promise(resolve => setTimeout(resolve, 320));
+    const current = await teacherApplication(env.DB, item.userId);
+    if (current?.status !== "approved" || current.userId !== item.userId || current.approvedAt !== item.approvedAt) return;
+    outcome = (await requestCard(env, current, { start: true })).outcome;
+  }
+  if (["busy", "unavailable"].includes(outcome)) throw Error("Teacher publication deferred");
 }
 
 export async function publishApprovedTeachers(env, now = new Date()) {
@@ -45,7 +59,7 @@ export async function publishApprovedTeachers(env, now = new Date()) {
     const old = entries.get(item.userId);
     if (old?.version === version && old.until > now.getTime()) return "skipped";
     entries.delete(item.userId);
-    return requestCard(env, item, {}, { entries, version, now: now.getTime() });
+    return (await requestCard(env, item, {}, { entries, version, now: now.getTime() })).outcome;
   };
   let failed = false;
   for (let i = 0; i < items.length; i += 4) {
@@ -113,20 +127,33 @@ export async function teacherDayReply(env, update, now = new Date()) {
     method: "sendMessage", chat_id: id, parse_mode: "HTML", text,
     disable_notification: true, reply_markup: replyMarkup,
   });
-  const retry = "Не получилось загрузить расписание. Попробуйте через минуту";
+  let en = from.language_code?.startsWith("en") === true;
+  const retry = () => en ? "Could not load the schedule. Try again in a minute" : "Не получилось загрузить расписание. Попробуйте через минуту";
+  const menu = text => {
+    const [app, days] = keyboard(id, today, false, url, branded, en).inline_keyboard;
+    return send(text, { inline_keyboard: [days, app] });
+  };
   const auto = tap?.data.startsWith("tcard:");
   if ((auto || !tap) && env.TEACHER_AUTOCARDS === "true" && item.userId === id) {
     try {
       if (auto && !["full", "compact"].includes(nav.action)) return answer();
-      const outcome = await requestCard(env, item, auto
-        ? { view: { date: nav.date, mode: nav.action, messageId: message.message_id } } : { start: true });
-      if (outcome === "queued") return auto ? answer() : { ok: true, queued: true };
-      if (outcome === "pending") return auto ? answer("Карточка уже в очереди") : send("Карточка уже в очереди");
-      if (outcome !== "skipped") return auto ? answer(retry) : send(retry);
-    } catch { return auto ? answer(retry) : send(retry); }
+      const { outcome, lang } = await requestCard(env, item, auto
+        ? { view: { date: nav.date, mode: nav.action, messageId: message.message_id } } : { start: true, confirmDelivery: true });
+      if (lang) en = lang === "en";
+      if (auto && outcome === "queued") return answer();
+      if (!auto && outcome === "delivered") return { ok: true, delivered: true };
+      if (!auto && outcome === "existing") return menu(en ? "Open schedule" : "Открыть расписание");
+      if (!auto && outcome === "empty") return menu(en ? "No upcoming classes published yet" : "Расписания ближайших занятий пока нет");
+      if (!auto && outcome === "inactive") return menu(en ? "Automatic delivery is unavailable" : "Автоматическая выдача сейчас недоступна");
+      if (outcome === "pending" || outcome === "queued") {
+        const text = en ? "Your card is queued" : "Карточка уже в очереди";
+        return auto ? answer(text) : menu(text);
+      }
+      if (outcome !== "skipped") return auto ? answer(retry()) : menu(retry());
+    } catch { return auto ? answer(retry()) : menu(retry()); }
   }
   if (auto) return answer("Откройте кабинет заново через /start");
-  let card, en;
+  let card;
   try {
     const response = await env.PERSONAL.fetch("https://personal.internal/miniapp/directory", {
       method: "POST", headers: { authorization: "Bearer " + env.PERSONAL_SHARED_SECRET, "content-type": "application/json" },
@@ -135,10 +162,10 @@ export async function teacherDayReply(env, update, now = new Date()) {
     });
     if (response.status === 403 && tap) return answer("Откройте кабинет заново через /start");
     const result = response.ok && await response.json();
-    if (!result?.ok || result.status !== "ready") return tap ? answer(retry) : send(retry);
+    if (!result?.ok || result.status !== "ready") return tap ? answer(retry()) : menu(retry());
     en = result.lang === "en";
     card = previewTeacherCard(item, result.days, nav, now, branded, en);
-  } catch { return tap ? answer(retry) : send(retry); }
+  } catch { return tap ? answer(retry()) : menu(retry()); }
   const replyMarkup = keyboard(id, card.date, card.full, url, branded, en);
   if (!tap) return send(card.text, replyMarkup);
   const client = new TelegramClient({ token: env.BOT_TOKEN, timeoutMs: 5000 });

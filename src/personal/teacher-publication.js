@@ -16,24 +16,44 @@ export function nextTeacherCheck(now) {
 
 // Main supplies only approved, non-pilot accounts. Never turn a student
 // subscription into a teacher subscription or share its pin.
-export async function publishTeacher(store, item, now, reserve) {
+export async function publishTeacher(store, item, now, reserve, details = {}) {
   const { userId: id, key, label, curator, view } = item;
   const today = dateInTimezone(now, zone), time = timeInTimezone(now, zone);
   const profile = await store.user(id, { privacy: true });
-  if (!profile?.privacy_id || profile.privacy_deleting || profile.group_id || profile.blocked || profile.paused) return "skipped";
-  if (!await store.first("SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0 AND consent_version=?", id, privacyVersion)) return "skipped";
+  details.lang = profile?.language;
+  if (!profile?.privacy_id || profile.privacy_deleting || profile.group_id || profile.paused
+    || profile.privacy_version !== privacyVersion) return item.start ? "inactive" : "skipped";
+  if (profile.blocked) {
+    // Only an incoming private /start proves the chat is open again.
+    // Keep failed/uncertain operations intact. Telegram records 403 as retry.
+    if (!item.start || !item.confirmDelivery) return item.start ? "inactive" : "skipped";
+    if (!await reserve()) return "unavailable";
+    let restored = false;
+    await store.lock(id, +now, async () => {
+      const result = await store.run("UPDATE users SET blocked=0 WHERE user_id=? AND epoch=? AND group_id IS NULL "
+        + "AND paused=0 AND blocked=1 AND EXISTS(SELECT 1 FROM privacy_accounts WHERE user_id=? AND deleting=0 AND consent_version=?)",
+      id, profile.epoch, id, privacyVersion);
+      restored = result.meta.changes === 1;
+    });
+    if (!restored) return "busy";
+  }
   const user = { ...profile, user_id: id, epoch: profile.epoch ?? 1, group_id: teacherGroup };
   const start = view?.date ?? today;
-  const versions = await store.all("SELECT a.date,a.dataset_id,c.schedule_payload FROM active_versions a LEFT JOIN cards c "
+  const versions = await store.all("SELECT a.date,a.dataset_id,c.schedule_payload"
+    + (item.start ? ",json_extract(c.parts,'$[0].id') AS receipt" : "")
+    + " FROM active_versions a LEFT JOIN cards c "
     + "ON c.user_id=? AND c.group_id=? AND c.date=a.date WHERE a.date BETWEEN ? AND date(?, '+6 day') ORDER BY a.date", id, teacherGroup, start, start);
-  if (!versions.length) return "skipped";
+  if (!versions.length) return item.start ? "empty" : "skipped";
+  // Browsing is independent of the automatic card. Cron owns corrections,
+  // scheduled rollover and retries, even when /start is pressed repeatedly.
+  if (item.start && versions.some(row => row.receipt > 0)) return "existing";
   if (!view && !item.start && versions.every(row => {
     if (!row.schedule_payload) return time < "06:30" || (row.date > today && time < "16:00");
     const saved = JSON.parse(row.schedule_payload);
     return saved.dataset === row.dataset_id && saved.label === label && saved.curator === (curator ?? null);
   })) return "skipped";
   const week = await teacherWeek(store, { userId: id, kind: "teacher", id: key, week: true, botDay: start, curator }, now);
-  if (week.status !== "ready") return "skipped";
+  if (week.status !== "ready") return item.start ? "unavailable" : "skipped";
   let outcome = "skipped", upcoming = false;
   for (const day of week.days) {
     const { date, events } = day;
@@ -51,14 +71,16 @@ export async function publishTeacher(store, item, now, reserve) {
     const schedule = { teacherDay: true, label, curator: curator ?? null, date, timeline: events, ...(day.notes?.length && { notes: day.notes }), hash, dataset };
     if (card?.schedule_hash === hash && card.schedule?.label === label && card.schedule?.dataset === dataset
       && card.schedule.curator === schedule.curator && !view && !item.start) continue;
+    details.date = date;
     const jobId = `${id}:card:${date}`;
-    const previous = await store.first("SELECT status,revision FROM jobs WHERE id=?", jobId);
+    const previous = await store.first("SELECT status,revision,json_extract(payload,'$.manual') AS manual FROM jobs WHERE id=?", jobId);
     if (previous && ["uncertain", "failed"].includes(previous.status)) {
       if (item.start || view) return "unavailable";
       outcome = "unavailable";
       continue;
     }
-    if (!view && previous?.status === "pending") {
+    const promote = item.start && previous?.status === "pending" && !previous.manual;
+    if (!view && !promote && previous?.status === "pending") {
       if (item.start) return "pending";
       if (outcome === "skipped") outcome = "pending";
       continue;
@@ -68,13 +90,22 @@ export async function publishTeacher(store, item, now, reserve) {
     let result = "busy";
     await store.lock(id, now.getTime(), async (_token, _work, complete) => {
       const current = await store.first("SELECT a.dataset_id FROM active_versions a JOIN privacy_accounts p ON p.user_id=? "
-        + "LEFT JOIN users u ON u.user_id=p.user_id WHERE a.date=? AND p.deleting=0 AND p.consent_version>=? "
+        + "LEFT JOIN users u ON u.user_id=p.user_id WHERE a.date=? AND p.deleting=0 AND p.consent_version=? "
         + "AND u.group_id IS NULL AND COALESCE(u.epoch,1)=? AND COALESCE(u.blocked,0)=0 AND COALESCE(u.paused,0)=0",
       id, date, privacyVersion, user.epoch);
       if (current?.dataset_id !== dataset) return;
       const latest = await store.first("SELECT status,revision FROM jobs WHERE id=?", jobId);
       if (latest?.revision !== previous?.revision || latest?.status !== previous?.status) return;
       const fresh = await store.card(user, date);
+      if (item.start && fresh?.parts[0]?.id) { result = "existing"; return; }
+      if (promote) {
+        // Cron won the race. Keep the revision, receipt key and retry deadline.
+        const change = await store.run("UPDATE jobs SET priority=0,payload=json_set(payload,'$.manual',json('true')) "
+          + "WHERE id=? AND epoch=? AND revision=? AND status='pending' AND json_extract(payload,'$.teacher.dataset')=? "
+          + "AND json_extract(payload,'$.teacher.label')=?", jobId, user.epoch, previous.revision, dataset, label);
+        result = change.meta.changes ? "queued" : "pending";
+        return;
+      }
       if (view && fresh?.parts[0]?.id !== view.messageId) return;
       const statements = [];
       if (!profile.user_id) statements.push(["INSERT OR IGNORE INTO users(user_id) VALUES(?)", id]);
@@ -86,5 +117,5 @@ export async function publishTeacher(store, item, now, reserve) {
     if (item.start || view) return result;
     if (outcome !== "busy" && outcome !== "unavailable") outcome = result;
   }
-  return outcome;
+  return item.start && outcome === "skipped" ? "empty" : outcome;
 }

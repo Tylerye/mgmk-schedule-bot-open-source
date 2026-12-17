@@ -9,6 +9,7 @@ import { accountRequest } from "./account-privacy.js";
 import { authorCopy, dispatchTeacherBatch } from "./teacher-batch.js";
 import { groupHomework, teacherHomework } from "./teacher-homework.js";
 import { applicationGeneration, applicationView, applyTeacher, changeCurator, teacherApplication } from "./teacher-apply.js";
+import { issueFirstTeacherCard } from "./teacher-day.js";
 import { privacyVersion } from "../src/personal/privacy.js";
 import { reviewRequest } from "../src/personal/reviews.js";
 import { ideaRequest, ideasAllowed } from "../src/personal/ideas.js";
@@ -229,7 +230,7 @@ async function handle(request, env, route, mark = () => {}, context) {
   };
   // Recovering an interrupted album is not a new Mini App open.
   const opening = route === "bootstrap" && url.searchParams.get("sync") !== "media";
-  const bootstrap = async v => {
+  const bootstrap = async (v, accepted = false) => {
     const response = personal("miniapp/bootstrap", { v, ...(preview && { onboarding: true }), checkEntry: route === "bootstrap", lang: url.searchParams.get("lang"), countOpen: opening, ...(preview && opening && username && { previewUsername: username }) });
     const [result, application] = await Promise.all([response, preview ? teacherApplication(env.DB, id) : null]);
     const data = await result.json();
@@ -245,6 +246,10 @@ async function handle(request, env, route, mark = () => {}, context) {
     // student group at all, so "no-group" carries the request too.
     const shown = preview && (data.status === "ready" || data.status === "no-group");
     const teacher = shown ? applicationView(application) : null;
+    // A legacy approval may predate the current consent. Never trigger on
+    // an ordinary app open or a replay of an already accepted consent.
+    if (accepted && teacher?.status === "approved" && application.userId === id)
+      context?.waitUntil?.(issueFirstTeacherCard(env, application).catch(() => console.warn("teacher_first_card_deferred")));
     const subscription = data.subscription ?? data.settings;
     delete data.subscription;
     const teacherSettings = teacher?.status === "approved" && subscription
@@ -258,8 +263,9 @@ async function handle(request, env, route, mark = () => {}, context) {
   if (route === "consent") {
     const input = await readJson(request, 128);
     if (input.version !== privacyVersion) return fail(409);
-    if (!(await account(false, input.version)).allowed) return fail(409);
-    return bootstrap(1);
+    const consent = await account(false, input.version);
+    if (!consent.allowed) return fail(409);
+    return bootstrap(1, consent.accepted === true);
   }
   if (route === "bootstrap") {
     const result = await bootstrap(url.searchParams.get("v") === "1" ? 1 : 0);

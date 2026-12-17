@@ -23,6 +23,7 @@ import { directoryView, reserveDirectoryRead } from "../src/personal/miniapp-dir
 import { noticeRecipients, readTeacherItems, rememberPreview } from "../src/personal/teacher-notices.js";
 import { teacherWeek } from "../src/personal/teacher-day.js";
 import { nextTeacherCheck, publishTeacher } from "../src/personal/teacher-publication.js";
+import { teacherGroup } from "../src/personal/teacher-card.js";
 import { appAction, canAttach, itemIdValid } from "../src/personal/miniapp-actions.js";
 import { readHomework, homeworkMediaCaption } from "../src/personal/homework.js";
 import { enqueueParserAlert, validParserAlert } from "../src/personal/parser-alert.js";
@@ -401,15 +402,25 @@ export default {
         if (paused || !miniAppMenuUrl(env, id) || !previewAllowed(env.MINIAPP_PREVIEW, id, null, env.ADMIN_USER_ID)
           || typeof item.key !== "string" || typeof item.label !== "string") return json({ ok: false }, 403);
         const interactive = Boolean(item.start || item.view);
-        const outcome = await publishTeacher(store, item, now, async () => {
+        const details = {};
+        let outcome = await publishTeacher(store, item, now, async () => {
           if (started) return true;
           const budget = await store.budget(now, 1, { lane: interactive ? "interactive" : "background" });
           started = true;
           return budget.mode === "normal";
-        });
+        }, details);
         const handled = outcome === "queued";
-        if (handled && interactive) context.waitUntil(deliverInteractive(env, id).catch(() => {}));
-        return json({ ok: true, handled, outcome,
+        if (handled && item.start && item.confirmDelivery) {
+          // Wait for just the first isolated round. Only a saved message ID
+          // can replace a visible webhook response. Leave pinning to the loop.
+          const round = await internal(env, `/delivery/${id}`);
+          if (round.pending) context.waitUntil(deliverInteractive(env, id).catch(() => {}));
+          const card = await store.card({ user_id: id, group_id: teacherGroup }, details.date);
+          outcome = card?.parts[0]?.id ? "delivered"
+            : (await store.first("SELECT status FROM jobs WHERE id=?", id + ":card:" + details.date))?.status === "pending"
+              ? "pending" : "unavailable";
+        } else if (handled && interactive) context.waitUntil(deliverInteractive(env, id).catch(() => {}));
+        return json({ ok: true, handled, outcome, ...(interactive && { lang: details.lang }),
           ...(!interactive && outcome === "skipped" && { nextCheckAt: nextTeacherCheck(now) }) });
       }
       if (path === "/teacher-recipients") {

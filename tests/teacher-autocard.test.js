@@ -35,7 +35,7 @@ test("Main passes only confirmed accounts and authenticates a teacher mode tap",
   assert.deepEqual(requests.map(r => r.userId), [101, 102]);
   assert.equal(requests[0].first, undefined);
   const chat = { type: "private", id: 101 }, from = { id: 101 };
-  assert.equal((await teacherDayReply(env, { message: { from, chat, text: "/start" } }, at("07:00"))).queued, true);
+  assert.match((await teacherDayReply(env, { message: { from, chat, text: "/start" } }, at("07:00"))).text, /очереди/u);
   const data = "tcard:101:full:" + date;
   const tap = { from, data, id: "tap", message: { chat, from: { id: 99, is_bot: true }, message_id: 11,
     reply_markup: { inline_keyboard: [[{ callback_data: data }]] } } };
