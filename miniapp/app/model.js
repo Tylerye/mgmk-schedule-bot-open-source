@@ -1,6 +1,17 @@
 export const webApp = window.Telegram?.WebApp;
 export const initData = webApp?.initData ?? "";
 export const atLeast = version => Boolean(webApp?.isVersionAtLeast?.(version));
+
+// Invoke from a user gesture. Opening a Mini App need not start a private chat.
+export function allowChat(app = webApp, legacy = () => false) {
+  if (app?.initDataUnsafe?.user?.allows_write_to_pm) return Promise.resolve(true);
+  if (!app?.requestWriteAccess || !app.isVersionAtLeast?.("6.9")) return Promise.resolve(legacy());
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(false), 60000);
+    const finish = allowed => { clearTimeout(timer); resolve(allowed === true); };
+    try { app.requestWriteAccess(finish); } catch { finish(false); }
+  });
+}
 export const lowAndroid = /\bTelegram-Android\/[^\s]+\s+\([^)]*;\s*LOW\)/i.test(navigator.userAgent);
 // Motion: "off", "on" (default) or "rich". Slow phones start with "off".
 const motionKey = "mgmk.motion";

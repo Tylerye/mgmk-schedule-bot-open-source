@@ -175,23 +175,30 @@ export class PersonalStore {
     const rows = await this.all(...this.previewStatement(group, date));
     return rows.map(row => row.payload ? JSON.parse(row.payload) : { date: row.date });
   }
-  weekStatement(group, start, end) {
-    return ["SELECT a.date, s.payload, NULL AS effective_from "
+  weekStatement(group, start, end, delivery) {
+    // Two exact primary keys, only on upcoming published days without a pin.
+    const refused = delivery ? ", CASE WHEN a.date>=? AND s.payload IS NOT NULL THEN EXISTS("
+      + "SELECT 1 FROM jobs j JOIN operations o ON o.id=?||':send-card:'||s.group_id||':'||a.date||':0' "
+      + "WHERE j.id=?||':card:'||a.date AND j.epoch=? AND j.status='failed' AND o.status='failed' "
+      + "AND json_extract(o.result,'$.code')=400 AND json_extract(o.result,'$.class') IN ('chat_not_found','not_found')) END AS refused " : "";
+    return ["SELECT a.date, s.payload, NULL AS effective_from " + refused
       + "FROM active_versions a LEFT JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=? "
       + "WHERE a.date BETWEEN ? AND ? UNION ALL "
-      + "SELECT NULL, p.value, json_extract(m.value,'$.effectiveFrom') FROM settings m JOIN settings p ON p.key=? "
+      + "SELECT NULL, p.value, json_extract(m.value,'$.effectiveFrom')" + (delivery ? ", NULL" : "") + " FROM settings m JOIN settings p ON p.key=? "
       + "WHERE m.key='weekly:manifest' AND json_extract(m.value,'$.effectiveFrom')<=? "
       + "AND EXISTS (SELECT 1 FROM json_each(m.value,'$.groups') WHERE value=?) ORDER BY 1",
+    ...(delivery ? [delivery.today, String(delivery.id), String(delivery.id), delivery.epoch] : []),
     group, start, end, "weekly:" + group, end, group];
   }
-  async weekSchedules(group, start, end, extra = []) {
-    const statement = this.weekStatement(group, start, end);
+  async weekSchedules(group, start, end, extra = [], delivery) {
+    const statement = this.weekStatement(group, start, end, delivery);
     // The report is optional. If its batch fails, still serve the timetable.
     const rows = extra.length
       ? await this.batch([statement, ...extra]).then(([week]) => week.results, () => this.all(...statement))
       : await this.all(...statement);
     const plan = rows.find(row => row.effective_from);
-    return { schedules: rows.filter(row => row.date && row.payload).map(row => JSON.parse(row.payload)),
+    return { ...(rows.some(row => row.refused) && { chatStartNeeded: true }),
+      schedules: rows.filter(row => row.date && row.payload).map(row => JSON.parse(row.payload)),
       publishedDates: rows.filter(row => row.date).map(row => row.date),
       plan: plan ? { ...JSON.parse(plan.payload), effectiveFrom: plan.effective_from } : null };
   }

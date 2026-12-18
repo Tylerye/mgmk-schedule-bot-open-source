@@ -1,5 +1,5 @@
 import { showLaunchSummary } from "../start.js";
-import { hidePast, saveHidePast, state, words, motionLevel, saveMotion, haptic, webApp } from "../model.js";
+import { hidePast, saveHidePast, state, words, motionLevel, saveMotion, haptic, webApp, allowChat } from "../model.js";
 import { Card, LargeTitle, ListRow, make, SectionHeader, Segmented, button, icon, locked, confirmAction, showToast } from "../ui.js";
 import { back, push, redraw, invalidateRoot } from "../nav.js";
 import { acceptBootstrap, act, api, eraseAccount, render, requestId, say, tabSet } from "../app.js";
@@ -171,10 +171,23 @@ function notificationSettings(parent) {
   const options = [["paused","paused","send"],["sound","sound","sound"],["changes","changes","bell"],["autoPin","auto_pin","tack"]];
   if (typeof settings.remind === "boolean") options.push(["remind","remind","clock"]);
   for (const [name, key, mark] of options) {
-    switches.append(locked(toggle(mark, w[name], key === "paused" ? !settings.paused : settings[name], next => {
+    const control = toggle(mark, w[name], key === "paused" ? !settings.paused : settings[name], async next => {
+      if (key === "paused" && next) {
+        control.disabled = true;
+        const allowed = await allowChat(webApp, () => confirmAction(state.lang === "en"
+          ? "Have you sent /start in the bot chat? Enable updates?" : "Уже отправил боту /start? Включить рассылку?"));
+        control.disabled = false;
+        if (!control.isConnected || state.data?.settings !== settings) return;
+        if (!allowed) {
+          control.setAttribute("aria-checked", "false");
+          showToast(state.lang === "en" ? "Start the bot with /start and reopen the app" : "Отправь боту /start и открой приложение заново");
+          return;
+        }
+      }
       const action = key === "remind" ? (next ? "remind:on" : "remind:off") : "toggle:" + key;
       void act({ action }, null, { background: true });
-    })));
+    });
+    switches.append(locked(control));
   }
   if (typeof settings.remind === "boolean") switches.append(make("p", w.remindHint, "card-note"));
   parent.append(switches);

@@ -431,6 +431,7 @@ async function handle(request, env, route, mark = () => {}, context) {
     && (await teacherApplication(env.DB, id))?.status === "approved";
   await personal("inbox", { ...action, update_id, source: "miniapp", requirePrivacy: true,
     ...(teacherPreferences && { teacherPreferences: true }),
-    ...(preview && action.action.startsWith("group:") && input.onboarding === true && { onboarding: true }) });
+    ...(preview && action.action.startsWith("group:") && input.onboarding === true &&
+      { onboarding: true, ...(input.appOnly === true && { appOnly: true }) }) });
   return bootstrap(1, teacherPreferences && action.action === "toggle:paused");
 }

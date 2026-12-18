@@ -1,4 +1,4 @@
-import { state, words, webApp, fold, person, roomName, today } from "../model.js";
+import { state, words, webApp, fold, person, roomName, today, allowChat } from "../model.js";
 import { Banner, button, Card, Chip, confirmAction, EmptyState, icon, LargeTitle, ListRow, locked, make, searchBox, SectionHeader, Segmented } from "../ui.js";
 import { back, closeSheet, invalidateRoot, push, Sheet } from "../nav.js";
 import { acceptBootstrap, act, api, requestId } from "../app.js";
@@ -333,13 +333,29 @@ export function chooseFirstGroup(groups) {
     const field = search.querySelector("input");
     field.placeholder = en ? "Group name or number" : "Название или номер группы";
     const matches = item => key(item.label).includes(query) || key(item.id).includes(query);
-    const save = button(null, "primary", async () => {
+    const save = button(null, "primary", () => submit(false));
+    const appOnly = button(en ? "Use the app without chat updates" : "Только приложение, без рассылки", "secondary", () => submit(true));
+    appOnly.hidden = true;
+    async function submit(quiet) {
       if (!selected || state.pending) return;
       state.pending = { action: true };
       field.disabled = true;
       paint();
       try {
-        const result = await api("action", { action: "group:" + selected.id, onboarding: true, requestId: id });
+        const allowed = quiet || await allowChat(webApp, () => confirmAction(en
+          ? "Have you sent /start in the bot chat? Enable updates?" : "Уже отправил боту /start? Включить рассылку?"));
+        if (!form.isConnected) { state.pending = null; return; }
+        if (!allowed) {
+          state.pending = null;
+          field.disabled = false;
+          note.textContent = en ? "Allow messages or start the bot with /start. You can also keep updates paused."
+            : "Разреши сообщения или отправь боту /start. Можно выбрать группу и оставить рассылку на паузе";
+          appOnly.hidden = false;
+          paint();
+          return;
+        }
+        const result = await api("action", { action: "group:" + selected.id, onboarding: true, requestId: id,
+          ...(quiet && { appOnly: true }) });
         if (result.status !== "ready") throw new Error("group");
         state.pending = null;
         await closeSheet(true);
@@ -350,7 +366,7 @@ export function chooseFirstGroup(groups) {
         note.textContent = error?.status === 429 ? w.busy : error?.status === 409 ? w.retry : w.failed;
         paint();
       }
-    });
+    }
     function paint() {
       const shown = groups.filter(matches);
       const choose = item => {
@@ -363,10 +379,11 @@ export function chooseFirstGroup(groups) {
       };
       list.replaceChildren(shown.length ? GroupGrid(shown, choose, { selected: selected?.id, compact: true }) : EmptyState(w.nothingFound));
       save.disabled = !selected || Boolean(state.pending);
+      appOnly.disabled = save.disabled;
       save.textContent = state.pending ? (en ? "Saving…" : "Сохраняем…")
         : selected ? (en ? "Choose " : "Выбрать ") + selected.label : w.choose;
     }
-    form.append(search, list, note, save);
+    form.append(search, list, note, save, appOnly);
     parent.append(form);
     paint();
   });

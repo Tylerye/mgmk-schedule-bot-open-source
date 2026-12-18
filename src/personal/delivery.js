@@ -76,7 +76,7 @@ async function claimTelegramSlot(store, user, interval, now, clock, deadline = I
 // Every send has a durable intent. If a process stops between intent and
 // receipt, the attempt remains uncertain and is never resent automatically.
 export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), {
-  queuedEdit = false, checkCardTheme = false, clock, deferEditStamp, preclaimed, reservedAt, inline = false, once = false,
+  queuedEdit = false, checkCardTheme = false, clock, deferEditStamp, preclaimed, reservedAt, inline = false, once = false, chatStartAt,
 } = {}) {
   const id = `${user.user_id}:${key}`;
   const sendsMessage = sendMethods.includes(method);
@@ -89,7 +89,16 @@ export async function telegramOperation(store, client, user, key, method, body, 
     if (old.status === "started") await store.run("UPDATE operations SET status='uncertain' WHERE id=?", id);
     return { uncertain: true };
   }
-  if (old?.status === "failed") return { failed: true, ...(old.result ? JSON.parse(old.result) : {}) };
+  if (old?.status === "failed") {
+    const failure = old.result ? JSON.parse(old.result) : {};
+    // A later explicit chat start can repair a first send refused before the
+    // bot had a private chat. Keep the same durable key, never replay uncertainty.
+    // Older sendMessage receipts used not_found for a missing private chat.
+    if (!(method === "sendMessage" && key.startsWith("send-card:") && failure.code === 400
+      && ["chat_not_found", "not_found"].includes(failure.class)
+      && Number.isSafeInteger(chatStartAt) && chatStartAt > old.started_at))
+      return { failed: true, ...failure };
+  }
   // A new scheduler revision is not proof that the previous API call failed.
   // Keep the installed receipt format. Restrict the check to one user's
   // rotation keys, never all operations. A different target remains usable.
@@ -176,7 +185,8 @@ export async function telegramOperation(store, client, user, key, method, body, 
     }
     const code = error.apiRejected && Number.isInteger(error.errorCode) ? error.errorCode : null;
     const refusal = code === null ? {} : { code, class:
-      code === 403 || /not enough rights|forbidden|administrator rights/i.test(error.description ?? "") ? "rights"
+      code === 400 && /chat not found/iu.test(error.description ?? "") ? "chat_not_found"
+      : code === 403 || /not enough rights|forbidden|administrator rights/i.test(error.description ?? "") ? "rights"
         : code === 404 || /not found/i.test(error.description ?? "") ? "not_found"
         : code === 400 ? "bad_request" : "other" };
     if (error.errorCode === 403 && error.apiRejected) {
@@ -474,7 +484,9 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     if (mode === "stopped" || (mode !== "normal" && !manual)) return;
     const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), {
       once: method === "unpinChatMessage" || method === "pinChatMessage",
-      queuedEdit: job.kind === 'card' || job.kind === 'reply', checkCardTheme, clock });
+      queuedEdit: job.kind === 'card' || job.kind === 'reply', checkCardTheme, clock,
+      chatStartAt: job.kind === "card" && !teacher && !user.paused && key === `send-card:${user.group_id}:${job.date}:0`
+        ? payload.chatStartAt : undefined });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,
       disable_notification: silent, ...(keyboard ? { reply_markup: keyboard } : {}) });
     if (job.kind === "idea") {

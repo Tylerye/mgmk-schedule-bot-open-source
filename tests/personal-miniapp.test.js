@@ -134,6 +134,13 @@ test("first student launch uses the catalog and consent, then saves through the 
     assert.equal(await db.prepare("SELECT count(*) n FROM inbox WHERE user_id=? AND status='done'").bind(id).first("n"), 1);
     assert.equal((await main.fetch("http://local/test/meters").then(r => r.json())).browse, 2);
 
+    const quiet = 225;
+    await app("consent", { version: privacyVersion }, quiet);
+    const only = await (await app("action", { ...action, requestId: "app-only-group", appOnly: true }, quiet)).json();
+    assert.equal(only.group.id, "8СА");
+    assert.equal(only.settings.paused, true);
+    assert.equal(await db.prepare("SELECT count(*) n FROM jobs WHERE user_id=?").bind(quiet).first("n"), 0);
+
     const lesson = await sampleSchedule("8Са", "2026-12-05");
     await db.prepare("INSERT INTO datasets(id,date,generation,manifest,expected_count,status) VALUES(?,?,1,'{}',1,'ready')").bind(lesson.date, lesson.date).run();
     await db.prepare("INSERT INTO active_versions(date,dataset_id,generation) VALUES(?,?,1)").bind(lesson.date, lesson.date).run();

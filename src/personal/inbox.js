@@ -116,7 +116,9 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     if (app && (user?.blocked || (!user?.group_id && !teacherPreferences && !joining))) { await reject(); return; }
     if (!user?.group_id && privacy && record?.privacy_version !== privacyVersion
       && /^(group:|start:)/u.test(update.action)) { await reject(); return; }
-    const welcomeReply = joining && update.action.slice(6) !== user?.group_id;
+    const quietJoin = app && update.action.startsWith("group:")
+      && (user?.paused || (joining && !user?.group_id && update.appOnly === true));
+    const welcomeReply = joining && !quietJoin && update.action.slice(6) !== user?.group_id;
     const findGroup = action => store.first("SELECT id FROM catalog WHERE id=?", action.slice(6));
     const firstGroup = joining && !user ? await findGroup(update.action) : null;
     if (joining && !user && !firstGroup) { await reject(); return; }
@@ -306,7 +308,11 @@ export async function processPersonalInbox(store, row, now = new Date(), {
         }
         user.screen = "menu";
         const previewWelcome = preview && !original.group_id;
-        initialCards = group.id === original.group_id ? await initial(group.id) : await subscriptionCards(group.id);
+        if (quietJoin) {
+          user.paused = 1;
+          user.next_due = null;
+        }
+        initialCards = quietJoin ? [] : group.id === original.group_id ? await initial(group.id) : await subscriptionCards(group.id);
         // A new group: the picker becomes a short note, then the timetable and
         // its pin arrive, and the menu comes last so it stays at the bottom.
         const fresh = group.id !== original.group_id && initialCards.length > 0;
@@ -471,7 +477,14 @@ export async function processPersonalInbox(store, row, now = new Date(), {
     }
     const starting = update.action === "start" && user.group_id;
     if (starting) {
-      initialCards = await initial(user.group_id);
+      const upcomingCards = await subscriptionCards(user.group_id);
+      initialCards = initialDates(upcomingCards, now);
+      // Only recover later dates if their first delivery was actually refused.
+      if (!user.paused && upcomingCards.length > initialCards.length) {
+        const failed = await store.all("SELECT date FROM jobs WHERE id>=? AND id<? AND epoch=? AND status='failed' LIMIT 7",
+          user.user_id + ":card:" + today, user.user_id + ":card;", user.epoch);
+        initialCards.push(...upcomingCards.filter(s => !initialCards.includes(s) && failed.some(r => r.date === s.date)));
+      }
       if (user.auto_pin && !user.paused && user.pin_message_id && user.next_due == null)
         user.next_due = now.getTime();
       if (user.auto_pin && !user.paused && user.pin_message_id && initialCards.some(s => s.date === user.pin_date))
@@ -498,7 +511,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
             ))) continue;
           }
         }
-        jobs.push(job(user, "card", s.date, { priority: 0, payload: starting ? { manual: true, verifyMessageId } : { manual: true } }));
+        jobs.push(job(user, "card", s.date, { priority: 0, payload: starting ? { manual: true, verifyMessageId,
+          ...(!app && !user.paused && row.update_id > 0 && { chatStartAt: row.received_at ?? now.getTime() }) } : { manual: true } }));
       }
     }
     const picker = replies.find(item => item.picker);

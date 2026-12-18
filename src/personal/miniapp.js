@@ -104,7 +104,8 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false,
   const anchor = earliestHomework(groupState.items, user.group_id, now);
   if (anchor && anchor < from) from = anchor;
   if (v1 || anchor) through = addDays(today, 28);
-  const data = await store.weekSchedules(user.group_id, from, through, countOpen ? miniAppOpenStatements(id, today) : []);
+  const data = await store.weekSchedules(user.group_id, from, through, countOpen ? miniAppOpenStatements(id, today) : [],
+    v1 && !user.paused && !user.pin_message_id ? { id, today, epoch: user.epoch } : undefined);
   const calendar = homeworkCalendar(data, today, through);
   const datesFor = v1 && homeworkDateIndex(calendar, now);
   const days = Array.from({ length: 6 }, (_, index) => dayView(addDays(range.start, index), calendar, lang));
@@ -133,6 +134,7 @@ export async function miniAppView(store, id, now, v1 = false, countOpen = false,
   })))).sort((a, b) => Number(a.done) - Number(b.done) || (a.date ?? "9999").localeCompare(b.date ?? "9999"));
   const minsk = new Date(now.getTime() + 3 * 3600000).toISOString().slice(0, 19) + "+03:00";
   return boundedJson({ ok: true, status: "ready", lang, now: minsk,
+    ...(data.chatStartNeeded && { chatStartNeeded: true }),
     ...(v1 && { settings: { ...(reminders && { remind: state.remind !== false }), sound: Boolean(user.sound), changes: Boolean(user.changes), paused: Boolean(user.paused),
       autoPin: Boolean(user.auto_pin), afterLesson: state.afterLesson ?? "keep", language: lang },
     subjects: listSubjects(calendar).map(({ key, label }) => ({ key, label, dates: datesFor(key) })), mediaLimits: homeworkMediaLimits }),

@@ -45,6 +45,18 @@ function HeadTools() {
 }
 export function schedule(parent) {
   if (cursor.group !== state.data.group.id) { cursor.group = state.data.group.id; cursor.date = null; }
+  if (state.data.chatStartNeeded && !teacherMode()) {
+    const en = state.lang === "en";
+    const box = make("section", null, "card");
+    const link = make("a", en ? "Start bot" : "Запустить бота", "link");
+    link.href = "https://t.me/MGMK_app?start=delivery";
+    link.addEventListener("click", event => {
+      if (webApp?.openTelegramLink) { event.preventDefault(); webApp.openTelegramLink(link.href); }
+    });
+    box.append(make("p", en ? "Telegram refused the timetable. Tap Start in the chat or send /start."
+      : "Расписание не пришло в чат. Нажми «Запустить» в Telegram или отправь боту /start"), link);
+    parent.append(box);
+  }
   const notice = releaseNotice();
   if (notice) parent.append(notice);
   if (teacherMode()) { teacherSchedule(parent); return; }
