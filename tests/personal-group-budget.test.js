@@ -94,6 +94,37 @@ test("the next debit consumes a same-day refund once, including racing callers",
   assert.deepEqual([row.requests, row.rows_written, row.rows_read], [3, 48, 4024]);
 });
 
+test("isolated maintenance settles on its original day even across cold bindings and rollover", async t => {
+  const { db, store } = await setup(t);
+  const cold = () => new PersonalStore({ prepare: db.prepare.bind(db), batch: db.batch.bind(db) });
+  const later = new Date(+noon + 86400000);
+  for (let i = 1; i <= 3; i++) {
+    const pass = cold();
+    const row = await pass.budget(noon, 1, { lane: "background" });
+    assert.equal(row.requests, i); // the bindings own the same physical table
+    pass.read = 45;
+    pass.written = 3;
+    if (i === 3) await pass.takeCredit(later.toISOString().slice(0, 10));
+    await Promise.all([pass.flushBudget(later, { immediate: true }), pass.flushBudget(later, { immediate: true })]);
+    const persisted = await store.first("SELECT * FROM budgets WHERE day=?", "2099-01-02");
+    assert.deepEqual([persisted.rows_read, persisted.rows_written], [i * 47, i * 5]);
+    assert.deepEqual(pass.takeCredit("2099-01-02"), { read: 0, written: 0 });
+  }
+  assert.equal(await store.first("SELECT 1 FROM budgets WHERE day='2099-01-03'"), null);
+});
+
+test("lost immediate settlement cannot replay a refund after D1 applied it", async t => {
+  const { store } = await setup(t);
+  await store.budget(noon, 1, { lane: "background" });
+  const run = store.run.bind(store);
+  store.run = async (...args) => { await run(...args); throw Error("lost adjustment"); };
+  await assert.rejects(store.flushBudget(noon, { immediate: true }), /lost adjustment/u);
+  await store.flushBudget(noon, { immediate: true });
+  const row = await store.first("SELECT * FROM budgets");
+  assert.deepEqual([row.rows_read, row.rows_written], [3, 3]);
+  assert.deepEqual(store.takeCredit("2099-01-02"), { read: 0, written: 0 });
+});
+
 test("group and ordinary reservations can settle each other's credits", async t => {
   const { db, store } = await setup(t);
   const group = await router(db), one = new PersonalStore(db);
@@ -249,6 +280,36 @@ test("an existing privacy account cannot bypass a running profile lease during d
   assert.equal((await erase()).deleted, true);
   assert.equal(calls, 1);
   assert.equal(await current.user(7), null);
+});
+
+test("workerd releases nested due callbacks before the parent response, including rejected delivery", async t => {
+  const script = (await build({ entryPoints: ["personal/entry.js"], bundle: true, write: false,
+    format: "esm", platform: "neutral", external: ["cloudflare:workers"],
+    plugins: [{ name: "observe-disposal", setup(builder) {
+      builder.onLoad({ filter: /[\\/]personal[\\/]worker\.js$/ }, () => ({ contents: `
+        export async function runReserved(env, ctx, target) {
+          await target.dueSlot();
+          if (target.reject) throw Error("rejected");
+          return { read: 1, written: 1 };
+        }
+        export default { async fetch(request, env, ctx) {
+          let released = 0, called = 0, rejected = 0, beforeFailure;
+          for (let i = 0; i < 10; i++) {
+            const dueSlot = Object.assign(() => { called++; return { at: 1, end: 2 }; }, { [Symbol.dispose]() { released++; } });
+            try { await ctx.exports.Background({ props: { group: true } }).deliver(() => ({ dueSlot, reject: i >= 8 })); }
+            catch { rejected++; }
+            if (i === 7) { await new Promise(resolve => setTimeout(resolve, 20)); beforeFailure = released; }
+          }
+          await new Promise(resolve => setTimeout(resolve, 20));
+          return Response.json({ called, rejected, beforeFailure, released });
+        } };
+      ` }));
+    } }] })).outputFiles[0].text;
+  const mf = new Miniflare(convertV4MiniflareOptions({ name: "personal", modules: true, script,
+    compatibilityDate: "2026-09-14", compatibilityFlags: ["nodejs_compat"] }));
+  t.after(() => mf.dispose());
+  assert.deepEqual(await (await mf.dispatchFetch("https://personal.internal/")).json(),
+    { called: 10, rejected: 2, beforeFailure: 8, released: 10 });
 });
 
 test("workerd production entrypoint dispatches due and delivery via loopback, with HTTP fallback unavailable", async t => {

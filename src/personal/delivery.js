@@ -117,6 +117,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
       + " ON CONFLICT(id) DO UPDATE SET status='started',started_at=excluded.started_at", id, user.user_id, method, at]] : []),
     ...(command ? [] : [["UPDATE users SET last_api_at=? WHERE user_id=? AND " + claimed, at, user.user_id]]),
   ];
+  store.rpcStage = 3;
   checkBackgroundHeadroom(store);
   // A deferred tap must wait for the preceding slot and recheck the durable
   // gate after waiting. A changed gate may mean a cross-isolate 429 or
@@ -154,6 +155,7 @@ export async function telegramOperation(store, client, user, key, method, body, 
   if (deferEditStamp) deferEditStamp(claimedAt);
   else if (!recorded) await store.batch(intent(claimedAt));
   try {
+    store.rpcStage = 4;
     let themeAccepted;
     const result = body.text === undefined ? await client.call(method, body)
       : await sendWithThemeFallback(async (text, markup) => {
@@ -171,9 +173,12 @@ export async function telegramOperation(store, client, user, key, method, body, 
     const stable = sendsMessage ? { message_id: result?.message_id, ...cardTheme } : cardTheme || true;
     if (sendsMessage && !Number.isSafeInteger(stable.message_id)) throw new Error("Missing Telegram receipt");
     if (method === "sendMessage") stable.content_hash = digest([body.text, body.reply_markup ?? { inline_keyboard: [] }]);
+    store.rpcStage = 5;
     if (journal) await store.run("UPDATE operations SET status='succeeded',result=? WHERE id=?", JSON.stringify(stable), id);
     return { done: true, result: stable };
   } catch (error) {
+    // Transport/rejection handling below can itself fail while writing D1.
+    store.rpcStage = 5;
     if (method === "editMessageText" && notModified(error)) {
       if (journal) await store.run("UPDATE operations SET status='succeeded',result='true' WHERE id=?", id);
       return { done: true, result: true };
@@ -440,6 +445,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
   catchUp = false, interactive = false, widgetEnabled = false, brandedMenu = false, miniAppUrl = null, onInbox, resume, ideaJob } = {}) {
   const jobMode = interactive ? 'saving' : mode;
   return store.lock(id, now.getTime(), async (token, claimed, complete, lockGuard, deferEditStamp) => {
+    store.rpcStage = 2;
     const work = catchUp ? { user: await store.user(id) } : claimed;
     let { user } = work;
     if (!user || user.blocked) return;
@@ -455,6 +461,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     }
     const job = catchUp ? await store.pendingJob(id, now.getTime(), jobMode) : work.job;
     if (!job) return;
+    if (store.groupEnd) store.rpcKind = job.kind === "card" ? 1 : ["pin", "unpin"].includes(job.kind) ? 2 : 3;
     const payload = JSON.parse(job.payload);
     const teacher = (job.kind === "card" && payload.teacher?.teacherDay === true)
       || (job.kind === "pin" && payload.teacherPin === true) || (job.kind === "alert" && payload.teacherAlert === true);

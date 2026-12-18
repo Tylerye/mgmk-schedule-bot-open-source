@@ -1,5 +1,6 @@
 import { commandsWhenIdle, manualJobsOnly, personalQuota } from './quota.js';
 import { dateInTimezone } from '../dates.js';
+import { creditSample } from './rpc-probe.js';
 const stoppedDays = new WeakMap();
 // Only already debited, unused allowances. A cold isolate can overestimate
 // expenditure, never admit work against a refund that D1 hasn't earned.
@@ -306,6 +307,7 @@ export class PersonalStore {
     };
     let released = false;
     const complete = async (statements, finalProfile) => {
+      this.rpcStage = 6;
       if (profile && (statements.length || finalProfile)) {
         // D1 batch has no JS transaction callback. SQLite RAISE is trigger-only,
         // so fail JSON validation on a lost lease to roll back the WHOLE batch,
@@ -328,7 +330,12 @@ export class PersonalStore {
       if (!released) {
         // A failed guarded commit must not release a possibly stale hash.
         // If this batch fails too, the expired token is the crash marker.
-        wakeInbox(invalidate ? (await this.batch([invalidate, unlock()]))[1] : await this.run(...unlock()));
+        try {
+          wakeInbox(invalidate ? (await this.batch([invalidate, unlock()]))[1] : await this.run(...unlock()));
+        } catch (error) {
+          this.rpcStage = 7;
+          throw error;
+        }
       }
     }
   }
@@ -383,13 +390,15 @@ export class PersonalStore {
   }
   // Also used for a definitive zero-row refusal. Never replay a debit
   // whose outcome is unknown. A late completion cannot evict tomorrow's pool.
-  async returnCredit(day, { read, written }) {
+  async returnCredit(day, credit, { immediate = false, restored = false } = {}) {
+    let { read, written } = credit;
     if (!read && !written) return;
     const pool = creditFor(this.db, day);
-    if (!pool && read >= 0 && written >= 0) return;
+    if (!pool && !immediate && read >= 0 && written >= 0) return;
     const next = pool && { read: pool.pending.read + read, written: pool.pending.written + written };
-    if (next && read >= 0 && written >= 0 && next.written <= 200 && next.read <= 12000) {
+    if (!immediate && next && read >= 0 && written >= 0 && next.written <= 200 && next.read <= 12000) {
       pool.pending = next;
+      if (!restored) creditSample(this.probe, "pooled", credit);
       return;
     }
     // This adjustment already costs a write. Settle the whole same-day
@@ -400,8 +409,20 @@ export class PersonalStore {
       ({ read, written } = next);
     }
     // Charge for this UPDATE too, with one extra row for boundary races.
-    await this.run("UPDATE budgets SET rows_read=rows_read+?,rows_written=rows_written+? WHERE day=?",
-      2 - read, 2 - written, day);
+    let result;
+    try {
+      result = await this.run("UPDATE budgets SET rows_read=rows_read+?,rows_written=rows_written+? WHERE day=?",
+        2 - read, 2 - written, day);
+    } finally {
+      if (this.probe) {
+        const applied = result?.meta?.changes === 1;
+        const own = restored ? emptyCredit : credit;
+        creditSample(this.probe, applied ? "paid" : "unknown", own);
+        creditSample(this.probe, applied ? "shared" : "uncertainShared",
+          { read: read - own.read, written: written - own.written });
+        if (!applied) this.probe.unknown++;
+      }
+    }
   }
   async budget(now = new Date(), requests = 1, { service = false, router = false, userWork = false, lane = service ? 'service' : 'interactive', with: statements = [] } = {}) {
     const day = now.toISOString().slice(0, 10); // Account daily quotas use UTC.
@@ -435,13 +456,14 @@ export class PersonalStore {
       await this.returnCredit(day, credit);
       return {mode:'stopped', results};
     }
+    if (router) this.routerCredit = credit;
     return { ...row, mode: this.backgroundPaused(row) ? 'saving' : 'normal', results };
   }
-  async flushBudget(now = new Date()) {
+  async flushBudget(now = new Date(), { immediate = false } = {}) {
     if (!this.reserved) return;
     const reserved = this.reserved;
     this.reserved = null;
     await this.returnCredit(this.reservationDay ?? now.toISOString().slice(0, 10),
-      { read: reserved.read - this.read, written: reserved.written - this.written });
+      { read: reserved.read - this.read, written: reserved.written - this.written }, { immediate });
   }
 }

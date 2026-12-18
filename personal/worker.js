@@ -1,4 +1,5 @@
 import { GroupBudget, groupDeliveryRows, dueSlots } from "../src/personal/group-budget.js";
+import { creditSample, prepareProbe, saveProbe, startProbe } from "../src/personal/rpc-probe.js";
 import { pendingPublications, claimPublication, ownsPublication } from "../src/personal/night-publication.js";
 import { reminderAllowed, reminderTime, reminderCandidates, sendReminder } from "../src/personal/homework-reminder.js";
 import { bearerMatches } from "../src/secret-compare.js";
@@ -177,7 +178,7 @@ async function kick(env, { inbox = true, delivery = true, due = false, fanout = 
   }
 }
 
-export async function runReserved(env, context, { id, due, publication, owner, end, dueSlot }) {
+export async function runReserved(env, context, { id, due, publication, owner, end, dueSlot }, failed) {
   const now = new Date();
   if (env.PERSONAL_GROUP_BUDGET !== "true" || env.PERSONAL_DELIVERY_ENABLED === "false"
     || now.getTime() >= end || !pilotAllowed(id)) throw Error("Invalid background dispatch");
@@ -185,8 +186,17 @@ export async function runReserved(env, context, { id, due, publication, owner, e
   store.groupEnd = end;
   if (due) store.dueSlot = dueSlot;
   const resume = publication ? { id: publication, valid: () => ownsPublication(store, publication, owner, Date.now()) } : null;
-  await deliver(store, env, context, id, now, "normal", due, false, resume);
-  return { read: store.read, written: store.written };
+  try {
+    await deliver(store, env, context, id, now, "normal", due, false, resume);
+  } catch (error) {
+    // The lease has already been released or left for guarded recovery.
+    // Keep the original rejection even if its parent is no longer around.
+    if (failed) {
+      try { await failed(store.rpcStage ?? 1, due ? 4 : store.rpcKind ?? 0); } catch { /* best effort */ }
+    }
+    throw error;
+  }
+  return { read: store.read, written: store.written, ...(failed && { kind: store.rpcKind ?? 0 }) };
 }
 
 function deliver(store, env, context, id, now, mode, catchUp, interactive, resume, ideaJob) {
@@ -250,11 +260,20 @@ async function runUserLanes(env, store, context, users, startedAt, { due = false
       }
       if (lastStart) await wait(Math.max(0, 105 - (Date.now() - lastStart)));
       lastStart = Date.now();
-      const request = group?.free
-        ? group.dispatch(take => context.exports.Background({ props: { group: true } }).deliver(take),
+      const p = store.probe, rpc = Boolean(group?.free);
+      if (p && !rpc) p.http++;
+      const failedStage = p && rpc ? (stage, kind) => {
+        if (Number.isInteger(stage) && stage >= 1 && stage <= 7) p.stages[stage]++;
+        if (Number.isInteger(kind) && kind >= 0 && kind <= 4) p.rejected[kind]++;
+      } : undefined;
+      const request = rpc
+        ? group.dispatch(take => context.exports.Background({ props: { group: true } }).deliver(take, failedStage),
           { id, due, publication, owner, dueSlot })
         : internal(env, path(id));
-      const lane = request.catch(() => { failed++; }).finally(() => inFlight.delete(lane));
+      const lane = request.catch(() => {
+        failed++;
+        if (p && !rpc) p.httpFailed++;
+      }).finally(() => inFlight.delete(lane));
       inFlight.add(lane);
     }
   } finally {
@@ -788,6 +807,10 @@ export default {
         return json({ok:!source,stopped:true,pending:false}, source || app || path === "/inbox" ? 503 : 200);
       }
 
+      if (path === "/tick/due" || path === "/tick/delivery") {
+        store.probe = startProbe(env.PERSONAL_RPC_PROBE === "true", +now, budget.requests, path === "/tick/due", store.db);
+        creditSample(store.probe, "reused", store.routerCredit);
+      }
       if (path === "/tick/resume") {
         const owner = budget.mode === "normal" && backgroundPolicy(now).night
           ? await claimPublication(store, url.searchParams.get("id"), now.getTime()) : null;
@@ -1032,7 +1055,18 @@ export default {
       return json({ ok: true });
     } catch (error) {
       return json({ ok: false, error: error instanceof InputError ? error.message : "Personal operation failed" }, error instanceof InputError ? error.status : 400);
-    } finally { if (started) await store.flushBudget(now); }
+    } finally {
+      // The next quarter-hour sweep may run in a different isolate. Settle
+      // its unused reservation within the sweep's existing control allowance.
+      const sample = prepareProbe(store);
+      try {
+        if (started) await store.flushBudget(now, { immediate: path === "/tick/retention" });
+      } finally {
+        if (sample) {
+          try { context.waitUntil(saveProbe(store).catch(() => {})); } catch { /* never replace the response */ }
+        }
+      }
+    }
   },
   async scheduled(controller, env, context) {
     const tick = new Date(controller.scheduledTime ?? Date.now());

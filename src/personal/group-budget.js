@@ -1,3 +1,5 @@
+import { creditSample } from "./rpc-probe.js";
+
 // Request-local capabilities, never sent over HTTP or persisted in a queue.
 // Each parent owns a fresh debit. Losing the parent loses only the refund.
 const read = 2000, written = 100;
@@ -31,14 +33,35 @@ export class GroupBudget {
     // Speculative slots must leave room for a cold directory read. Check
     // the net balance atomically, not the router's earlier snapshot.
     if (ahead) limits[1] = Math.min(limits[1], this.store.budgetLimits("directory")[1] - 1000);
-    const row = await this.store.first("UPDATE budgets SET requests=requests+?,rows_read=rows_read+?,rows_written=rows_written+?"
-      + " WHERE day=? AND requests+?<? AND rows_read+?<? AND rows_written+?<? RETURNING day",
-      count, r, w, this.day, ...[count, r, w].flatMap((n, i) => [n, limits[i]]));
+    const p = this.store.probe;
+    let row;
+    try {
+      row = await this.store.first("UPDATE budgets SET requests=requests+?,rows_read=rows_read+?,rows_written=rows_written+?"
+        + " WHERE day=? AND requests+?<? AND rows_read+?<? AND rows_written+?<? RETURNING day",
+        count, r, w, this.day, ...[count, r, w].flatMap((n, i) => [n, limits[i]]));
+    } catch (error) {
+      // Do not restore or replay credits on an ambiguous debit.
+      if (p) {
+        p.lostReserve++;
+        p.debitR += r;
+        p.debitW += w;
+        creditSample(p, "unknown", credit);
+        creditSample(p, "uncertainShared", pending);
+      }
+      throw error;
+    }
     if (!row) {
+      if (p) p.refused++;
       this.credit.read += credit.read;
       this.credit.written += credit.written;
-      await this.store.returnCredit(this.day, pending);
+      await this.store.returnCredit(this.day, pending, { restored: true });
       return false;
+    }
+    if (p) {
+      p.reserve++;
+      p.slots += count;
+      creditSample(p, "reused", pending);
+      creditSample(p, "rolled", credit);
     }
     this.free = count;
     return true;
@@ -46,6 +69,8 @@ export class GroupBudget {
   async dispatch(run, target) {
     if (this.closed || !this.free) throw Error("No background slot");
     this.free--;
+    const p = this.store.probe;
+    if (p) p.dispatched++;
     let open = true, taken = false;
     try {
       // Only this loopback invocation receives the callback. Consume before
@@ -53,17 +78,34 @@ export class GroupBudget {
       const cost = await run(() => {
         if (taken || !open || this.closed || Date.now() >= this.end) throw Error("Invalid background slot");
         taken = true;
+        if (p) p.taken++;
         return { ...target, end: this.end };
       });
-      if (!taken || ![cost?.read, cost?.written].every(n => Number.isSafeInteger(n) && n >= 0))
+      if (!taken || ![cost?.read, cost?.written].every(n => Number.isSafeInteger(n) && n >= 0)) {
+        if (p) p.invalid++;
         throw Error("Missing background receipt");
+      }
+      if (p) {
+        p.cost++;
+        if (target.due) p.due++;
+        else if (cost.kind === 1) p.cards++;
+        else if (cost.kind === 2) p.pins++;
+        else if (cost.kind === 3) p.other++;
+        else p.idle++;
+        p.read += cost.read;
+        p.written += cost.written;
+      }
       this.credit.read += read - cost.read;
       this.credit.written += written - cost.written;
+    } catch (error) {
+      if (p) p[taken ? "after" : "before"]++;
+      throw error;
     } finally { open = false; }
   }
   close() {
     if (this.closed) return;
     this.closed = true;
+    if (this.store.probe) this.store.probe.free = this.free;
     // Only undispatched slots and confirmed replies can be refunded. Keep
     // requests conservative, even for cancelled starts. flushBudget performs
     // the final adjustment together with the router's own measured costs.
@@ -85,13 +127,26 @@ export function dueSlots(store, count) {
   if (!Number.isInteger(count) || count < 2 || count > 8) throw Error("Invalid due block");
   let reservation, used = 0;
   return async () => {
-    if (used >= count) return null;
+    const p = store.probe;
+    if (p) p.dueSlot++;
+    if (used >= count) {
+      if (p) p.denied++;
+      return null;
+    }
     const index = used++, now = Date.now();
     reservation ??= store.first("INSERT INTO rate_gate(key,next_at) VALUES('telegram',?) "
       + "ON CONFLICT(key) DO UPDATE SET next_at=MAX(rate_gate.next_at,?)+? "
       + "WHERE rate_gate.next_at<=? RETURNING next_at", now + count * 84, now, count * 84, now + 84);
-    const row = await reservation;
-    if (!row) return null;
+    let row;
+    try { row = await reservation; }
+    catch (error) {
+      if (p) p.gateError++;
+      throw error;
+    }
+    if (!row) {
+      if (p) p.denied++;
+      return null;
+    }
     return { at: row.next_at - (count - index) * 84, end: row.next_at };
   };
 }
