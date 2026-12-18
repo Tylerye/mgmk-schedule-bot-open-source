@@ -577,7 +577,7 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
       if (details) text = screenText("support", supportDetailsText(user, supportDetails), payload.branded);
       if (job.kind === "diagnostics") {
         if (String(id) !== String(ownerId)) { await finishJob(store, job, "cancelled"); return; }
-        text = await diagnosticText(store, now, null, { showUpdateRating: true });
+        text = await diagnosticText(store, now, null, { showUpdateRating: true, currentJob: job.id, branded: brandedMenu });
       }
       // The menu after a new group waits for the timetable and its pin: the
       // per-user send interval can delay a card past an already due reply.
@@ -991,9 +991,10 @@ export async function enqueueDue(store, now = Date.now(), userId = null, branded
     });
   }
 }
-export async function deliveryHealth(store, now = new Date()) {
+export async function deliveryHealth(store, now = new Date(), currentJob = null) {
   const due = await store.first("SELECT COUNT(*) count,MIN(next_due) oldest FROM users WHERE paused=0 AND blocked=0 AND next_due<=?", now.getTime());
-  const jobs = await store.first("SELECT COUNT(*) count,MIN(j.due) oldest FROM jobs j INDEXED BY jobs_ready CROSS JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.blocked=0", now.getTime());
+  const jobs = await store.first("SELECT COUNT(*) count,MIN(j.due) oldest FROM jobs j INDEXED BY jobs_ready CROSS JOIN users u ON u.user_id=j.user_id WHERE j.status='pending' AND j.due<=? AND u.blocked=0"
+    + (currentJob ? " AND j.id<>?" : ""), now.getTime(), ...(currentJob ? [currentJob] : []));
   const lag = value => value == null ? 0 : Math.max(0, Math.floor((now.getTime()-value)/1000));
   const dueLagSeconds = lag(due.oldest), jobLagSeconds = lag(jobs.oldest);
   const late = Math.max(dueLagSeconds, jobLagSeconds) > (backgroundPolicy(now).staleAfterMs / 1000);
@@ -1008,12 +1009,12 @@ export function waitText(seconds) {
   const minutes = Math.round(seconds / 60);
   return minutes < 60 ? minutes + " мин" : Math.floor(minutes / 60) + " ч" + (minutes % 60 ? " " + (minutes % 60) + " мин" : "");
 }
-export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false, sourceError } = {}) {
-  delivery ??= await deliveryHealth(store, now);
+export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false, sourceError, currentJob, branded } = {}) {
+  delivery ??= await deliveryHealth(store, now, currentJob);
   const since = now.getTime() - RECENT_MS;
-  const queue = await store.first("SELECT COUNT(*) count FROM jobs WHERE status='pending'");
   const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE (status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))) AND started_at>=?", since);
-  const failed = await store.first("SELECT COUNT(*) count FROM jobs WHERE status='failed' AND due>=?", since);
+  const failed = await store.first("SELECT COUNT(*) count,COUNT(DISTINCT user_id) people,"
+    + "SUM(kind='card') cards,SUM(kind='reply') replies FROM jobs WHERE status='failed' AND due BETWEEN ? AND ?", since, +now);
   const source = sourceError ?? await store.setting("source-error", null);
   const today = dateInTimezone(now, "Europe/Minsk");
   const dates = showUpdateRating ? await store.all(
@@ -1024,31 +1025,44 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
   const budget = await store.first("SELECT * FROM budgets WHERE day=?", now.toISOString().slice(0, 10));
   const policy = backgroundPolicy(now);
   const mode = budget && store.backgroundPaused(budget) ? 'saving' : 'normal';
-  const appUsage = showUpdateRating ? "\n" + await miniAppUsageText(store, now) : "";
+  const appUsage = showUpdateRating ? await miniAppUsageText(store, now) : "";
   const maintenance = showUpdateRating && maintenanceHealth(await store.setting(maintenanceKey), +now);
   const number = value => Number(value ?? 0).toLocaleString("ru-RU").replace(/\s/gu, " ");
-  const writeLimit = store.quota?.written;
-  const d1 = budget
-    ? `D1 за сутки (UTC): записи ${number(budget.rows_written)}${writeLimit ? " из " + number(writeLimit) : ""} · чтения ${number(budget.rows_read)} · запросы ${number(budget.requests)}`
-    : "D1 за сутки (UTC): пока пусто";
-  const problems = [failed.count && failed.count + " не выполнено",
-    uncertain.count && uncertain.count + " без подтверждения доставки"].filter(Boolean);
+  const [requests, reads, writes] = store.budgetLimits("service");
+  const usage = (label, used, limit) => `${label}: ${number(used)} из ${number(limit)} · ${Math.round(used * 100 / limit)}%`;
+  const remaining = limit => number(Math.max(0, limit - budget.rows_written));
+  const other = failed.count - failed.cards - failed.replies;
+  const title = (icon, label) => showUpdateRating ? themeIcon(icon, branded) + " <b>" + label + "</b>" : label;
+  const saving = mode === "saving";
+  const limited = await store.setting("429", 0);
   return [
-    "Статус личной рассылки",
-    `Доставка: ${delivery.late ? "опаздывает" : "вовремя"}`,
-    `Очередь отправок: ${queue.count} · ${waitText(delivery.jobLagSeconds)}`,
+    title(delivery.late || saving ? "live" : "completed",
+      delivery.late ? "Доставка опаздывает" : saving ? "Фон на паузе" : "Доставка вовремя"),
+    `В очереди сейчас: ${delivery.pendingJobs}` + (delivery.pendingJobs ? " · " + waitText(delivery.jobLagSeconds) : ""),
     delivery.dueUsers ? `Ждут обновления карточки: ${delivery.dueUsers} · дольше всех ${waitText(delivery.dueLagSeconds)}`
       : "Ждут обновления карточки: никто",
-    policy.night ? "Фон: ночь (20:00–06:30), карточки обновляются раз в 15 мин, ответы на нажатия — сразу"
-      : "Фон: день, карточки обновляются каждую минуту",
-    ...(problems.length ? ["Внимание, за сутки: " + problems.join(", ")] : []),
+    "Режим: " + (saving ? "экономия, фон на паузе" : policy.night ? "ночной · обновления раз в 15 мин" : "обычный · обновления каждую минуту"),
+    "",
     "Парсер PDF: " + (source ? "ошибка, оставлена прошлая версия" : dates.some(row => row.bad) ? "есть замечания" : "ок"),
-    ...(showUpdateRating ? ["Проверка " + today, summary("Сегодня", dates.find(row => row.date === today)),
+    ...(showUpdateRating ? [summary("Сегодня", dates.find(row => row.date === today)),
       summary("Следующая дата", dates.find(row => row.date > today))] : []),
-    `Лимит Telegram (429): ${await store.setting("429", 0)}`,
-    d1,
-    ...(maintenance ? [`Очистка за сутки (UTC) · до ${maintenance.spent ?? 0} из 5 000 записей`,
-      ...maintenance.warnings.map(w => "Проверить D1 · " + w)] : []),
-    `Режим: ${mode === "saving" ? "экономия, фон на паузе" : "обычный"}`,
-  ].join("\n") + appUsage;
+    "",
+    title("table", "Бюджет D1 · Personal"),
+    ...(budget ? [usage("Записи", budget.rows_written, writes), usage("Чтения", budget.rows_read, reads),
+      usage("Запросы", budget.requests, requests),
+      `До 03:00 Минска осталось записей: ${remaining(writes)}`,
+      `До паузы фона по записям: ${remaining(store.quota.background)}`] : ["За эти сутки данных пока нет"]),
+    ...(maintenance ? ["", ...(maintenance.day === now.toISOString().slice(0, 10)
+      ? [`Очистка за сутки: до ${number(maintenance.spent)} из 5 000 записей`] : []),
+      ...(maintenance.deferred === "budget" ? ["Очистка отложена по прогнозу расхода D1"]
+        : maintenance.deferred === "delivery" ? ["Очистка ждет завершения доставки"] : []),
+      ...maintenance.warnings] : []),
+    ...(appUsage ? ["", appUsage] : []),
+    ...(limited ? [`Ограничения Telegram (429) всего: ${number(limited)}`] : []),
+    ...(failed.count || uncertain.count ? ["", title("live", "За последние 24 часа"),
+      ...(failed.count ? [`Не выполнено заданий: ${failed.count} · пользователей: ${failed.people}`,
+        [failed.cards && "Карточки: " + failed.cards, failed.replies && "Ответы: " + failed.replies,
+          other && "Другие задания: " + other].filter(Boolean).join(" · ")] : []),
+      ...(uncertain.count ? [`Без подтверждения доставки: ${uncertain.count}`] : [])] : []),
+  ].join("\n");
 }

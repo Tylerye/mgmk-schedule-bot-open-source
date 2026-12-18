@@ -50,7 +50,7 @@ export function maintenanceHealth(state, now) {
   if (!state) return { warnings: ["нет замера очистки"] };
   const warnings = growthWarning(state.samples, state.size);
   if (now - state.at > 3600000 || !state.scannedAt || now - state.scannedAt > DAY) warnings.push("очистка отстает");
-  if (state.pressure >= 8) warnings.push("остаток просроченных записей 8 проходов подряд");
+  if (state.pressure >= 8) warnings.push("Старые записи еще остаются · проходов подряд: " + state.pressure);
   for (const [name, page] of Object.entries(state.pages ?? {})) {
     if (now - (page.cycleAt ?? state.firstScan) > 3 * DAY) warnings.push(name + " обход дольше 3 дней");
   }
