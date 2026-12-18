@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { loadConfig } from "../src/config.js";
 import { listDriveFiles, inspectNewestDriveFiles, downloadDriveFile } from "../src/source/drive.js";
 import { extractPdf } from "../src/pdf/extract.js";
-import { verifyStudentPdf } from "../src/schedule/student-layout.js";
+import { verifyDailyPdf } from "./teacher-crosscheck.js";
 import { createWorkerRequester } from "./worker-request.js";
 import { personalFingerprint, publishPersonalSource } from "./personal-upload.js";
 import { publishParserAlerts } from "./parser-alert.js";
@@ -48,7 +48,7 @@ export async function syncPersonalSource({ config, request, forceDate = "", now 
       phase = "download";
       const raw = await downloadDriveFile(source, config);
       phase = "extract";
-      const pdf = verifyStudentPdf(await extractPdf(raw));
+      const pdf = await verifyDailyPdf(await extractPdf(raw), config.driveFolderId);
       phase = null; // publishPersonalSource records its own failure.
       const uploaded = await publishPersonalSource({ pdf, bells: config.bells, source, generation,
         contentHash: createHash("sha256").update(raw.bytes).digest("hex"), request, reports });

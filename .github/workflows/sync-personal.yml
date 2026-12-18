@@ -7,6 +7,7 @@ on:
       - src/pdf/extract-inprocess.js
       - src/schedule/student-table.js
       - src/schedule/student-layout.js
+      - scripts/teacher-crosscheck.js
       - src/schedule/timeline.js
       - config/bells.json
   workflow_dispatch:

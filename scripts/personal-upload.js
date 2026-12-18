@@ -6,7 +6,7 @@ import { parseAllGroupSchedules } from "../src/personal/parse.js";
 // Keep these inputs in sync with the workflow path filter. Ignore checkout line endings.
 const parserVersion = createHash("sha256");
 for (const path of ["src/personal/parse.js", "src/pdf/extract-inprocess.js", "src/schedule/student-table.js",
-  "src/schedule/student-layout.js", "src/schedule/timeline.js", "config/bells.json"]) {
+  "src/schedule/student-layout.js", "scripts/teacher-crosscheck.js", "src/schedule/timeline.js", "config/bells.json"]) {
   parserVersion.update(path).update((await readFile(new URL("../" + path, import.meta.url), "utf8")).replaceAll("\r\n", "\n"));
 }
 const revision = parserVersion.digest("hex");
