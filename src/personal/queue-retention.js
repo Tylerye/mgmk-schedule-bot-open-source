@@ -73,7 +73,12 @@ function resumeWindow(state, name, now) {
   let start = state.cursor[name] ?? rowidStart;
   const spans = (state.young?.[name] ?? []).filter(span => span.until > now);
   for (const span of spans) if (start >= span.from && start < span.to) start = span.to;
-  return { start, spans, limit: state.pages[name]?.queuedInPage >= 32 ? 48 : 192 };
+  const last = state.pages[name];
+  // Catch up only across clean operation pages. Keep the same delete cap,
+  // budget, delivery priority and per-row eligibility checks.
+  const catchUp = name === "operations" && last?.queuedInPage === 0 && last.visited >= 192
+    && now - (last.cycleAt ?? state.firstScan) > 3 * DAY && state.forecast.reads < 780000;
+  return { start, spans, limit: last?.queuedInPage >= 32 ? 48 : catchUp ? 384 : 192 };
 }
 
 function rememberYoung(state, name, window, page, cutoff, now) {

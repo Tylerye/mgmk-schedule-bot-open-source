@@ -481,7 +481,8 @@ export async function processPersonalInbox(store, row, now = new Date(), {
       initialCards = initialDates(upcomingCards, now);
       // Only recover later dates if their first delivery was actually refused.
       if (!user.paused && upcomingCards.length > initialCards.length) {
-        const failed = await store.all("SELECT date FROM jobs WHERE id>=? AND id<? AND epoch=? AND status='failed' LIMIT 7",
+        const failed = await store.all("SELECT date FROM jobs WHERE id>=? AND id<? AND epoch=? "
+          + "AND (status='failed' OR (status='cancelled' AND json_extract(payload,'$.needsChatStart')=1)) LIMIT 7",
           user.user_id + ":card:" + today, user.user_id + ":card;", user.epoch);
         initialCards.push(...upcomingCards.filter(s => !initialCards.includes(s) && failed.some(r => r.date === s.date)));
       }

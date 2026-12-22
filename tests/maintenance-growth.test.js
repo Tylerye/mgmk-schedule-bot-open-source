@@ -83,6 +83,25 @@ test("growth and projection warn before a ceiling and reserve delivery",()=>{
   assert.equal(allowance(base,budget,quota,[],0).rows,32);
 });
 
+test("late operation sweep catches up on recent rows without changing deletion or delivery limits", async t=>{
+  const {store,sqlite}=await setup(t);
+  sqlite.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<750) "
+    +"INSERT INTO operations(id,user_id,method,status,started_at) SELECT 'fresh'||i,1,'sendMessage','succeeded',? FROM n").run(base);
+  await queue(store);
+  assert.equal((await store.setting(maintenanceKey)).pages.operations.visited,192);
+  const late=base+4*DAY;
+  await maintainQueues(store,retentionTargets(late),late,{...budget,rows_read:160000});
+  assert.equal((await store.setting(maintenanceKey)).scannedAt,late);
+  assert.equal((await store.setting(maintenanceKey)).pages.operations.visited,192);
+  await queue(store,late+900000);
+  const done=await store.setting(maintenanceKey);
+  assert.equal(done.pages.operations.visited,366);
+  assert.equal(done.pages.operations.cycleAt,late+900000);
+  assert.equal(done.removed.operations,0);
+  assert.equal((await store.first("SELECT COUNT(*) n FROM operations")).n,750);
+  assert.ok(!maintenanceHealth(done,late+900000).warnings.some(x=>x.startsWith("operations")));
+});
+
 test("young rowid windows skip repeated reads, then reopen after the retention deadline", async t=>{
   const {store,sqlite}=await setup(t);
   sqlite.prepare("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<400) "

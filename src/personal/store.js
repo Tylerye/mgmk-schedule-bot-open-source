@@ -179,9 +179,10 @@ export class PersonalStore {
   weekStatement(group, start, end, delivery) {
     // Two exact primary keys, only on upcoming published days without a pin.
     const refused = delivery ? ", CASE WHEN a.date>=? AND s.payload IS NOT NULL THEN EXISTS("
-      + "SELECT 1 FROM jobs j JOIN operations o ON o.id=?||':send-card:'||s.group_id||':'||a.date||':0' "
-      + "WHERE j.id=?||':card:'||a.date AND j.epoch=? AND j.status='failed' AND o.status='failed' "
-      + "AND json_extract(o.result,'$.code')=400 AND json_extract(o.result,'$.class') IN ('chat_not_found','not_found')) END AS refused " : "";
+      + "SELECT 1 FROM jobs j LEFT JOIN operations o ON o.id=?||':send-card:'||s.group_id||':'||a.date||':0' "
+      + "WHERE j.id=?||':card:'||a.date AND j.epoch=? AND ((j.status='cancelled' AND json_extract(j.payload,'$.needsChatStart')=1) "
+      + "OR (j.status='failed' AND o.status='failed' AND json_extract(o.result,'$.code')=400 "
+      + "AND json_extract(o.result,'$.class') IN ('chat_not_found','not_found')))) END AS refused " : "";
     return ["SELECT a.date, s.payload, NULL AS effective_from " + refused
       + "FROM active_versions a LEFT JOIN snapshots s ON s.dataset_id=a.dataset_id AND s.group_id=? "
       + "WHERE a.date BETWEEN ? AND ? UNION ALL "

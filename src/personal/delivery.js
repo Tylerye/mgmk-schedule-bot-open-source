@@ -77,6 +77,7 @@ async function claimTelegramSlot(store, user, interval, now, clock, deadline = I
 // receipt, the attempt remains uncertain and is never resent automatically.
 export async function telegramOperation(store, client, user, key, method, body, now = Date.now(), {
   queuedEdit = false, checkCardTheme = false, clock, deferEditStamp, preclaimed, reservedAt, inline = false, once = false, chatStartAt,
+  automaticFirstCard = false,
 } = {}) {
   const id = `${user.user_id}:${key}`;
   const sendsMessage = sendMethods.includes(method);
@@ -98,6 +99,20 @@ export async function telegramOperation(store, client, user, key, method, body, 
       && ["chat_not_found", "not_found"].includes(failure.class)
       && Number.isSafeInteger(chatStartAt) && chatStartAt > old.started_at))
       return { failed: true, ...failure };
+  }
+  // A fresh PDF is not evidence that Telegram can now reach an app-only user.
+  // Check one indexed predecessor only for a new, automatic first message.
+  // The original refusal remains the receipt. Never invent a send for this date.
+  if (!old && automaticFirstCard && !user.pin_message_id) {
+    const prefix = user.user_id + ":send-card:" + user.group_id;
+    const prior = await store.first("SELECT id,status,result,method FROM operations WHERE id>=? AND id<? ORDER BY id DESC LIMIT 1",
+      prefix + ":", prefix + ";");
+    if (prior?.status === "failed" && prior.method === "sendMessage" && prior.id.endsWith(":0")) {
+      const failure = JSON.parse(prior.result ?? "{}");
+      if (failure?.code === 400 && failure.class === "chat_not_found"
+        && !await store.first("SELECT 1 FROM cards WHERE user_id=? LIMIT 1", user.user_id))
+        return { needsChatStart: true };
+    }
   }
   // A new scheduler revision is not proof that the previous API call failed.
   // Keep the installed receipt format. Restrict the check to one user's
@@ -245,6 +260,11 @@ const finishJob = (store, job, status) => store.run(...finishJobStatement(job, s
 const doneJob = job => ["UPDATE jobs SET status='done',completed_at=COALESCE(completed_at,?) WHERE id=? AND revision=?", Date.now(), job.id, job.revision];
 async function applyOutcome(store, job, outcome) {
   if (outcome.done) return true;
+  if (outcome.needsChatStart) {
+    await store.run("UPDATE jobs SET status='cancelled',completed_at=?,payload=json_set(payload,'$.needsChatStart',1) "
+      + "WHERE id=? AND revision=? AND status='pending'", Date.now(), job.id, job.revision);
+    return false;
+  }
   if (outcome.retryAt) {
     if (outcome.retryAt !== job.due) await store.run("UPDATE jobs SET due=? WHERE id=? AND revision=?", outcome.retryAt, job.id, job.revision);
   }
@@ -492,6 +512,8 @@ export async function deliverUser(store, client, id, { now = new Date(), mode = 
     const op = (key, method, body, checkCardTheme = false) => telegramOperation(store, client, user, key, method, body, now.getTime(), {
       once: method === "unpinChatMessage" || method === "pinChatMessage",
       queuedEdit: job.kind === 'card' || job.kind === 'reply', checkCardTheme, clock,
+      automaticFirstCard: job.kind === "card" && !teacher && !manual && method === "sendMessage"
+        && key === `send-card:${user.group_id}:${job.date}:0`,
       chatStartAt: job.kind === "card" && !teacher && !user.paused && key === `send-card:${user.group_id}:${job.date}:0`
         ? payload.chatStartAt : undefined });
     const sendBody = (text, keyboard, silent = true) => ({ chat_id: id, text, parse_mode: "HTML", disable_web_page_preview: true,
@@ -1012,9 +1034,16 @@ export function waitText(seconds) {
 export async function diagnosticText(store, now = new Date(), delivery = null, { showUpdateRating = false, sourceError, currentJob, branded } = {}) {
   delivery ??= await deliveryHealth(store, now, currentJob);
   const since = now.getTime() - RECENT_MS;
-  const uncertain = await store.first("SELECT COUNT(*) count FROM operations WHERE (status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))) AND started_at>=?", since);
-  const failed = await store.first("SELECT COUNT(*) count,COUNT(DISTINCT user_id) people,"
-    + "SUM(kind='card') cards,SUM(kind='reply') replies FROM jobs WHERE status='failed' AND due BETWEEN ? AND ?", since, +now);
+  const uncertain = await store.first("SELECT COUNT(*) count,SUM(method='sendMessage' AND instr(id,':send-card:')>0) cards "
+    + "FROM operations WHERE (status='uncertain' OR (status='started' AND method IN ('sendMessage','sendRichMessage','sendWidget'))) "
+    + "AND status>'' AND started_at>=?", since);
+  const failed = await store.first("SELECT COUNT(*) count,COUNT(DISTINCT j.user_id) people,"
+    + "SUM(j.kind='card') cards,SUM(j.kind='reply') replies,"
+    + "COUNT(DISTINCT CASE WHEN j.kind='card' AND o.status='failed' AND json_extract(o.result,'$.code')=400 "
+    + "AND json_extract(o.result,'$.class')='chat_not_found' THEN j.user_id END) needsStart "
+    + "FROM jobs j LEFT JOIN users u ON u.user_id=j.user_id AND u.epoch=j.epoch AND u.blocked=0 AND u.paused=0 "
+    + "LEFT JOIN operations o ON o.id=j.user_id||':send-card:'||u.group_id||':'||j.date||':0' "
+    + "WHERE j.status='failed' AND j.id>'' AND j.due BETWEEN ? AND ?", since, +now);
   const source = sourceError ?? await store.setting("source-error", null);
   const today = dateInTimezone(now, "Europe/Minsk");
   const dates = showUpdateRating ? await store.all(
@@ -1055,7 +1084,7 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
     ...(maintenance ? ["", ...(maintenance.day === now.toISOString().slice(0, 10)
       ? [`Очистка за сутки: до ${number(maintenance.spent)} из 5 000 записей`] : []),
       ...(maintenance.deferred === "budget" ? ["Очистка отложена по прогнозу расхода D1"]
-        : maintenance.deferred === "delivery" ? ["Очистка ждет завершения доставки"] : []),
+        : maintenance.deferred === "delivery" ? ["Последнюю очистку отложили из-за доставки"] : []),
       ...maintenance.warnings] : []),
     ...(appUsage ? ["", appUsage] : []),
     ...(limited ? [`Ограничения Telegram (429) всего: ${number(limited)}`] : []),
@@ -1063,6 +1092,8 @@ export async function diagnosticText(store, now = new Date(), delivery = null, {
       ...(failed.count ? [`Не выполнено заданий: ${failed.count} · пользователей: ${failed.people}`,
         [failed.cards && "Карточки: " + failed.cards, failed.replies && "Ответы: " + failed.replies,
           other && "Другие задания: " + other].filter(Boolean).join(" · ")] : []),
-      ...(uncertain.count ? [`Без подтверждения доставки: ${uncertain.count}`] : [])] : []),
+      ...(failed.needsStart ? [`Нужно отправить боту /start в личке · пользователей: ${failed.needsStart}`] : []),
+      ...(uncertain.count ? [`Без подтверждения доставки: ${uncertain.count}`
+        + (uncertain.cards ? ` · карточек: ${uncertain.cards}` : ""), "Автоповтора нет, чтобы не было дублей"] : [])] : []),
   ].join("\n");
 }
