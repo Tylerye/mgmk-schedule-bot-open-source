@@ -11,7 +11,7 @@ import { personalFixture } from "./helpers/personal-fixture.js";
 const DAY = 86_400_000;
 const fixture = () => personalFixture([
   "0005_partial_queue_indexes.sql", "0006_partial_diagnostics_indexes.sql",
-  "0007_inbox_uploading_index.sql", "0008_account_privacy.sql", "0009_ideas.sql", "0010_idea_replies.sql", "0013_reviews.sql",
+  "0007_inbox_uploading_index.sql", "0008_account_privacy.sql", "0009_ideas.sql", "0010_idea_replies.sql", "0013_reviews.sql", "0014_review_photos.sql",
 ]);
 
 test("reviews use indexed pages, roll over at Minsk midnight and are purged with the account", async t => {
@@ -33,6 +33,55 @@ test("reviews use indexed pages, roll over at Minsk midnight and are purged with
   await store.run("UPDATE privacy_accounts SET deleting=1 WHERE user_id=?", 11);
   assert.equal((await deleteAccount(store, 11, now + 2000, async () => {})).deleted, true);
   assert.equal((await store.first("SELECT rows FROM security_storage_counts WHERE name='reviews'")).rows, 0);
+});
+
+test("review photos stay pending until the matching post, expire and are removed with the review", async t => {
+  const { store, sqlite, close } = await fixture(); t.after(close);
+  const {
+    beginReviewPhoto, pruneReviewPhotos, readReviewPhoto, reviewAttachmentKey, reviewBoard,
+    reviewPhotoSettingKey, reviewRequest, saveReviewPhoto, validReviewPhoto,
+  } = await import("../src/personal/reviews.js");
+  const now = Date.parse("2026-12-15T12:00:00Z");
+  const photo = { t: "p", id: "private_big", u: "unique_big", s: "private_small" };
+  assert.equal(validReviewPhoto(photo), true);
+  assert.equal(validReviewPhoto({ ...photo, t: "d" }), false);
+  assert.equal(validReviewPhoto({ ...photo, s: photo.id }), false);
+  assert.equal(validReviewPhoto({ ...photo, extra: 1 }), false);
+  assert.deepEqual(reviewRequest({ op: "add", text: "Отзыв с фото", photo: "review_token_1" }),
+    { op: "add", text: "Отзыв с фото", photo: "review_token_1" });
+  assert.equal(reviewRequest({ op: "add", text: "Отзыв с фото", photo: "short" }), null);
+  assert.equal(reviewRequest({ op: "add", text: "Отзыв с фото", photo: 7 }), null);
+  for (const id of [11, 12]) await accountPrivacy(store, id, { now, channel: "app", accept: privacyVersion });
+  assert.deepEqual(await beginReviewPhoto(store, 11, "review_token_1", now), { ok: true });
+  assert.equal((await saveReviewPhoto(store, 11, "review_token_1", photo, now)).ok, true);
+  assert.deepEqual(await beginReviewPhoto(store, 11, "review_token_1", now + 1000), { ok: true, existing: true });
+  assert.equal((await reviewBoard(store, 11, false, { op: "add", text: "Отзыв с фото", photo: "other_token" },
+    new Date(now), async () => true)), 422);
+  const added = await reviewBoard(store, 11, false, reviewRequest({ op: "add", text: "Отзыв с фото", photo: "review_token_1" }),
+    new Date(now), async () => true);
+  const row = added.reviews[0];
+  assert.match(row.photo.key, /^[a-f0-9]{24}$/u);
+  assert.equal(row.photo.key, await reviewAttachmentKey(photo));
+  assert.equal(await store.setting(reviewPhotoSettingKey(11)), null);
+  assert.deepEqual(await readReviewPhoto(store, row.id, row.photo.key), { id: "private_small", type: "p" });
+  assert.deepEqual(await readReviewPhoto(store, row.id, row.photo.key, true), { id: "private_big", type: "p" });
+  assert.equal(await readReviewPhoto(store, row.id, "f".repeat(24), true), null);
+  assert.doesNotMatch(JSON.stringify(added), /private_big|private_small|unique_big/u);
+
+  // A stale upload cannot be attached later and is eventually pruned.
+  assert.equal((await saveReviewPhoto(store, 12, "review_token_2", photo, now)).ok, true);
+  assert.equal(await reviewBoard(store, 12, false, reviewRequest({ op: "add", text: "Поздний отзыв", photo: "review_token_2" }),
+    new Date(now + 2 * 3600 * 1000), async () => true), 422);
+  const pruneSql = pruneReviewPhotos(now + 2 * 3600 * 1000);
+  const plan = sqlite.prepare("EXPLAIN QUERY PLAN " + pruneSql[0]).all(...pruneSql.slice(1)).map(step => step.detail).join(" ");
+  assert.match(plan, /SEARCH settings USING (?:PRIMARY KEY|(?:COVERING )?INDEX)/u);
+  await store.run(...pruneSql);
+  assert.equal(await store.setting(reviewPhotoSettingKey(12)), null);
+
+  // Hiding or deleting the review also drops access to its photo.
+  assert.equal((await reviewBoard(store, 11, false, { op: "remove", id: row.id }, new Date(now), async () => true)).ok, true);
+  assert.equal(await readReviewPhoto(store, row.id, row.photo.key, true), null);
+  assert.equal(await store.first("SELECT photo FROM reviews WHERE id=?", row.id).then(value => value.photo), null);
 });
 
 test("Mini App opens use the Minsk day, bounded keys, and survive midnight request reordering", async () => {

@@ -39,7 +39,7 @@ export async function accountPrivacy(store, id, { now, channel, entry = false, a
   return { allowed: true, prompt: Boolean(shown.meta?.changes) };
 }
 
-const settingNames = ["homework", "auto-pin", "miniapp-v17", "rating-20261120-v1", "rating-update-20261123-v1"];
+const settingNames = ["homework", "auto-pin", "miniapp-v17", "rating-20261120-v1", "rating-update-20261123-v1", "review-photo"];
 
 function accountRows(id, ownerId) {
   return [
@@ -49,7 +49,7 @@ function accountRows(id, ownerId) {
     ["inbox", "user_id=? AND status='uploading'", id],
     ...["jobs", "operations"].map(table => [table, "id>=? AND id<? AND user_id=?", `${id}:`, `${id};`, id]),
     ...(id === ownerId ? [["jobs", "id>=? AND id<? AND user_id=?", "owner:alert:", "owner:alert;", id]] : []),
-    ["settings", "key IN (?,?,?,?,?,?)", ...settingNames.map(key => `${key}:${id}`), miniAppDayKey(id)],
+    ["settings", "key IN (?,?,?,?,?,?,?)", ...settingNames.map(key => `${key}:${id}`), miniAppDayKey(id)],
     ...["screen-v1", "commands-v1", "commands-v2"].map(prefix =>
       ["settings", "key>=? AND key<?", `${prefix}:${id}:`, `${prefix}:${id};`]),
   ];

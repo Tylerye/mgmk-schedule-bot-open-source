@@ -8,13 +8,14 @@ const invalid = () => new InputError(400, "multipart");
 
 // The form sends its scalar fields first and a single file last. Read only the
 // bounded preamble and a signature sample before reserving a Telegram send.
-export async function openUpload(request) {
+export async function openUpload(request, { item = true } = {}) {
   const match = /^multipart\/form-data;\s*boundary=(?:"([a-zA-Z0-9'()+_,./:=?-]{1,70})"|([a-zA-Z0-9'()+_,./:=?-]{1,70}))$/iu.exec(request.headers.get("content-type") ?? "");
   if (!match || !request.body) throw invalid();
   const boundary = "--" + (match[1] ?? match[2]);
   const reader = request.body.getReader();
   const prefix = new Uint8Array(maxHead);
-  let length = 0, offset = 0, carry, file, itemId, requestId;
+  let length = 0, offset = 0, carry, file;
+  const fields = {};
   async function more() {
     if (!carry?.length) {
       const part = await reader.read();
@@ -42,16 +43,16 @@ export async function openUpload(request) {
         const start = end + 4;
         if (field[1] === "file") {
           const type = /^content-type:\s*([^\s;]+)\s*$/imu.exec(headers)?.[1]?.toLowerCase();
-          if (!field[2] || !type || !itemId || !requestId) throw invalid();
+          if (!field[2] || !type || (item && !fields.itemId) || !fields.requestId) throw invalid();
           file = { type, name: field[2].split(/[\\/]/u).at(-1).slice(-180) };
           offset = start; found = true; break;
         }
         const next = head.indexOf("\r\n" + boundary,start);
         if (next < 0) break;
         const value = head.slice(start,next);
-        if (field[1] === "itemId" && !itemId) itemId = value;
-        else if (field[1] === "requestId" && !requestId) requestId = value;
-        else throw invalid();
+        const allowed = item ? ["itemId", "requestId"] : ["requestId"];
+        if (!allowed.includes(field[1]) || Object.hasOwn(fields, field[1])) throw invalid();
+        fields[field[1]] = value;
         offset = next + 2;
       }
     }
@@ -75,7 +76,7 @@ export async function openUpload(request) {
     }
     const bytesDeclared = Number(request.headers.get("content-length"));
     const estimated = bytesDeclared ? bytesDeclared - offset - footer.length : null;
-    return { file, itemId, requestId, sample: sample.subarray(0,sampled), estimated,
+    return { file, itemId: fields.itemId, requestId: fields.requestId, sample: sample.subarray(0,sampled), estimated,
       cancel: () => reader.cancel().catch(() => {}),
       async prepare(chatId, type, limit) {
         const parts = [];

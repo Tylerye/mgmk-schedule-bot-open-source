@@ -673,7 +673,7 @@ function nextLiveReconcileAt(state, config, now) {
 export default {
   async fetch(request, env, context) {
     const url = new URL(request.url);
-    if (/^\/app\/api\/(bootstrap|action|media|file|file-link|thumbs|directory|ideas|reviews|consent|delete|teacher|teacher-hw)$/u.test(url.pathname)) {
+    if (/^\/app\/api\/(bootstrap|action|media|review-media|file|file-link|review-file|thumbs|directory|ideas|reviews|consent|delete|teacher|teacher-hw)$/u.test(url.pathname)) {
       try { return await miniAppApi(request, env, url.pathname.split("/").at(-1), context); }
       catch (error) { return json({ ok: false }, error instanceof InputError ? error.status : 503); }
     }
