@@ -19,7 +19,7 @@ import { albumDelay, attachmentKeyValid, homeworkAttachmentKey } from "../src/pe
 import { enqueueHomeworkMedia } from "../src/personal/homework-media-inbox.js";
 import { appEnabled, miniAppMenuUrl, previewAllowed } from "../src/personal/miniapp-access.js";
 import { appMedia, miniAppView } from "../src/personal/miniapp.js";
-import { reviewRequest, reviewBoard } from "../src/personal/reviews.js";
+import { beginReviewPhoto, readReviewPhoto, reviewAccountAllowed, reviewBoard, reviewRequest, saveReviewPhoto } from "../src/personal/reviews.js";
 import { directoryView, reserveDirectoryRead } from "../src/personal/miniapp-directory.js";
 import { noticeRecipients, readTeacherItems, rememberPreview } from "../src/personal/teacher-notices.js";
 import { teacherWeek } from "../src/personal/teacher-day.js";
@@ -553,6 +553,25 @@ export default {
           routine: now.getUTCHours() % 4 === 0 && now.getUTCMinutes() === 15, ownerId: Number(env.ADMIN_USER_ID),
           linked: async id => { const links = await profileLinks(env, id); return links.teacher || links.shared; } });
         return json({ ok: true, ...result });
+      }
+      if (path === "/miniapp/review-photo") {
+        const input = await readJson(request, 2048);
+        const { userId } = input;
+        if (!appEnabled(env) || !pilotAllowed(userId)) return json({ ok: false }, 404);
+        if (!["begin", "save", "file"].includes(input.op)) return json({ ok: false }, 400);
+        if (!await reviewAccountAllowed(store, userId)) return json({ ok: false }, 403);
+        if (input.op === "file") {
+          if (!itemIdValid(input.id) || !attachmentKeyValid(input.key)) return json({ ok: false }, 400);
+          const file = await readReviewPhoto(store, input.id, input.key, input.full === true);
+          return file ? json(file) : json({ ok: false }, 404);
+        }
+        if (paused) return uploadConflict("uploads_paused");
+        const budget = await store.budget(now, 1, { lane: "interactive" }); started = true;
+        if (budget.mode === "stopped") return json({ ok: false }, 503);
+        const result = input.op === "begin"
+          ? await beginReviewPhoto(store, userId, input.requestId, now.getTime())
+          : await saveReviewPhoto(store, userId, input.requestId, input.photo, now.getTime());
+        return result.status ? json({ ok: false }, result.status) : json(result);
       }
       if (path === "/miniapp/reviews") {
         const input = await readJson(request, 4096);

@@ -82,8 +82,28 @@ async function withAccountWorkers(check, preview = "owner") {
     WORKER_PUBLIC_ORIGIN: "https://example.invalid", DRIVE_FOLDER_ID: "fixture_schedule_folder" };
   const telegram = [];
   const outboundService = async request => {
-    assert.equal(new URL(request.url).hostname, "api.telegram.org");
-    telegram.push({ method: new URL(request.url).pathname.split("/").at(-1), ...await request.json() });
+    const url = new URL(request.url);
+    assert.equal(url.hostname, "api.telegram.org");
+    const method = url.pathname.split("/").at(-1);
+    if (url.pathname.startsWith("/file/bot"))
+      return new Response(new Uint8Array([255, 216, 255, 217]), { headers: { "content-type": "image/jpeg", "content-length": "4" } });
+    if (method === "sendPhoto") {
+      const form = await request.formData();
+      telegram.push({ method, chat_id: form.get("chat_id") });
+      return Response.json({ ok: true, result: { message_id: 100 + telegram.length, photo: [
+        { file_id: "review_small", file_unique_id: "review_unique_small", width: 200, height: 200 },
+        { file_id: "review_big", file_unique_id: "review_unique_big", width: 800, height: 800 },
+      ] } });
+    }
+    if (method === "getFile") {
+      const form = await request.formData();
+      const id = form.get("file_id");
+      telegram.push({ method, file_id: id });
+      if (id !== "review_small" && id !== "review_big")
+        return Response.json({ ok: false, error_code: 400 }, { status: 400 });
+      return Response.json({ ok: true, result: { file_id: id, file_path: "photos/" + id + ".jpg", file_size: 4 } });
+    }
+    telegram.push({ method, ...await request.json() });
     return Response.json({ ok: true, result: true });
   };
   const mf = new Miniflare(convertV4MiniflareOptions({ workers: [
@@ -209,6 +229,60 @@ test("reviews require consent, keep a daily marker, hide identities and cascade 
     assert.equal(list[0].votes, 0);
     assert.equal((await ok(owner, { ...remove, id: another.id })).reviews.length, 0);
     assert.equal(telegram.length, 0);
+  }, "all"));
+
+test("reviews attach one uploaded photo and expose it only to signed accounts", () =>
+  withAccountWorkers(async ({ db, main, app, telegram }) => {
+    const first = 401, second = 402;
+    for (const id of [first, second, owner]) await app("consent", { version: privacyVersion }, id);
+    const upload = async (user, key, bytes = [255, 216, 255, 217]) => {
+      const form = new FormData();
+      form.set("requestId", key);
+      form.set("file", new File([new Uint8Array(bytes)], "photo.jpg", { type: "image/jpeg" }));
+      const encoded = new Response(form);
+      return main.fetch("http://local/app/api/review-media", { method: "POST",
+        headers: { authorization: signed(user), "content-type": encoded.headers.get("content-type") },
+        body: await encoded.arrayBuffer() });
+    };
+    assert.equal((await upload(first, "review_bad_photo", [1, 2, 3, 4])).status, 400);
+    assert.equal(telegram.length, 0);
+    const uploaded = await upload(first, "review_photo_1");
+    assert.equal(uploaded.status, 200);
+    assert.deepEqual(await uploaded.json(), { ok: true, photo: "review_photo_1" });
+    const sends = telegram.filter(call => call.method === "sendPhoto").length;
+    assert.equal(sends, 1);
+    // The same request id is idempotent while the upload is still pending.
+    assert.equal((await upload(first, "review_photo_1")).status, 200);
+    assert.equal(telegram.filter(call => call.method === "sendPhoto").length, sends);
+    // A photo token must match the pending upload.
+    assert.equal((await app("reviews", { op: "add", text: "Отзыв с фото", photo: "wrong_token_123" }, first)).status, 422);
+    const added = await app("reviews", { op: "add", text: "Отзыв с фото", photo: "review_photo_1" }, first);
+    assert.equal(added.status, 200);
+    assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key=?").bind(`review-photo:${first}`).first(), null);
+    const list = await app("reviews", { op: "list" }, second).then(response => response.json());
+    const review = list.reviews[0];
+    assert.equal(review.mine, false);
+    assert.match(review.photo.key, /^[a-f0-9]{24}$/u);
+    assert.deepEqual(Object.keys(review.photo), ["key"]);
+    assert.doesNotMatch(JSON.stringify(list), /review_small|review_big|unique|401/u);
+    const preview = await app("review-file", { id: review.id, key: review.photo.key }, second);
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get("content-type"), "image/jpeg");
+    assert.deepEqual([...new Uint8Array(await preview.arrayBuffer())], [255, 216, 255, 217]);
+    const full = await app("review-file", { id: review.id, key: review.photo.key, full: true }, second);
+    assert.equal(full.status, 200);
+    assert.equal((await app("review-file", { id: review.id, key: "f".repeat(24) }, second)).status, 404);
+    assert.equal((await main.fetch("http://local/app/api/review-file", { method: "POST" })).status, 403);
+    // Another post on the same day is refused and keeps the daily marker.
+    assert.equal((await app("reviews", { op: "add", text: "Повтор" }, first)).status, 409);
+    // Hiding the review removes its photo from the public endpoint.
+    assert.equal((await app("reviews", { op: "remove", id: review.id })).status, 200);
+    assert.equal((await app("review-file", { id: review.id, key: review.photo.key }, second)).status, 404);
+    // A pending upload is discarded with the account.
+    assert.equal((await upload(second, "review_photo_2")).status, 200);
+    assert.ok(await db.prepare("SELECT 1 FROM settings WHERE key=?").bind(`review-photo:${second}`).first());
+    await app("delete", { confirm: true }, second);
+    assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key=?").bind(`review-photo:${second}`).first(), null);
   }, "all"));
 
 test("cold search and a newcomer application still work after the shared directory read threshold", () =>
@@ -431,7 +505,7 @@ test("v2.8 gates a first entry and deletes the authenticated account across both
     assert.equal(await db.prepare("SELECT value FROM settings WHERE key='appusers:2026-12-05'").first("value"), "1");
     assert.equal(await db.prepare("SELECT 1 FROM settings WHERE key='appday:100'").first(), null);
     assert.equal((await db.prepare("SELECT group_id FROM users WHERE user_id=?").bind(old).first()).group_id, "OLD");
-    const routes = ["bootstrap", "directory", "ideas", "reviews", "action", "consent", "delete", "media", "file", "file-link", "thumbs"];
+    const routes = ["bootstrap", "directory", "ideas", "reviews", "action", "consent", "delete", "media", "review-media", "file", "file-link", "review-file", "thumbs"];
     for (const route of routes) {
       assert.equal((await main.fetch("http://local/app/api/" + route, { method: "POST" })).status, 403, route);
     }
