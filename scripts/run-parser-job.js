@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extractPdf } from "../src/pdf/extract.js";
-import { parseGroupSchedule } from "../src/schedule/parse.js";
+import { mainSchedule } from "./main-schedule.js";
 import { verifyDailyPdf } from "./teacher-crosscheck.js";
 import { loadConfig } from "../src/config.js";
 import { groupKey } from "../src/personal/catalog.js";
@@ -53,12 +53,20 @@ async function run() {
   }
   if (job.status === "complete") return;
   phase = "main_parse";
-  const schedule = parseGroupSchedule(parsedPdf, {
+  const schedule = mainSchedule(parsedPdf, {
     targetGroup: process.env.GROUP_NAME || "8Са",
     displayGroup: process.env.DISPLAY_GROUP_NAME || "8Са",
     expectedDate: job.source.scheduleDate,
     bells,
   });
+  if (!schedule) {
+    phase = "upload";
+    await request(`/internal/jobs/${encodeURIComponent(jobId)}/result`, {
+      method: "POST", body: JSON.stringify({ groupAbsent: true, sourceId: source.id, date: source.scheduleDate }),
+    }, { retryBusy: true });
+    console.log(JSON.stringify({ event: "main_group_absent", date: source.scheduleDate }));
+    return;
+  }
   const nowIso = new Date().toISOString();
   const document = {
     id: job.source.id,

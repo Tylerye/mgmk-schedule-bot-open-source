@@ -128,7 +128,7 @@ export function parseGroupSchedule(parsedPdf, { targetGroup, expectedDate, bells
     }
   }
 
-  if (!foundTarget) throw new Error(`Exact group ${targetGroup} was not found`);
+  if (!foundTarget) throw Object.assign(new Error(`Exact group ${targetGroup} was not found`), { code: "GROUP_NOT_FOUND" });
   if (lessons.length === 0) throw new Error(`Group ${targetGroup} has no parseable lessons`);
   if (new Set(lessons.map((lesson) => lesson.number)).size !== lessons.length) {
     throw new Error(`Duplicate lesson numbers found for ${targetGroup}`);

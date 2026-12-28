@@ -453,6 +453,19 @@ async function handleJobRequest(request, env, pathname, context) {
   if (match[2] !== "result") return json({ ok: false }, 404);
   if (job.status === "complete") return json({ ok: true, duplicate: true });
   const payload = await readJson(request, 256 * 1024);
+  if (payload?.groupAbsent === true) {
+    if (payload.sourceId !== job.source_id || payload.date !== job.schedule_date || "schedule" in payload)
+      return json({ ok: false }, 400);
+    // Close only this PDF revision. Never supersede a queued or published schedule silently.
+    const now = new Date().toISOString();
+    const result = await env.DB.prepare(
+      "UPDATE parse_jobs SET status='complete', completed_at=?, updated_at=?, error=NULL WHERE id=? AND status!='complete' "
+      + "AND NOT EXISTS (SELECT 1 FROM parser_results WHERE job_id=parse_jobs.id) "
+      + "AND NOT EXISTS (SELECT 1 FROM app_state WHERE id=1 AND json_extract(json, ?) IS NOT NULL)",
+    ).bind(now, now, job.id, `$.schedules."${job.schedule_date}".schedule`).run();
+    if (!result.meta.changes) return json({ ok: false }, 409);
+    return json({ ok: true, groupAbsent: true });
+  }
   if (!await queueParserResult(env.DB, job, payload)) {
     return json({ ok: false, error: "result does not match job" }, 400);
   }

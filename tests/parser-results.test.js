@@ -55,6 +55,17 @@ test("parser HTTP result is durable during lock contention, applies once and rej
     assert.equal(state.schedules["2026-10-02"].messageId, 55);
     assert.equal((await db.prepare("SELECT status FROM parse_jobs WHERE id='new'").first()).status, "complete");
     assert.equal((await post(payload)).status, 200);
+    const absent = { groupAbsent: true, date: "2026-10-03", sourceId: "source" };
+    await db.prepare("UPDATE parse_jobs SET status='failed' WHERE id='new'").run();
+    assert.equal((await post(absent)).status, 400);
+    assert.equal((await post({ ...absent, date: "2026-10-02" })).status, 409);
+    await db.prepare("UPDATE parse_jobs SET schedule_date='2026-10-03' WHERE id='new'").run();
+    assert.equal((await post({ ...absent, schedule: payload.schedule })).status, 400);
+    assert.equal((await post(absent)).status, 200);
+    assert.equal((await post(absent)).status, 200);
+    assert.equal((await db.prepare("SELECT status FROM parse_jobs WHERE id='new'").first()).status, "complete");
+    assert.equal((await new D1StateStore(db).load()).schedules["2026-10-03"], undefined);
+    await db.prepare("UPDATE parse_jobs SET schedule_date='2026-10-02' WHERE id='new'").run();
     assert.equal((await drainParserResults(db)).value, 0);
     const oldJob = await db.prepare("SELECT * FROM parse_jobs WHERE id='old'").first();
     await queueParserResult(db, oldJob, { ...payload, schedule: { ...payload.schedule, hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } });
