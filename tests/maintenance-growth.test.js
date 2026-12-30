@@ -15,7 +15,7 @@ const queue = (store, now = base) => maintainQueues(store, retentionTargets(now)
 async function setup(t) {
   const f = await personalFixture(["0005_partial_queue_indexes.sql","0006_partial_diagnostics_indexes.sql",
     "0007_inbox_uploading_index.sql","0008_account_privacy.sql","0009_ideas.sql","0010_idea_replies.sql",
-    "0011_retention_indexes.sql","0012_user_lease.sql","0013_reviews.sql"]);
+    "0011_retention_indexes.sql","0012_user_lease.sql","0013_reviews.sql","0014_review_photos.sql"]);
   t.after(() => f.close());
   f.store.leaseSchema = true;
   return f;

@@ -163,7 +163,8 @@ async function thumbnailBatch(token, ids, originals, large) {
 }
 
 export async function miniAppApi(request, env, route, context) {
-  if (!["bootstrap", "media", "file", "thumbs"].includes(route)) return handle(request, env, route, undefined, context);
+  if (!["bootstrap", "media", "review-media", "file", "review-file", "thumbs"].includes(route))
+    return handle(request, env, route, undefined, context);
   const stages = [];
   let start = performance.now();
   function mark(name) {
@@ -172,7 +173,7 @@ export async function miniAppApi(request, env, route, context) {
     start = now;
   }
   const response = await handle(request, env, route, mark, context)
-    .catch(error => error?.status === 429 && (route === "file" || route === "thumbs")
+    .catch(error => error?.status === 429 && ["file", "review-file", "thumbs"].includes(route)
       ? downloadLimited(error.retryAfter) : fail(error instanceof InputError ? error.status : 503));
   mark("response");
   response.headers.set("Server-Timing", stages.join(", "));
@@ -190,9 +191,9 @@ async function handle(request, env, route, mark = () => {}, context) {
   const id = linked ? (proof ? Number(proof.user) : null) : await miniAppIdentity(request.headers.get("authorization"), env.BOT_TOKEN);
   if (!Number.isSafeInteger(id) || id <= 0) return fail(403);
   if (!env.MINIAPP_USER || !env.PERSONAL || !env.PERSONAL_SHARED_SECRET) return fail(503);
-  const download = route === "thumbs" || route === "file" || route === "file-link";
+  const download = route === "thumbs" || route === "file" || route === "file-link" || route === "review-file";
   const reading = route === "bootstrap" || route === "directory";
-  const limiter = (route === "media" ? env.MINIAPP_UPLOAD
+  const limiter = (route === "media" || route === "review-media" ? env.MINIAPP_UPLOAD
     : download ? env.MINIAPP_DOWNLOAD ?? env.MINIAPP_READ : reading ? env.MINIAPP_READ : null) ?? env.MINIAPP_USER;
   if (!(await limiter.limit({ key: String(id) })).success) return download ? downloadLimited() : fail(429);
   mark("auth");
@@ -206,10 +207,16 @@ async function handle(request, env, route, mark = () => {}, context) {
     const response = await env.PERSONAL.fetch("https://personal.internal/" + path, { method: "POST",
       headers: { authorization: "Bearer " + env.PERSONAL_SHARED_SECRET, "content-type": "application/json" },
       signal, body: JSON.stringify({ ...data, userId: id }) });
-    if (route === "media" && response.status === 409 && (path === "miniapp/upload" || path === "inbox")) {
+    if (route === "media" && response.status === 409
+      && (path === "miniapp/upload" || path === "inbox" || path === "miniapp/review-photo")) {
       const reason = (await response.json().catch(() => null))?.reason;
       if (["upload_busy", "uploads_paused", "attachment_limit", "upload_uncertain"].includes(reason))
         return Response.json({ ok: false, reason }, { status: 409, headers: jsonHeaders });
+      return fail(409);
+    }
+    if (route === "review-media" && response.status === 409 && path === "miniapp/review-photo") {
+      const reason = (await response.json().catch(() => null))?.reason;
+      if (reason === "uploads_paused") return Response.json({ ok: false, reason }, { status: 409, headers: jsonHeaders });
       return fail(409);
     }
     if (!response.ok) throw new InputError([400,403,404,409,413,422,429].includes(response.status) ? response.status : 503, "personal");
@@ -320,6 +327,53 @@ async function handle(request, env, route, mark = () => {}, context) {
     if (!idea) return fail(400);
     if ((idea.op === "reply" || idea.op === "delete") && String(id) !== String(env.ADMIN_USER_ID)) return fail(403);
     return new Response((await personal("miniapp/ideas", idea)).body, { headers: jsonHeaders });
+  }
+  if (route === "review-media") {
+    const length = Number(request.headers.get("content-length"));
+    if (length > 10 * MiB + 8192) return fail(413);
+    const input = await openUpload(request, { item: false });
+    try {
+      const { file } = input;
+      const token = input.requestId;
+      const type = uploadType({ ...file, size: input.estimated === null ? 1 : Math.max(1, input.estimated - 2) });
+      if (type !== "p" || !token || !await appUpdateId(id, token)) return fail(400);
+      if (!uploadMatchesType(file, input.sample)) return fail(400);
+      const finish = async () => {
+        const begun = await personal("miniapp/review-photo", { op: "begin", requestId: token });
+        if ((await begun.json()).existing) return Response.json({ ok: true, photo: token }, { headers: jsonHeaders });
+        const prepared = await input.prepare(String(id), "photo", 10 * MiB);
+        const upload = prepared("");
+        const sent = await telegram(env.BOT_TOKEN, "sendPhoto", upload.body, upload.headers,
+          AbortSignal.timeout(25000)).catch(() => null);
+        mark("telegram");
+        const result = sent?.result && collectHomeworkMedia(sent.result);
+        if (!result || result.media.t !== "p") {
+          const uncertain = !sent?.rejected;
+          return Response.json({ ok: false, reason: uncertain ? "upload_uncertain" : "upload_rejected" },
+            { status: 502, headers: jsonHeaders });
+        }
+        await personal("miniapp/review-photo", { op: "save", requestId: token, photo: result.media });
+        mark("upload");
+        return Response.json({ ok: true, photo: token }, { headers: jsonHeaders });
+      };
+      const work = finish();
+      context?.waitUntil?.(work.then(() => {}, () => {}));
+      return await work;
+    } finally { void input.cancel(); }
+  }
+  if (route === "review-file") {
+    const { id: reviewId, key, full } = await readJson(request, 256);
+    if (!itemIdValid(reviewId) || !attachmentKeyValid(key)) return fail(400);
+    const file = await (await personal("miniapp/review-photo", {
+      op: "file", id: Number(reviewId), key, full: full === true,
+    })).json();
+    mark("file");
+    if (!mediaKey(file.id)) return fail(404);
+    const bytes = await telegramFile(env.BOT_TOKEN, file.id);
+    mark("telegram");
+    if (!bytes?.ok) return fail(502);
+    return new Response(bytes.body, { headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=3600",
+      "vary": "Authorization", "x-content-type-options": "nosniff" } });
   }
   if (route === "media") {
     if (url.searchParams.get("status") === "1") {

@@ -5,6 +5,7 @@ import { study, openHomeworkDay } from "./screens/study.js";
 import { find, clearDirectory, chooseFirstGroup } from "./screens/find.js";
 import { profile, renderLegal, releaseHistory } from "./screens/profile.js";
 import { ideasScreen } from "./screens/ideas.js";
+import { forgetReviewPhotos } from "./screens/reviews.js";
 import { button, Card, icon, LargeTitle, make, Screen } from "./ui.js";
 import { legalWords } from "./legal.js";
 import { drafts } from "./album-drafts.js";
@@ -370,6 +371,7 @@ async function clearAccountCache() {
   discardCache();
   clearDirectory();
   forgetPhotos();
+  forgetReviewPhotos();
   const key = cacheKey;
   cacheKey = null;
   try {

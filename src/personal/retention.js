@@ -1,7 +1,7 @@
 import { dateInTimezone } from "../dates.js";
 import { rowidCandidates, rowidStart, walkRows } from "../rowid-retention.js";
 import { activityWindowDays, purgeAccountStatements } from "./privacy.js";
-import { pruneReviews } from "./reviews.js";
+import { pruneReviewPhotos, pruneReviews } from "./reviews.js";
 import { pruneMiniAppUsage } from "./miniapp-usage.js";
 import { maintainQueues } from "./queue-retention.js";
 
@@ -112,5 +112,6 @@ export async function maintainPersonalRecords(store, { now = Date.now(), enabled
   await store.run(...pruneMiniAppUsage(new Date(now)));
   await store.run(...pruneTeacherIndexes(now));
   await store.run(...pruneReviews(now));
+  await store.run(...pruneReviewPhotos(now));
   return { ...stats, profiles: await pruneInactive(store, now, ownerId, linked), bounded: true, applied: true };
 }
